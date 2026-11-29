@@ -22,6 +22,8 @@ param(
     [string] $Redist = "",
     [switch] $StageOnly,
     [switch] $TestIdentity,
+    # the version's fourth part, for a TEST package rebuilt at the same version (an installed package is replaced only by a higher one)
+    [int] $Revision = 0,
     [string] $Pfx = "",
     [string] $SignThumbprint = ""
 )
@@ -196,7 +198,8 @@ $assoc = @(
     (Get-Assoc "qcviewimage" "Image File" (Get-Exts "IMAGE")),
     (Get-Assoc "qcviewaudio" "Audio File" (Get-Exts "AUDIO"))
 ) -join "`r`n"
-$manifest = (Get-Content (Join-Path $PSScriptRoot "msix\AppxManifest.xml.in") -Raw).Replace("@VERSION@", "$version.0")
+$manifest = (Get-Content (Join-Path $PSScriptRoot "msix\AppxManifest.xml.in") -Raw).Replace("@VERSION@", "$version.$Revision")
+if ($Revision -ne 0 -and -not $TestIdentity) { throw "-Revision is for a test package: the Store's version ends in .0." }
 if ($TestIdentity) {
     $manifest = $manifest.Replace("@FILE_TYPES@", "").Replace('Name="cbkow.QCView"', 'Name="cbkow.QCViewTest"').Replace("<DisplayName>QCView</DisplayName>", "<DisplayName>QCView Test</DisplayName>").Replace('DisplayName="QCView"', 'DisplayName="QCView Test"').Replace('Alias="qcview.exe"', 'Alias="qcview-test.exe"')
     $manifest = [regex]::Replace($manifest, '(?s)\s*<uap:Extension Category="windows.protocol">.*?</uap:Extension>', '')
