@@ -66,6 +66,14 @@ fn main() {
     println!("frame {frame} on the GPU against the same frame in memory: {differ} of {} bytes differ; {far} of {values} colour values are more than 1 % apart (the worst {:.2} %)  -> {}", row * h as usize, worst * 100.0,
         if differ == 0 { "THE SAME" } else if (far as f64) < values as f64 * 0.001 { "AGREE (99.9 % of values within 1 %)" } else { "DIFFERENT" });
 
+    // and the frame into memory once more, now that the provider has written this clip to the GPU: a provider that
+    // changes its machinery for the GPU is expected to give memory the same picture from then on
+    ask(1, 1, frame);
+    assert!(matches!(next(), ToHost::FrameDone { result: FrameResult::Made, .. }), "the frame in memory again");
+    let again = &unsafe { mem.bytes(1) }[..row * h as usize];
+    let differ: usize = (0..h as usize).map(|y| on_gpu[y * pitch..y * pitch + row].iter().zip(&again[y * row..(y + 1) * row]).filter(|(a, b)| a != b).count()).sum();
+    println!("the frame asked into memory again: {differ} bytes differ from the GPU's  -> {}", if differ == 0 { "THE SAME" } else { "not the same" });
+
     // frames a second, four under way, each way
     let run = |which: u32| -> f64 {
         const FRAMES: u64 = 240;
