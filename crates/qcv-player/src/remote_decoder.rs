@@ -565,9 +565,11 @@ mod tests {
             eprintln!("still {} x {} after {:.0} ms", still.width, still.height, t.elapsed().as_secs_f64() * 1e3);
             assert_eq!((still.width, still.height), (c.width, c.height));
         } else { assert!(d.still(0).is_none(), "the frames are at full size already: no other still") }
-        let mut waits: Vec<f64> = (0..24).map(|n| { let f = ((n * 37 + 11) % c.frames as i32).max(1); let t = Instant::now(); d.scrub_to(f); assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some_and(|h| h.frame_no == f)), "the scrubbed frame comes"); t.elapsed().as_secs_f64() * 1e3 }).collect();
-        waits.sort_by(|a, b| a.total_cmp(b));
-        eprintln!("scrub: 24 moves to far frames at {} wide, the frame after {:.0} ms in the middle, {:.0} ms at worst", d.decode_size().0, waits[12], waits[23]);
+        if c.frames > 1 {   // (a clip of one frame has nowhere to scrub to)
+            let mut waits: Vec<f64> = (0..24).map(|n| { let f = ((n * 37 + 11) % c.frames as i32).max(1); let t = Instant::now(); d.scrub_to(f); assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some_and(|h| h.frame_no == f)), "the scrubbed frame comes"); t.elapsed().as_secs_f64() * 1e3 }).collect();
+            waits.sort_by(|a, b| a.total_cmp(b));
+            eprintln!("scrub: 24 moves to far frames at {} wide, the frame after {:.0} ms in the middle, {:.0} ms at worst", d.decode_size().0, waits[12], waits[23]);
+        }
         d.seek_to_frame(0); assert!(wait(20, || d.fetch_front().is_some()));
         // its settings changed in the provider's own panel (a run with `QCV_REMOTE_SETTINGS` set, and a provider that
         // changes one by itself when its panel comes up - no person is there): the frame on screen comes anew
