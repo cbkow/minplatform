@@ -875,7 +875,10 @@ impl Transport {
             }
             return (cache.get_thumbnail(&path, 0, true), false)
         }
-        let path = crate::thumbnail_cache::range_key(&c.media_path, self.range_override);   // the clip's Range override, its own keys
+        let mut path = crate::thumbnail_cache::range_key(&c.media_path, self.range_override);   // the clip's Range override, its own keys
+        // (a remote sequence shown as its provider's display rendering has thumbnails of that rendering, under a key of their own -
+        // the hover asked for the bare path, got the scene-linear ones, and showed them tagged as what the viewer had: row 625)
+        if self.slots.iter().find(|s| s.clip == clip).and_then(|s| s.decoder.as_remote()).is_some_and(|r| r.display()) { path += crate::thumbnail_cache::VIEW_DISPLAY; }
         let key = crate::thumbnail_cache::ThumbKey { source_path: path.clone(), source_frame: src as i32 };
         if !cache.contains(&path, src as i32) {
             if let Some(sd) = self.slots.iter().find(|s| s.clip == clip).and_then(|s| s.scrub.as_ref()) { if let Some(px) = sd.peek_thumbnail(src as i32, max_size, self.range_override) { cache.offer(key, px); return (cache.get_thumbnail(&path, src as i32, true), true) } }
