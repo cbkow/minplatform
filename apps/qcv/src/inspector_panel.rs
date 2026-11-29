@@ -23,7 +23,8 @@ pub enum Cmd { /// the image-sequence card's chips (QCView `ImageSequenceInspect
     FrameRate(f64), Stride(i32), /// an EXR layer tile
     Layer(String), /// the path actions (QCView's File card + Linked Projects): copy the text, reveal / open the path
     Copy(String), Reveal(String), Open(String), Range(RangeOverride), Transfer(TransferOverride), /// a remote sequence's View (row 625)
-    SourceView(qcv_project::SourceView), Routing(RoutingMode), Origin(String), Par(Par), Rotation(Option<u16>) }
+    SourceView(qcv_project::SourceView), /// the provider's own panel of the clip's settings
+    SourceSettings, Routing(RoutingMode), Origin(String), Par(Par), Rotation(Option<u16>) }
 
 /// What the Inspector shows for a live item (the shell gathers it from the feed and its audio reader).
 pub struct LiveInfo { pub url: String, pub name: String, pub host: &'static str, pub width: u32, pub height: u32, pub fps: Option<f64>,
@@ -133,7 +134,7 @@ impl InspectorPanel {
     pub fn relabel(&mut self) { let f = Self::new(); for (g, n) in self.groups.iter_mut().zip(f.groups) { g.section.title = n.section.title; } self.dirty_model = true; }
     pub fn new() -> InspectorPanel {
         let g = |title| Group { section: Section::new(tr(title), true), items: vec![], rects: vec![], shown: true };
-        InspectorPanel { groups: vec![g("File"), g("Video"), g("Geometry"), g("Color"), g("Audio"), g("Timecode"), g("Linked Projects"), g("Image Sequence")], seq_shape: None, seq_fill: (-1, -1), seq_layers: Default::default(), layer_thumbs: Default::default(), layer_raw: Default::default(), layer_rx: None, tooltips: min_ui::Tooltips::default(), hero_key: String::new(), live_key: String::new(), hero_raw: None, hero_gen: u64::MAX, hero: None, hero_rx: None, path: String::new(), size_bytes: None, vmeta: None, ameta: None, pending_v: None, pending_a: None, peaks: [0.0; 16], channels: 0,
+        InspectorPanel { groups: vec![g("File"), g("Video"), g("Geometry"), g("Color"), g("Audio"), g("Timecode"), g("Linked Projects"), g("Image Sequence"), g("Source")], seq_shape: None, seq_fill: (-1, -1), seq_layers: Default::default(), layer_thumbs: Default::default(), layer_raw: Default::default(), layer_rx: None, tooltips: min_ui::Tooltips::default(), hero_key: String::new(), live_key: String::new(), hero_raw: None, hero_gen: u64::MAX, hero: None, hero_rx: None, path: String::new(), size_bytes: None, vmeta: None, ameta: None, pending_v: None, pending_a: None, peaks: [0.0; 16], channels: 0,
             range: RangeOverride::Auto, transfer: TransferOverride::Auto, source_view: Default::default(), source_state: None, routing: RoutingMode::Auto, origin: None, geometry: Geometry::default(), display_dims: (0, 0), storage: (0, 0), height: 0.0, dirty_model: true }
     }
     /// The extractor's result for `path` (the service delivers it after the open).
@@ -145,6 +146,8 @@ impl InspectorPanel {
     /// The loaded clip's Transfer override (engine-level; the shell sets it from the project item and from the chips).
     /// The loaded remote sequence's View and its state (None: not such a clip, or its provider offers one encoding).
     pub fn set_source_view(&mut self, v: qcv_project::SourceView, state: Option<(bool, bool)>) { if v != self.source_view || state != self.source_state { self.source_view = v; self.source_state = state; self.dirty_model = true; } }
+    /// The hero picture is made again (the clip's source settings changed).
+    pub fn redo_hero(&mut self) { self.hero_key.clear(); }
     pub fn set_transfer(&mut self, t: TransferOverride) { if t != self.transfer { self.transfer = t; self.dirty_model = true; } }
     /// The loaded sequence's EXR layers (empty = not an EXR sequence), the current layer and the first frame's path; a new
     /// first frame starts the tiles' thumbnails.
@@ -457,8 +460,17 @@ impl InspectorPanel {
         }
         // QCView: Video / Geometry / Color need `videoLoaded` (never for a sequence); Timecode needs a line; the sequence card needs a sequence
         let is_seq = seq.is_some();
-        for (gi, g) in self.groups.iter_mut().enumerate() { g.shown = match gi { 0 => true, 6 => !linked.is_empty(), 7 => is_seq, 1..=3 | 5 => !is_seq && !p.is_audio_only(), _ => !is_seq }; }   // an audio file has no Video / Geometry / Color / Timecode card (QCView hides Video at width 0)
-        for (g, items) in self.groups.iter_mut().zip([file, video, geometry, color, audio, tc, linked, sq]) { g.items = items; }
+        // ---- Source (a remote sequence, rows 624 + 626): who reads it, what its provider says of it, and the provider's own panel ----
+        let mut source = vec![];
+        if let Some(r) = p.decoder().as_remote() {
+            source.push(row("Read by", r.provider.clone(), false));
+            if !r.facts.camera.is_empty() { source.push(row("Camera", r.facts.camera.clone(), false)); }
+            for (k, v) in &r.facts.metadata { if !v.is_empty() { source.push(Item::Row(Row { label: k.clone(), value: v.clone(), note: String::new(), mono: false, warn: false })); } }
+            source.push(actions(vec![("sliders-horizontal", "Source settings…", true, "", Cmd::SourceSettings)]));
+        }
+        let is_remote = !source.is_empty();
+        for (gi, g) in self.groups.iter_mut().enumerate() { g.shown = match gi { 0 => true, 6 => !linked.is_empty(), 7 => is_seq, 8 => is_remote, 1..=3 | 5 => !is_seq && !p.is_audio_only(), _ => !is_seq }; }   // an audio file has no Video / Geometry / Color / Timecode card (QCView hides Video at width 0)
+        for (g, items) in self.groups.iter_mut().zip([file, video, geometry, color, audio, tc, linked, sq, source]) { g.items = items; }
         for g in self.groups.iter_mut() { for it in g.items.iter_mut() { if let Item::Chips(c) = it { let sel = c.selected; for (j, b) in c.group.buttons.iter_mut().enumerate() { b.selected = j == sel; } } } }
     }
     pub fn layout(&mut self, fonts: &mut Fonts, x0: f64, x1: f64, y: f64, scale: f64) -> f64 {

@@ -4692,3 +4692,23 @@ msgstr "自动 (视频)"
 msgctxt "InspectorPanel"
 msgid "Color management is on"
 msgstr "色彩管理已开启"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "RAW"
+msgstr "RAW"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Read by"
+msgstr "读取程序"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Camera"
+msgstr "摄影机"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Source settings…"
+msgstr "来源设置…"

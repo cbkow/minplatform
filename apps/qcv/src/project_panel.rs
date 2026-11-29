@@ -65,9 +65,9 @@ pub struct ProjectPanel {
 /// QCView's catalog context (canon row 195).
 fn tr(s: &'static str) -> &'static str { min_i18n::trc("LeftRail", s) }
 
-fn type_icon(t: MediaType) -> &'static str { match t { MediaType::Video | MediaType::RemoteSequence => "video", MediaType::Audio => "music-notes", MediaType::Image => "image", MediaType::ImageSequence => "film-strip", MediaType::Playlist => "playlist", MediaType::DualPair => "frame-corners", MediaType::LiveStream => "broadcast" } }
+fn type_icon(t: MediaType) -> &'static str { match t { MediaType::Video => "video", MediaType::RemoteSequence => "aperture", MediaType::Audio => "music-notes", MediaType::Image => "image", MediaType::ImageSequence => "film-strip", MediaType::Playlist => "playlist", MediaType::DualPair => "frame-corners", MediaType::LiveStream => "broadcast" } }
 /// QCView `sectionLabel`.
-fn section_label(t: MediaType) -> &'static str { match t { MediaType::Video | MediaType::RemoteSequence => "Videos", MediaType::Audio => "Audio", MediaType::Image => "Images", MediaType::ImageSequence => "Image Sequences", MediaType::Playlist => "Playlists", MediaType::DualPair => "Dual Views", MediaType::LiveStream => "Live" } }
+fn section_label(t: MediaType) -> &'static str { match t { MediaType::Video => "Videos", MediaType::RemoteSequence => "RAW", MediaType::Audio => "Audio", MediaType::Image => "Images", MediaType::ImageSequence => "Image Sequences", MediaType::Playlist => "Playlists", MediaType::DualPair => "Dual Views", MediaType::LiveStream => "Live" } }
 const DOUBLE_CLICK_MS: u128 = 400;
 
 impl ProjectPanel {
@@ -86,7 +86,8 @@ impl ProjectPanel {
         self.revision_seen = pm.revision(); self.active = active_loaded_id.to_string();
         self.title = pm.display_name(); self.dirty = pm.dirty();
         // QCView's list: items in bin order, grouped by the section label of their type (ImageSequence splits out of the Images bin)
-        let order = [MediaType::Video, MediaType::Audio, MediaType::Image, MediaType::ImageSequence, MediaType::Playlist, MediaType::DualPair, MediaType::LiveStream];
+        // (ours, row 626: remote sequences split out of the Videos bin under their own header, as image sequences do out of Images)
+        let order = [MediaType::Video, MediaType::RemoteSequence, MediaType::Audio, MediaType::Image, MediaType::ImageSequence, MediaType::Playlist, MediaType::DualPair, MediaType::LiveStream];
         let mut groups: Vec<Group> = vec![];
         for t in order {
             let mut rows = vec![];
@@ -158,7 +159,7 @@ impl ProjectPanel {
     }
     /// QCView `playlistablePathsFromSelection`: Videos, Images, Image Sequences in bin order — and Audio (canon row 278; QCView's createPlaylist refused it).
     fn playlistable_selection(&self) -> Vec<String> {
-        self.groups.iter().flat_map(|g| g.rows.iter()).filter(|r| matches!(r.media_type, MediaType::Video | MediaType::Audio | MediaType::Image | MediaType::ImageSequence) && self.selected.contains(&r.id)).map(|r| r.id.clone()).collect()
+        self.groups.iter().flat_map(|g| g.rows.iter()).filter(|r| matches!(r.media_type, MediaType::Video | MediaType::RemoteSequence | MediaType::Audio | MediaType::Image | MediaType::ImageSequence) && self.selected.contains(&r.id)).map(|r| r.id.clone()).collect()
     }
     pub fn layout(&mut self, fonts: &mut Fonts, x0: f64, x1: f64, y: f64, scale: f64) -> f64 {
         let hh = Section::height(scale);

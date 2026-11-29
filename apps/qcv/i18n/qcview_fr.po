@@ -4700,3 +4700,23 @@ msgstr "Auto (Vidéo)"
 msgctxt "InspectorPanel"
 msgid "Color management is on"
 msgstr "La gestion des couleurs est activée"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "RAW"
+msgstr "RAW"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Read by"
+msgstr "Lu par"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Camera"
+msgstr "Caméra"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Source settings…"
+msgstr "Réglages de la source…"

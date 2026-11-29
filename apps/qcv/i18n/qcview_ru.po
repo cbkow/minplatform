@@ -4708,3 +4708,23 @@ msgstr "Авто (Видео)"
 msgctxt "InspectorPanel"
 msgid "Color management is on"
 msgstr "Управление цветом включено"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "RAW"
+msgstr "RAW"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Read by"
+msgstr "Читается через"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Camera"
+msgstr "Камера"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Source settings…"
+msgstr "Настройки источника…"

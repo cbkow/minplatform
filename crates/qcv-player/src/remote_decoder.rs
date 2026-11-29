@@ -95,7 +95,9 @@ fn size_for(sizes: &[Size], width: u32) -> Size {
 
 type Reply = Box<dyn FnOnce(ToHost) + Send>;
 /// One running provider: requests go out with a number, and each answer finds its asker by it.
-struct Hub { provider: Provider, waiting: Mutex<HashMap<u64, Reply>>, alive: AtomicBool, page: u64, blocks: AtomicU32 }
+struct Hub { provider: Provider, waiting: Mutex<HashMap<u64, Reply>>, alive: AtomicBool, page: u64, blocks: AtomicU32,
+    /// who is told when the user changes a clip's settings in the provider, by the clip's number
+    changed: Mutex<HashMap<u32, Box<dyn Fn() + Send>>> }
 
 fn id_of(m: &ToHost) -> Option<u64> {
     match m { ToHost::Clip(c) => Some(c.id), ToHost::Attached { id, .. } | ToHost::Detached { id, .. } | ToHost::FrameDone { id, .. } | ToHost::SoundDone { id, .. } | ToHost::Closed { id, .. } | ToHost::Controls { id, .. } | ToHost::SettingsShown { id, .. } => Some(*id),
@@ -110,16 +112,18 @@ impl Hub {
         if let Some((_, h)) = hubs.iter().find(|(exe, _)| *exe == d.executable) { return Ok(h.clone()) }
         let (provider, answers) = Provider::start(&d.executable, &d.args, "QCView").map_err(|e| Error::Open(format!("{}: {e}", d.name)))?;
         let page = match answers.recv_timeout(PATIENCE) { Ok((_, Some(ToHost::Hello { version: VERSION, page, .. }))) => page, Ok((_, Some(ToHost::Error { message, .. }))) => return Err(Error::Open(format!("{}: {message}", d.name))), _ => return Err(Error::Open(format!("{} did not answer", d.name))) };
-        let hub = Arc::new(Hub { provider, waiting: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), page, blocks: AtomicU32::new(0) });
+        let hub = Arc::new(Hub { provider, waiting: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), page, blocks: AtomicU32::new(0), changed: Mutex::new(HashMap::new()) });
         let h = hub.clone();
         std::thread::Builder::new().name("qcv-remote-in".into()).spawn(move || {
             for (_, m) in answers {
                 let Some(m) = m else { break };
+                if let ToHost::SettingsChanged { clip } = &m { if let Some(tell) = h.changed.lock().unwrap().get(clip) { tell() } continue }
                 if let Some(id) = id_of(&m) && let Some(reply) = h.waiting.lock().unwrap().remove(&id) { reply(m) }
             }
             // the provider is gone: nobody waits for an answer any more
             h.alive.store(false, Release);
             h.waiting.lock().unwrap().clear();
+            h.changed.lock().unwrap().clear();
         }).map_err(|e| Error::Open(e.to_string()))?;
         hubs.push((d.executable.clone(), hub.clone()));
         Ok(hub)
@@ -168,7 +172,9 @@ struct Shared { window: Mutex<Window>, wake: Mutex<Sender<Ev>>, stop: AtomicBool
     /// the size frames are asked at now, as (width, height)
     size: Mutex<(u32, u32)>,
     /// the display rendering is wanted / is what the frames are now
-    want_display: AtomicBool, display: AtomicBool }
+    want_display: AtomicBool, display: AtomicBool,
+    /// the clip's number at its provider now; its settings were changed there (the frames are to be made anew); how often
+    clip: AtomicU32, stale: AtomicBool, settings: AtomicU32 }
 
 pub struct RemoteDecoder {
     pub info: SessionInfo, index: Arc<FrameIndex>, fps: f64, frames: i32,
@@ -180,7 +186,7 @@ pub struct RemoteDecoder {
     last: AtomicI32,
     shown: Mutex<Option<FrameParts>>,
     /// The provider's name, and the clip's facts as it stated them (the Inspector's).
-    pub provider: String, pub facts: ClipFacts,
+    pub provider: String, pub facts: ClipFacts, hub: Arc<Hub>,
 }
 #[derive(Clone)]
 struct FrameParts { f: i32, bytes: Arc<SlotBytes>, w: u32, h: u32, display: bool }
@@ -214,12 +220,14 @@ impl RemoteDecoder {
             source_timecode: (!facts.timecode.is_empty()).then(|| facts.timecode.clone()), drop_frame: facts.drop_frame, time_base: (rate.1, rate.0), frame_rate: rate, intra_only: true, meta: meta(display), duration_secs: frames as f64 / fps, tags: Default::default() };
         let index = Arc::new(FrameIndex::new(rate.1, rate.0, rate.0, rate.1, frames, true));
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared { window: Mutex::new(Window { block: Some(block.clone()), pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display) });
+        let shared = Arc::new(Shared { window: Mutex::new(Window { block: Some(block.clone()), pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display), clip: AtomicU32::new(facts.clip), stale: AtomicBool::new(false), settings: AtomicU32::new(0) });
         let job = Worker { hub, clip: facts.clip, block: number, scale: size.scale, frames, slots, behind: behind.clamp(0, slots as i32 / 4), shared: shared.clone(), tx, rx, flying: HashMap::new(), free: (0..slots).rev().collect(),
             sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, turning: None, who: described.name.clone(), path: path.to_string(), display };
+        job.listen();
+        let hub = job.hub.clone();
         let worker = std::thread::Builder::new().name("qcv-remote".into()).spawn(move || job.run()).map_err(|e| Error::Open(e.to_string()))?;
         Ok(RemoteDecoder { info, index, fps, frames, shared, worker: Some(worker), playing: AtomicBool::new(false), seeks: AtomicU32::new(0), published: AtomicU64::new(0), current: AtomicI32::new(-1),
-            want: Mutex::new(Some(0)), last: AtomicI32::new(-1), shown: Mutex::new(None), provider: described.name.clone(), facts })
+            want: Mutex::new(Some(0)), last: AtomicI32::new(-1), shown: Mutex::new(None), provider: described.name.clone(), facts, hub })
     }
     pub fn frame_index(&self) -> &Arc<FrameIndex> { &self.index }
     pub fn play(&self) { self.playing.store(true, Release) }
@@ -246,6 +254,11 @@ impl RemoteDecoder {
     /// Frames as the provider's display rendering (Rec.709, shown as they are) or as scene-linear Rec.2020: the clip is
     /// opened anew in the other encoding, the picture on screen holds until its frame has come again.
     pub fn set_display(&self, display: bool) { if self.offers_display() && self.shared.want_display.swap(display, AcqRel) != display { let _ = self.shared.wake.lock().unwrap().send(Ev::Wake); } }
+    /// The provider shows its own panel of this clip's settings (they are the provider's: nothing here sets one). A
+    /// change there comes back by itself: the frames are made anew and `settings_changes` counts up.
+    pub fn show_settings(&self) { let clip = self.shared.clip.load(Acquire); self.hub.ask(|id| ToProvider::ShowSettings { id, clip }, Box::new(|m| if let ToHost::Error { message, .. } = m { log::warn!("remote sequence: the settings were not shown: {message}") })); }
+    /// How often the clip's settings were changed in its provider since the open (thumbnails made before are stale).
+    pub fn settings_changes(&self) -> u32 { self.shared.settings.load(Acquire) }
     /// What the frames are now.
     pub fn display(&self) -> bool { self.shared.display.load(Acquire) }
     /// The size frames are asked at now.
@@ -328,6 +341,11 @@ struct Worker { hub: Arc<Hub>, clip: u32, block: u32, scale: u32, frames: i32, s
 /// How long a new size on screen has to hold before frames are asked at it.
 const SETTLE: Duration = Duration::from_millis(400);
 impl Worker {
+    /// Told when the clip's settings change at its provider.
+    fn listen(&self) {
+        let shared = self.shared.clone();
+        self.hub.changed.lock().unwrap().insert(self.clip, Box::new(move || { shared.stale.store(true, Release); shared.settings.fetch_add(1, AcqRel); let _ = shared.wake.lock().unwrap().send(Ev::Wake); }));
+    }
     fn die(&self, why: &str) { *self.shared.why.lock().unwrap() = why.to_string(); self.shared.dead.store(true, Release); }
     fn run(mut self) {
         loop {
@@ -346,6 +364,7 @@ impl Worker {
         // under way; only then (or once it is gone) may the memory be let go - and it stays mapped for as long as a
         // frame still on screen reads it.
         let block = self.shared.window.lock().unwrap().block.take();
+        self.hub.changed.lock().unwrap().remove(&self.clip);
         if self.hub.alive.load(Acquire) {
             let detached = self.hub.call(|id| ToProvider::Detach { id, block: self.block }, Duration::from_secs(5));
             let _ = self.hub.call(|id| ToProvider::Close { id, clip: self.clip }, Duration::from_secs(5));
@@ -359,7 +378,9 @@ impl Worker {
     fn follow_view(&mut self) {
         let (view, display) = (self.shared.view.load(Acquire), self.shared.want_display.load(Acquire));
         let Some(want) = (if view == 0 { self.sizes.iter().find(|s| s.scale == self.scale).cloned() } else { Some(size_for(&self.sizes, view)) }) else { return };
-        if display == self.display {
+        // (its settings changed at the provider: the frames made so far are thrown away, at once)
+        let stale = self.shared.stale.swap(false, AcqRel);
+        if display == self.display && !stale {
             if want.scale == self.scale { self.turning = None; return }
             match self.turning { Some((scale, since)) if scale == want.scale => if since.elapsed() < SETTLE { return }, _ => { self.turning = Some((want.scale, Instant::now())); return } }
         }
@@ -376,7 +397,10 @@ impl Worker {
             if clip != self.clip { self.hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {})); }
             return } };
         let old = { let mut w = self.shared.window.lock().unwrap(); w.made.clear(); w.failed.clear(); w.pins = (0..slots).map(|_| Arc::new(())).collect(); w.display = display; w.block.replace(block) };
-        if clip != self.clip { let gone = std::mem::replace(&mut self.clip, clip); self.hub.ask(|id| ToProvider::Close { id, clip: gone }, Box::new(|_| {})); self.display = display; self.shared.display.store(display, Release); }
+        if clip != self.clip {
+            let gone = std::mem::replace(&mut self.clip, clip); self.hub.changed.lock().unwrap().remove(&gone); self.listen(); self.shared.clip.store(clip, Release);
+            self.hub.ask(|id| ToProvider::Close { id, clip: gone }, Box::new(|_| {})); self.display = display; self.shared.display.store(display, Release);
+        }
         let was = std::mem::replace(&mut self.block, number);
         (self.scale, self.slots, self.behind, self.generation) = (want.scale, slots, self.window.1.clamp(0, slots as i32 / 4), self.generation + 1);
         self.free = (0..slots).rev().collect(); self.flying.clear();
@@ -524,6 +548,32 @@ mod tests {
             drop(shown);
             d.set_display(false);
             assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some_and(|h| h.frame.meta.transfer == Transfer::Linear)), "and back");
+        }
+        // its settings changed in the provider's own panel (a run with `QCV_REMOTE_SETTINGS` set, and a provider that
+        // changes one by itself when its panel comes up - no person is there): the frame on screen comes anew
+        if std::env::var_os("QCV_REMOTE_SETTINGS").is_some() {
+            let before = d.fetch_latest().map(|h| match &h.frame.pixels { Pixels::Planar { planes, .. } => planes[0].data.as_ref().as_ref()[..4096].to_vec(), _ => vec![] }).unwrap();
+            let t = Instant::now();
+            d.show_settings();
+            assert!(wait(20, || d.settings_changes() > 0), "the change is told");
+            let told = t.elapsed();
+            assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some()), "the frame on screen comes again");
+            let after = d.fetch_latest().map(|h| match &h.frame.pixels { Pixels::Planar { planes, .. } => planes[0].data.as_ref().as_ref()[..4096].to_vec(), _ => vec![] }).unwrap();
+            eprintln!("settings: told after {:.0} ms (the panel coming up), the frame again {:.0} ms later, its samples {}", told.as_secs_f64() * 1e3, (t.elapsed() - told).as_secs_f64() * 1e3, if before != after { "differ" } else { "ARE THE SAME" });
+            assert!(before != after, "the frame is made with the new settings");
+        }
+        // the clip left and entered again, as a bin's rows are clicked through: each open lands its first frame, and
+        // leaving does not wait on the provider for long
+        for round in 0..4 {
+            let t = Instant::now();
+            let again = RemoteDecoder::open(&clip, 24, 4).expect("the clip opens again");
+            assert!(wait(20, || again.fetch_front().is_some()), "its first frame lands");
+            let first = t.elapsed();
+            if round % 2 == 1 { again.play(); again.seek_to_frame((c.frames / 2) as i32); let _ = wait(1, || again.fetch_front().is_some()); }   // (left in the middle of work)
+            let t = Instant::now();
+            drop(again);
+            eprintln!("round {round}: first frame after {:.0} ms, left in {:.0} ms", first.as_secs_f64() * 1e3, t.elapsed().as_secs_f64() * 1e3);
+            assert!(t.elapsed() < Duration::from_secs(1), "leaving the clip is quick");
         }
         d.play();
         /* frame 0 was handed out above, and each frame is handed out once */ for f in 1..(c.frames.min(12) as i32) { assert!(wait(20, || d.fetch_due(f).0.is_some()), "frame {f} plays") }
