@@ -3317,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "mn"
-version = "3.0.3"
+version = "3.0.4"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -4721,7 +4721,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qcv"
-version = "3.0.7"
+version = "3.0.8"
 dependencies = [
  "arboard",
  "env_logger",
@@ -6602,7 +6602,7 @@ dependencies = [
 
 [[package]]
 name = "ufb"
-version = "2.0.9"
+version = "2.0.10"
 dependencies = [
  "ab_glyph",
  "arboard",
