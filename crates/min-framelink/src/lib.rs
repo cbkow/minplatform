@@ -11,5 +11,4 @@
 pub mod described;
 pub mod host;
 pub mod msg;
-#[cfg(unix)]
 pub mod shm;

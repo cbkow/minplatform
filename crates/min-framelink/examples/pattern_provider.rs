@@ -1,0 +1,80 @@
+//! A provider that reads no file: whatever path it is asked to open is a clip of a moving pattern, 1920 x 1080, 240
+//! frames at 24 a second, without sound. It is the link's other end in about a hundred lines - something to read
+//! beside `PROTOCOL.md`, and what a host is tried against where no real provider is at hand (canon row 630).
+//!
+//! `pattern_provider describe <file>` writes its description (it "opens" the extension `pattern`); with no argument
+//! it speaks the link on its standard input and output.
+use min_framelink::msg::*;
+use min_framelink::shm::Block;
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+
+const W: u32 = 1920;
+const H: u32 = 1080;
+const FRAMES: u64 = 240;
+const PAGE: u64 = 16384;
+
+/// The bits of a 16-bit half float for a value between 0 and 65504.
+fn half(v: f32) -> u16 {
+    let b = v.max(0.0).to_bits();
+    let (e, m) = (((b >> 23) & 0xff) as i32 - 127 + 15, (b >> 13) & 0x3ff);
+    if v <= 0.0 || e <= 0 { 0 } else if e >= 31 { 0x7bff } else { ((e as u16) << 10) | m as u16 }
+}
+/// A ramp from left to right in red, from top to bottom in green, and a bright bar that crosses the picture once
+/// over the clip (above 1 where the clip is scene-linear: a host that shows more than standard white shows it).
+fn draw(to: &mut [u8], w: u32, h: u32, frame: u64, display: bool) {
+    let bar = (frame as f32 + 0.5) / FRAMES as f32;
+    for y in 0..h { for x in 0..w {
+        let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+        let lit = (u - bar).abs() < 0.01;
+        let px = if lit { [if display { 1.0 } else { 4.0 }; 3] } else { [u * 0.8, v * 0.8, 0.18] };
+        let at = (y * w + x) as usize * 8;
+        for (c, value) in px.into_iter().chain([1.0]).enumerate() { to[at + c * 2..at + c * 2 + 2].copy_from_slice(&half(value).to_le_bytes()) }
+    } }
+}
+
+fn main() -> std::io::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("describe") {
+        let to = args.get(2).expect("describe <file>");
+        let me = min_framelink::described::Described { version: 1, name: "Pattern".into(), executable: std::env::current_exe()?, args: vec![], extensions: vec!["pattern".into()] };
+        return std::fs::write(to, serde_json::to_string_pretty(&me).unwrap());
+    }
+    let (input, output) = (std::io::stdin(), std::io::stdout());
+    let say = |m: &ToHost| -> std::io::Result<()> { let mut o = output.lock(); serde_json::to_writer(&mut o, m)?; o.write_all(b"\n")?; o.flush() };
+    let (mut blocks, mut clips, mut next): (HashMap<u32, Block>, HashMap<u32, bool>, u32) = (HashMap::new(), HashMap::new(), 1);
+    for line in input.lock().lines() {
+        let line = line?;
+        let m: ToProvider = match serde_json::from_str(&line) { Ok(m) => m, Err(e) => { say(&ToHost::Error { id: None, message: e.to_string(), fatal: false })?; continue } };
+        let refuse = |id: u64, why: &str| say(&ToHost::Error { id: Some(id), message: why.into(), fatal: false });
+        match m {
+            ToProvider::Hello { version, .. } if version == VERSION => say(&ToHost::Hello { version: VERSION, provider: "pattern".into(), decoders: vec!["pattern".into()], page: PAGE })?,
+            ToProvider::Hello { version, .. } => { say(&ToHost::Error { id: None, message: format!("version {version} is not spoken here"), fatal: true })?; break }
+            ToProvider::Open { id, encoding, gamut, .. } => {
+                let display = match encoding.as_deref() { None | Some(ENCODING) => false, Some("display") => true, Some(e) => { refuse(id, &format!("no encoding named {e}"))?; continue } };
+                let sizes = [1u32, 2, 4, 8].into_iter().map(|s| { let (w, h) = (W.div_ceil(s), H.div_ceil(s)); Size { scale: s, width: w, height: h, bytes: (w as u64 * h as u64 * 8).div_ceil(PAGE) * PAGE } }).collect();
+                let (clip, gamut) = (next, if display { "rec709".to_string() } else { gamut.unwrap_or_else(|| "rec2020".into()) });
+                next += 1; clips.insert(clip, display);
+                say(&ToHost::Clip(ClipFacts { id, clip, width: W, height: H, rate: (24, 1), frames: FRAMES, timecode: "01:00:00:00".into(), timecode_base_frame: 24, drop_frame: false, sound: None, camera: String::new(), metadata: vec![("Pattern".into(), "a ramp and a bar".into())],
+                    picture: Picture { format: FORMAT.into(), encoding: if display { "display" } else { ENCODING }.into(), gamut, gamuts: GAMUTS.iter().map(|g| g.to_string()).collect(), encodings: vec![ENCODING.into(), "display".into()], sizes } }))?
+            }
+            ToProvider::Attach { id, block, name, slots, slot_bytes, .. } => match Block::open(&name, slots, slot_bytes as usize) { Ok(b) => { blocks.insert(block, b); say(&ToHost::Attached { id, block })? } Err(e) => refuse(id, &e.to_string())? },
+            ToProvider::Detach { id, block } => { blocks.remove(&block); say(&ToHost::Detached { id, block })? }
+            ToProvider::Frame { id, clip, frame, scale, block, slot, .. } => {
+                let (w, h) = (W.div_ceil(scale.max(1)), H.div_ceil(scale.max(1)));
+                let made = match (clips.get(&clip), blocks.get(&block)) {
+                    (Some(&display), Some(b)) if slot < b.slots() && b.slot_bytes() >= (w * h * 8) as usize && frame < FRAMES && [1, 2, 4, 8].contains(&scale) => { draw(unsafe { std::slice::from_raw_parts_mut(b.slot(slot), (w * h * 8) as usize) }, w, h, frame, display); true }
+                    _ => false,
+                };
+                say(&if made { ToHost::FrameDone { id, result: FrameResult::Made, width: w, height: h, message: String::new() } } else { ToHost::FrameDone { id, result: FrameResult::Failed, width: 0, height: 0, message: "no such clip, block, slot, frame or size".into() } })?
+            }
+            ToProvider::Jump { .. } => {}   // (every frame is made as it is asked: nothing waits to be dropped)
+            ToProvider::Sound { id, .. } => refuse(id, "the pattern has no sound")?,
+            ToProvider::Controls { id, clip } => say(&ToHost::Controls { id, clip, controls: vec![] })?,
+            ToProvider::ShowSettings { id, .. } => refuse(id, "the pattern has no settings to show")?,
+            ToProvider::Close { id, clip } => { clips.remove(&clip); say(&ToHost::Closed { id, clip })? }
+            ToProvider::Bye => break,
+        }
+    }
+    Ok(())
+}

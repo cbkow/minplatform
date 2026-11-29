@@ -16,7 +16,6 @@ pub const IMAGE: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "exr", "dpx", 
 pub fn remote() -> &'static [String] {
     static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     ALL.get_or_init(|| {
-        if !cfg!(unix) { return vec![] }   // shared blocks are POSIX so far
         let mut all: Vec<String> = min_framelink::described::installed().into_iter().flat_map(|p| p.extensions).filter(|e| !VIDEO.contains(&e.as_str()) && !AUDIO.contains(&e.as_str()) && !IMAGE.contains(&e.as_str())).collect();
         all.sort(); all.dedup(); all
     })

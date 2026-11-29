@@ -32,7 +32,7 @@ provider in a per-user folder.
 
 ## Shared blocks
 
-A block is named shared memory (POSIX `shm_open` on macOS) cut into `slots` slots of `slot_bytes` each, one after the
+A block is named shared memory (POSIX `shm_open` on macOS and Linux, a file mapping on Windows) cut into `slots` slots of `slot_bytes` each, one after the
 other with nothing between. The host creates it and maps it; the provider maps it on `attach`.
 
 - Two uses: `frames` and `sound`. A slot of a frames block is a whole multiple of the `page` the provider's `hello`
@@ -40,6 +40,11 @@ other with nothing between. The host creates it and maps it; the provider maps i
 - Once the provider has answered `attached`, the host should take the name away again (`shm_unlink`). The memory
   lives on while either process has it mapped, and nothing is left behind if both die.
 - On macOS a name is at most 31 bytes and starts with a slash.
+- On Windows the block is a file mapping on the page file whose name is `Local\` followed by the block's name without
+  its leading slash (`/qcv-41-3` on the wire is `Local\qcv-41-3`): host and provider are in one desktop session, as
+  they are when the host starts the provider. There is no name to take away - a mapping's name goes with its last
+  handle and view - so nothing is left behind there either. The page file is charged for the whole block when it is
+  made.
 
 ## A frame in a slot
 

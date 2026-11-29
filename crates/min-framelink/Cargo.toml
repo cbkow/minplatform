@@ -12,4 +12,9 @@ description = "The frame link (canon row 623): a host starts a provider - anothe
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Memory", "Win32_Security"] }

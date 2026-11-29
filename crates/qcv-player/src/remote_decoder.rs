@@ -18,17 +18,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
 use min_framelink::shm::Block;
-/// Where shared blocks are not written yet (Windows) nothing can be opened; the type keeps the rest compiling.
-#[cfg(not(unix))]
-pub struct Block;
-#[cfg(not(unix))]
-impl Block {
-    fn create(_: &str, _: u32, _: usize) -> std::io::Result<Block> { Err(std::io::Error::other("shared blocks are not available on this system yet")) }
-    fn unlink(&self) {}
-    fn slot(&self, _: u32) -> *mut u8 { std::ptr::null_mut() }
-}
 
 /// Frames asked of the provider and not yet answered.
 const IN_FLIGHT: usize = 4;
@@ -40,7 +30,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The providers described on this machine, read once.
 pub fn providers() -> &'static [Described] {
     static ALL: OnceLock<Vec<Described>> = OnceLock::new();
-    ALL.get_or_init(|| if cfg!(unix) { min_framelink::described::installed() } else { vec![] })
+    ALL.get_or_init(min_framelink::described::installed)
 }
 /// The extensions some provider opens (lower case, no dot). Empty where none is installed: nothing changes then.
 pub fn extensions() -> Vec<String> { let mut all: Vec<String> = providers().iter().flat_map(|p| p.extensions.iter().cloned()).collect(); all.sort(); all.dedup(); all }
@@ -570,9 +560,11 @@ mod tests {
         }
         // a still at full size, and a scrub: the pointer dragged to places far apart, each waited for
         let t = Instant::now();
-        let still = d.still(0).expect("a still at full size");
-        eprintln!("still {} x {} after {:.0} ms", still.width, still.height, t.elapsed().as_secs_f64() * 1e3);
-        assert_eq!((still.width, still.height), (c.width, c.height));
+        if d.decode_size().0 < c.width {
+            let still = d.still(0).expect("a still at full size");
+            eprintln!("still {} x {} after {:.0} ms", still.width, still.height, t.elapsed().as_secs_f64() * 1e3);
+            assert_eq!((still.width, still.height), (c.width, c.height));
+        } else { assert!(d.still(0).is_none(), "the frames are at full size already: no other still") }
         let mut waits: Vec<f64> = (0..24).map(|n| { let f = ((n * 37 + 11) % c.frames as i32).max(1); let t = Instant::now(); d.scrub_to(f); assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some_and(|h| h.frame_no == f)), "the scrubbed frame comes"); t.elapsed().as_secs_f64() * 1e3 }).collect();
         waits.sort_by(|a, b| a.total_cmp(b));
         eprintln!("scrub: 24 moves to far frames at {} wide, the frame after {:.0} ms in the middle, {:.0} ms at worst", d.decode_size().0, waits[12], waits[23]);
@@ -610,7 +602,7 @@ mod tests {
 
         // the provider is killed under the clip
         let pid = Hub::of(provider_for(&clip).unwrap()).unwrap().provider.pid();
-        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+        let _ = if cfg!(windows) { std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().map(|_| ()) } else { std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().map(|_| ()) };
         let t = Instant::now();
         assert!(wait(5, || d.state() == State::Errored), "the clip says its provider ended");
         eprintln!("killed: the clip is in error after {:.0} ms: {}", t.elapsed().as_secs_f64() * 1e3, d.last_error());
