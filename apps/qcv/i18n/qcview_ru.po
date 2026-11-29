@@ -4733,3 +4733,13 @@ msgstr "Настройки источника…"
 msgctxt "qcv::WindowManager"
 msgid "%1 can’t be opened here: the program that reads this kind of file is not installed."
 msgstr "%1 нельзя открыть здесь: программа, читающая файлы этого типа, не установлена."
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "Keep frames from other programs on the GPU"
+msgstr "Оставлять кадры других программ на GPU"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
+msgstr "Клип, читаемый через другую программу, остаётся на видеокарте, если эта программа декодирует на ней: быстрее и без расхода памяти. Отключите, если такие клипы работают неправильно. Действует со следующей загрузки файла."

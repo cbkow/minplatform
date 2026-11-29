@@ -4717,3 +4717,13 @@ msgstr "来源设置…"
 msgctxt "qcv::WindowManager"
 msgid "%1 can’t be opened here: the program that reads this kind of file is not installed."
 msgstr "无法在此打开 %1：未安装读取此类文件的程序。"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "Keep frames from other programs on the GPU"
+msgstr "将其他程序的帧保留在 GPU 上"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
+msgstr "通过其他程序读取的片段，在该程序使用显卡解码时会保留在显卡上：更快，且不占用内存。如果此类片段出现问题，请关闭。下次载入文件时生效。"

@@ -59,6 +59,9 @@ impl SettingsPanel {
         let mut threads = num(k::FFMPEG_THREADS, "Video decode threads", "0 = Auto. Single-video playback only; applies on the next open.", true, 0, 32, 1);
         if let Ctl::Number(n) = &mut threads.ctl { let z = std::mem::replace(n, NumberField::new(0, 0, 32, 1)); *n = z.zero_label(tr("Auto")); }
         let mut hw = sw(k::HW_DECODE, "Enable hardware decoding", "GPU decode (Vulkan/D3D12VA) when available. Turn off if playback misbehaves — forces software decode everywhere. Applies on next file load.", true);
+        // ours (canon row 633): a provider that decodes on the GPU writes its frames into a block on QCView's card
+        let mut card = sw(k::GPU_FRAMES, "Keep frames from other programs on the GPU", "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load.", true);
+        card.windows_only = true;
         hw.windows_only = true;   // QCView: `visible: Qt.platform.os === "windows"` (VideoToolbox is always on where it applies)
         #[cfg(target_os = "macos")] let updater = crate::sparkle::bundled();
         #[cfg(not(target_os = "macos"))] let updater = false;
@@ -69,6 +72,7 @@ impl SettingsPanel {
                 num(k::IMAGE_SEQ_READ_AHEAD, "Image-seq cache window", "Frames cached ahead of the playhead for image sequences.", true, 24, 240, 6),
                 threads,
                 hw,
+                card,
                 num(k::SCRUB_CACHE_MB, "Scrub cache size (MB)", "Decoded frames kept near the playhead while scrubbing; applies on the next open.", true, 128, 4096, 128),
                 sw(k::HW_SCRUB_INTER, "Hardware scrub for h264/h265", "GPU decode while scrubbing h264/h265; applies on the next open.", true),
             ] },

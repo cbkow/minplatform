@@ -77,10 +77,11 @@ fn attach(hub: &Hub, size: &Size, slots: u32, who: &str) -> Result<(Arc<Block>, 
     Ok((block, number))
 }
 /// Whether a clip's frames are asked into a block on the GPU where its provider writes one and the presenter's card
-/// can be had (canon row 633). Off until said (QCView's setting; `QCV_GPU_BLOCKS=1` for a trial): then, wherever such a
-/// block is refused or cannot be made, the clip runs through a memory block as before.
+/// can be had (canon row 633): QCView's setting, on by default since the owner's walk of 2026-11-28. Wherever such a
+/// block is refused or cannot be made, the clip runs through a memory block as before. `QCV_GPU_BLOCKS=0` forbids them
+/// whatever was said; a program that never says (a harness, a test) gets them with `QCV_GPU_BLOCKS=1`.
 pub fn gpu_blocks(on: bool) { GPU_BLOCKS.store(if on { 1 } else { 0 }, Release) }
-fn gpu_blocks_wanted() -> bool { match GPU_BLOCKS.load(Acquire) { 2 => std::env::var("QCV_GPU_BLOCKS").is_ok_and(|v| v == "1"), n => n == 1 } }
+fn gpu_blocks_wanted() -> bool { let env = std::env::var("QCV_GPU_BLOCKS").ok(); match GPU_BLOCKS.load(Acquire) { _ if env.as_deref() == Some("0") => false, 2 => env.as_deref() == Some("1"), n => n == 1 } }
 static GPU_BLOCKS: AtomicU32 = AtomicU32::new(2);
 /// At most this part of the card's memory budget for one clip's window.
 #[cfg_attr(not(windows), allow(dead_code))]

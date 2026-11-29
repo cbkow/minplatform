@@ -4717,3 +4717,13 @@ msgstr "소스 설정…"
 msgctxt "qcv::WindowManager"
 msgid "%1 can’t be opened here: the program that reads this kind of file is not installed."
 msgstr "%1을(를) 여기서 열 수 없습니다. 이 종류의 파일을 읽는 프로그램이 설치되어 있지 않습니다."
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "Keep frames from other programs on the GPU"
+msgstr "다른 프로그램의 프레임을 GPU에 유지"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
+msgstr "다른 프로그램을 통해 읽는 클립은 그 프로그램이 GPU에서 디코딩할 때 그래픽 카드에 그대로 남습니다. 더 빠르고 메모리를 쓰지 않습니다. 이런 클립에 문제가 있으면 끄십시오. 다음 파일을 불러올 때 적용됩니다."

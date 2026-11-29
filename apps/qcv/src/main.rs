@@ -1078,6 +1078,7 @@ impl App {
             // Inspector shows the state of the side it is on, the thumbnails follow
             let (on, wide) = (self.settings.bool(settings::k::COLOR_ENABLED), if cfg!(windows) { self.screen_hdr == Some(true) } else { self.screen_wide });
             qcv_player::remote_decoder::open_as_display(source_display(on, wide, Default::default()));
+            qcv_player::remote_decoder::gpu_blocks(self.settings.bool(settings::k::GPU_FRAMES));   // (row 633; the next clip opened follows it)
             let (cw, ch) = g.presenter.engine.content_rect().map(|(_, _, w, h)| (w, h)).unwrap_or((0, 0));
             let side_by_side = g.presenter.engine.dual().is_some_and(|d| d.mode == min_present::dual::CompareMode::SideBySide);
             let inspected = if self.dual.is_some() && g.dual_bars.target == qcv_player::Side::B { 1 } else { 0 };

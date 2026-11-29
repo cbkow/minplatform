@@ -69,6 +69,8 @@ pub mod k {
     pub const IMAGE_SEQ_READ_AHEAD: &str = "performance/imageSeqReadAhead";
     pub const FFMPEG_THREADS: &str = "performance/ffmpegThreads";
     pub const HW_DECODE: &str = "performance/hardwareDecodeEnabled";
+    /// ours (canon row 633): frames a provider decodes on the GPU stay there (Windows)
+    pub const GPU_FRAMES: &str = "performance/providerFramesOnGpu";
     pub const SCRUB_CACHE_MB: &str = "performance/scrubCacheMB";
     pub const HW_SCRUB_INTER: &str = "performance/hwScrubInterCodecs";
     pub const LEFT_RAIL_WIDTH: &str = "ui.layout/leftRailWidth";
@@ -124,6 +126,7 @@ static KEYS: &[Key] = &[
     Key::int(k::IMAGE_SEQ_READ_AHEAD, 72, 24, 240),
     Key::int(k::FFMPEG_THREADS, 0, 0, 32),
     Key::bool(k::HW_DECODE, true),
+    Key::bool(k::GPU_FRAMES, true),
     Key::int(k::SCRUB_CACHE_MB, 512, 128, 4096),
     Key::bool(k::HW_SCRUB_INTER, false),
     Key::bool(k::COLOR_ENABLED, false),

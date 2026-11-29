@@ -4725,3 +4725,13 @@ msgstr "Impostazioni sorgente…"
 msgctxt "qcv::WindowManager"
 msgid "%1 can’t be opened here: the program that reads this kind of file is not installed."
 msgstr "%1 non può essere aperto qui: il programma che legge questo tipo di file non è installato."
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "Keep frames from other programs on the GPU"
+msgstr "Mantieni sulla GPU i fotogrammi di altri programmi"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "LeftRail"
+msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
+msgstr "Una clip letta tramite un altro programma resta sulla scheda grafica quando quel programma decodifica lì: più veloce e senza occupare memoria. Disattiva se queste clip danno problemi. Si applica al prossimo caricamento di un file."
