@@ -156,7 +156,7 @@ impl Slot {
         if clip.media_kind == ClipMediaKind::Audio { return Slot::open_audio(clip_index, clip) }
         // A remote sequence (canon row 624): a provider reads the file, frames come by number as from the sequence cache.
         if clip.media_kind == ClipMediaKind::RemoteSequence || (clip.media_kind == ClipMediaKind::Video && crate::remote_decoder::reads(&clip.media_path)) {
-            let d = crate::remote_decoder::RemoteDecoder::open(&clip.media_path, opts.seq.read_ahead, opts.seq.read_behind)?;
+            let d = crate::remote_decoder::RemoteDecoder::open(&clip.media_path, opts.seq.read_ahead, opts.seq.read_behind, opts.uploader.clone())?;
             let (info, index) = (d.info.clone(), d.frame_index().clone());
             return Ok(Slot { clip: clip_index, decoder: SlotDecoder::Remote(d), scrub: None, info, index, path: clip.media_path.clone(), src_rate: clip.source_rate, src_in: clip.source_in, src_out: clip.source_out, positioned_at_in: false })
         }

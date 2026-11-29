@@ -129,6 +129,8 @@ fn planar_spec(layout: PlanarLayout, meta: &ColorMeta) -> (Levels, Variant, Vec<
 #[derive(Clone)]
 pub struct Uploader { device: wgpu::Device, queue: wgpu::Queue }
 impl Uploader {
+    pub fn device(&self) -> &wgpu::Device { &self.device }
+    pub fn queue(&self) -> &wgpu::Queue { &self.queue }
     /// `write_texture` parks its copy on the queue's pending-writes encoder, which the NEXT submit carries — from any thread.
     /// Submitting here puts the copies on the uploader's thread, so the presenter's frame never carries them.
     fn flush(&self) { self.queue.submit(std::iter::empty()); let _ = self.device.poll(wgpu::PollType::Poll); }

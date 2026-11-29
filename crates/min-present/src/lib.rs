@@ -18,6 +18,8 @@ pub mod readback;
 pub mod capture;
 pub mod wire;
 pub mod import;
+#[cfg(windows)]
+pub mod card_block;
 pub use frame::*;
 pub use engine::{ColorPass, Engine, IdentityColorPass, ScopeView, Space, Snapshot, ViewerAids};
 pub use presenter::{Output, OutputInfo, Presenter};

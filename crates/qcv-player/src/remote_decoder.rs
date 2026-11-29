@@ -10,7 +10,8 @@ use crate::{ffmpeg::SessionInfo, frame_handle::FrameHandle, frame_index::FrameIn
 use min_framelink::described::Described;
 use min_framelink::host::Provider;
 use min_framelink::msg::*;
-use min_present::{Chroma, ColorMeta, Frame, Matrix, Pixels, Plane, PlanarLayout, Primaries, Range, Transfer};
+use min_present::engine::Uploader;
+use min_present::{Chroma, ColorMeta, Frame, GpuPlanes, Matrix, Pixels, Plane, PlanarLayout, Primaries, Range, Transfer};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
@@ -75,6 +76,55 @@ fn attach(hub: &Hub, size: &Size, slots: u32, who: &str) -> Result<(Arc<Block>, 
     if !matches!(attached, Some(ToHost::Attached { .. })) { return Err(Error::Open(match attached { Some(ToHost::Error { message, .. }) => message, _ => format!("{who} did not take the shared memory") })) }
     Ok((block, number))
 }
+/// Whether a clip's frames are asked into a block on the GPU where its provider writes one and the presenter's card
+/// can be had (canon row 633). Off until said (QCView's setting; `QCV_GPU_BLOCKS=1` for a trial): then, wherever such a
+/// block is refused or cannot be made, the clip runs through a memory block as before.
+pub fn gpu_blocks(on: bool) { GPU_BLOCKS.store(if on { 1 } else { 0 }, Release) }
+fn gpu_blocks_wanted() -> bool { match GPU_BLOCKS.load(Acquire) { 2 => std::env::var("QCV_GPU_BLOCKS").is_ok_and(|v| v == "1"), n => n == 1 } }
+static GPU_BLOCKS: AtomicU32 = AtomicU32::new(2);
+/// At most this part of the card's memory budget for one clip's window.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CARD_SHARE: u64 = 4;
+
+#[cfg(windows)]
+type Card = min_present::card_block::CardBlock;
+/// (Where there are no such blocks the type stands in and is never made.)
+#[cfg(not(windows))]
+pub struct Card;
+#[cfg(not(windows))]
+impl Card { fn show(&self, _: u32, _: u32, _: u32, _: bool, _: impl FnOnce() + Send + 'static) -> Arc<min_present::GpuPlanes> { unreachable!("no blocks on the GPU on this system") } }
+
+/// A block on the presenter's card for frames of `size`, made here and handed to the provider: the block, its number,
+/// its slots. None - with the reason in the log - wherever it cannot be had.
+#[cfg(windows)]
+fn card_block(hub: &Hub, up: &Uploader, size: &Size, ahead: i32, behind: i32) -> Option<(Arc<Card>, u32, u32)> {
+    let slot_bytes = gpu_row_bytes(size.width) * size.height as u64;
+    let Some((budget, used)) = Card::budget(up) else { log::info!("remote sequence: no block on the GPU: the presenter's card says nothing of its memory"); return None };
+    let room = (budget / CARD_SHARE).min(budget.saturating_sub(used));
+    let slots = ((ahead + behind + 1).max(8) as u64).min(room / slot_bytes.max(1)) as u32;
+    if slots < 4 { log::info!("remote sequence: no block on the GPU: {} MB a frame, {} MB of the card to be had", slot_bytes >> 20, room >> 20); return None }
+    let number = hub.blocks.fetch_add(1, AcqRel) + 1;
+    let name = format!("/qcv-{}-{number}", std::process::id());
+    let card = match Card::create(up, &name, slots, slot_bytes) { Ok(c) => c, Err(e) => { log::info!("remote sequence: no block on the GPU: {e}"); return None } };
+    let place = GpuPlace { api: "d3d12".into(), adapter: card.adapter.clone() };
+    match hub.call(|id| ToProvider::Attach { id, block: number, name: name.clone(), slots, slot_bytes, purpose: Purpose::GpuFrames, gpu: Some(place) }, PATIENCE) {
+        Some(ToHost::Attached { .. }) => { log::info!("remote sequence: {slots} frames of {} MB on the GPU ({} x {})", slot_bytes >> 20, size.width, size.height); Some((Arc::new(card), number, slots)) }
+        Some(ToHost::Error { message, .. }) => { log::info!("remote sequence: the provider did not take a block on the GPU ({message}): memory"); None }
+        _ => { log::info!("remote sequence: no answer to a block on the GPU: memory"); None }
+    }
+}
+#[cfg(not(windows))]
+fn card_block(_: &Hub, _: &Uploader, _: &Size, _: i32, _: i32) -> Option<(Arc<Card>, u32, u32)> { None }
+
+/// The slots a clip's frames go to: on the presenter's card where the provider writes such blocks, the presenter's
+/// device is known and the trial is on - else in memory. (Block in memory, block on the card, its number, its slots.)
+fn place(hub: &Hub, size: &Size, ahead: i32, behind: i32, who: &str, up: Option<&Uploader>) -> Result<(Option<Arc<Block>>, Option<Arc<Card>>, u32, u32), Error> {
+    if let Some(up) = up.filter(|_| gpu_blocks_wanted() && hub.gpu.iter().any(|g| g == "d3d12")) && let Some((card, number, slots)) = card_block(hub, up, size, ahead, behind) { return Ok((None, Some(card), number, slots)) }
+    let slots = slots_for(size, ahead, behind);
+    let (block, number) = attach(hub, size, slots, who)?;
+    Ok((Some(block), None, number, slots))
+}
+
 /// The window's slots at a size: the read-ahead setting's, bounded by [`BUDGET`].
 fn slots_for(size: &Size, ahead: i32, behind: i32) -> u32 { ((ahead + behind + 1).max(8) as u64).min(BUDGET / size.bytes.max(1)).max(8) as u32 }
 /// The smallest size that covers a picture `width` pixels wide on screen (0: not known yet - a full-HD picture).
@@ -86,6 +136,8 @@ fn size_for(sizes: &[Size], width: u32) -> Size {
 type Reply = Box<dyn FnOnce(ToHost) + Send>;
 /// One running provider: requests go out with a number, and each answer finds its asker by it.
 struct Hub { provider: Provider, waiting: Mutex<HashMap<u64, Reply>>, alive: AtomicBool, page: u64, blocks: AtomicU32,
+    /// the kinds of block on the GPU the provider said it writes
+    gpu: Vec<String>,
     /// who is told when the user changes a clip's settings in the provider, by the clip's number
     changed: Mutex<HashMap<u32, Box<dyn Fn() + Send>>> }
 
@@ -101,8 +153,8 @@ impl Hub {
         hubs.retain(|(_, h)| h.alive.load(Acquire));
         if let Some((_, h)) = hubs.iter().find(|(exe, _)| *exe == d.executable) { return Ok(h.clone()) }
         let (provider, answers) = Provider::start(&d.executable, &d.args, "QCView").map_err(|e| Error::Open(format!("{}: {e}", d.name)))?;
-        let page = match answers.recv_timeout(PATIENCE) { Ok((_, Some(ToHost::Hello { version: VERSION, page, .. }))) => page, Ok((_, Some(ToHost::Error { message, .. }))) => return Err(Error::Open(format!("{}: {message}", d.name))), _ => return Err(Error::Open(format!("{} did not answer", d.name))) };
-        let hub = Arc::new(Hub { provider, waiting: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), page, blocks: AtomicU32::new(0), changed: Mutex::new(HashMap::new()) });
+        let (page, gpu) = match answers.recv_timeout(PATIENCE) { Ok((_, Some(ToHost::Hello { version: VERSION, page, gpu, .. }))) => (page, gpu), Ok((_, Some(ToHost::Error { message, .. }))) => return Err(Error::Open(format!("{}: {message}", d.name))), _ => return Err(Error::Open(format!("{} did not answer", d.name))) };
+        let hub = Arc::new(Hub { provider, waiting: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), page, gpu, blocks: AtomicU32::new(0), changed: Mutex::new(HashMap::new()) });
         let h = hub.clone();
         std::thread::Builder::new().name("qcv-remote-in".into()).spawn(move || {
             for (_, m) in answers {
@@ -150,6 +202,8 @@ struct Window {
     made: HashMap<i32, (u32, u32, u32)>,
     failed: Vec<i32>,
     block: Option<Arc<Block>>,
+    /// ... or the slots are on the presenter's card (then `block` is None)
+    card: Option<Arc<Card>>,
     pins: Vec<Arc<()>>,
     /// the frames in `made` are the provider's display rendering
     display: bool,
@@ -179,7 +233,10 @@ pub struct RemoteDecoder {
     pub provider: String, pub facts: ClipFacts, hub: Arc<Hub>,
 }
 #[derive(Clone)]
-struct FrameParts { f: i32, bytes: Arc<SlotBytes>, w: u32, h: u32, display: bool }
+struct FrameParts { f: i32, px: Px, w: u32, h: u32, display: bool }
+/// A frame's samples: a slot of a memory block read in place, or a texture the slot on the card was copied to.
+#[derive(Clone)]
+enum Px { Memory(Arc<SlotBytes>), Gpu(Arc<GpuPlanes>) }
 
 /// Scene-linear Rec.2020, or the display rendering: Rec.709 values shown as they are (tagged sRGB, which the presenter
 /// shows as stored).
@@ -189,7 +246,8 @@ fn meta(display: bool) -> ColorMeta {
 
 impl RemoteDecoder {
     /// `ahead` / `behind`: the read-ahead setting's window, in frames (bounded here by [`BUDGET`]).
-    pub fn open(path: &str, ahead: i32, behind: i32) -> Result<RemoteDecoder, Error> {
+    /// `up`: the presenter's device, where frames may go to a block on its card (None: memory).
+    pub fn open(path: &str, ahead: i32, behind: i32, up: Option<Uploader>) -> Result<RemoteDecoder, Error> {
         let described = provider_for(path).ok_or_else(|| Error::Open("no provider for this kind of file is installed".into()))?;
         let hub = Hub::of(described)?;
         // as the display rendering when the viewer said so and the provider offers one (it refuses, or answers scene-linear, when not)
@@ -201,8 +259,7 @@ impl RemoteDecoder {
         remember(path, &described.name, &facts);
         // the smallest size that still covers a full-HD picture, until a viewer says what it shows (`set_view`)
         let size = size_for(&facts.picture.sizes, 0);
-        let slots = slots_for(&size, ahead, behind);
-        let (block, number) = attach(&hub, &size, slots, &described.name)?;
+        let (block, card, number, slots) = place(&hub, &size, ahead, behind, &described.name, up.as_ref())?;
 
         let (frames, rate) = (facts.frames.min(i32::MAX as u64) as i32, (facts.rate.0.max(1) as i32, facts.rate.1.max(1) as i32));
         let fps = rate.0 as f64 / rate.1 as f64;
@@ -210,9 +267,9 @@ impl RemoteDecoder {
             source_timecode: (!facts.timecode.is_empty()).then(|| facts.timecode.clone()), drop_frame: facts.drop_frame, time_base: (rate.1, rate.0), frame_rate: rate, intra_only: true, meta: meta(display), duration_secs: frames as f64 / fps, tags: Default::default() };
         let index = Arc::new(FrameIndex::new(rate.1, rate.0, rate.0, rate.1, frames, true));
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared { window: Mutex::new(Window { block: Some(block.clone()), pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display), clip: AtomicU32::new(facts.clip), stale: AtomicBool::new(false), settings: AtomicU32::new(0) });
+        let shared = Arc::new(Shared { window: Mutex::new(Window { block, card, pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display), clip: AtomicU32::new(facts.clip), stale: AtomicBool::new(false), settings: AtomicU32::new(0) });
         let job = Worker { hub, clip: facts.clip, block: number, scale: size.scale, frames, slots, behind: behind.clamp(0, slots as i32 / 4), shared: shared.clone(), tx, rx, flying: HashMap::new(), free: (0..slots).rev().collect(),
-            sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, turning: None, who: described.name.clone(), path: path.to_string(), display };
+            sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, turning: None, who: described.name.clone(), path: path.to_string(), display, up };
         job.listen();
         let hub = job.hub.clone();
         let worker = std::thread::Builder::new().name("qcv-remote".into()).spawn(move || job.run()).map_err(|e| Error::Open(e.to_string()))?;
@@ -290,19 +347,28 @@ impl RemoteDecoder {
     fn parts(&self, f: i32) -> Option<FrameParts> {
         let w = self.shared.window.lock().unwrap();
         let &(slot, width, height) = w.made.get(&f)?;
+        let pin = w.pins[slot as usize].clone();
+        // on the card: the slot is copied there into a texture to show, and stays unwritten until the card has done it
+        if let Some(card) = &w.card { return Some(FrameParts { f, px: Px::Gpu(card.show(slot, width, height, true, move || drop(pin))), w: width, h: height, display: w.display }) }
         let block = w.block.clone()?;
-        Some(FrameParts { f, bytes: Arc::new(SlotBytes { block, slot, len: width as usize * height as usize * 8, _pin: w.pins[slot as usize].clone() }), w: width, h: height, display: w.display })
+        Some(FrameParts { f, px: Px::Memory(Arc::new(SlotBytes { block, slot, len: width as usize * height as usize * 8, _pin: pin })), w: width, h: height, display: w.display })
     }
     fn handle(&self, p: &FrameParts) -> FrameHandle {
         // rows of a multiple of 256 bytes are read in place; any other width is copied once into padded rows
         let row = p.w as usize * 8;
-        let plane = if row % 256 == 0 { Plane { data: p.bytes.clone(), width: p.w, height: p.h, pitch: row as u32 } } else {
-            let pitch = row.div_ceil(256) * 256;
-            let (src, mut padded) = ((*p.bytes).as_ref(), vec![0u8; pitch * p.h as usize]);
-            for y in 0..p.h as usize { padded[y * pitch..y * pitch + row].copy_from_slice(&src[y * row..(y + 1) * row]) }
-            Plane::owned(padded, p.w, p.h, pitch as u32)
+        let pixels = match &p.px {
+            Px::Gpu(planes) => Pixels::Gpu(planes.clone()),
+            Px::Memory(bytes) => {
+                let plane = if row % 256 == 0 { Plane { data: bytes.clone(), width: p.w, height: p.h, pitch: row as u32 } } else {
+                    let pitch = row.div_ceil(256) * 256;
+                    let (src, mut padded) = ((**bytes).as_ref(), vec![0u8; pitch * p.h as usize]);
+                    for y in 0..p.h as usize { padded[y * pitch..y * pitch + row].copy_from_slice(&src[y * row..(y + 1) * row]) }
+                    Plane::owned(padded, p.w, p.h, pitch as u32)
+                };
+                Pixels::Planar { planes: vec![plane], layout: PlanarLayout::RgbaF16 { premultiplied: true } }
+            }
         };
-        let frame = Frame { width: p.w, height: p.h, pixels: Pixels::Planar { planes: vec![plane], layout: PlanarLayout::RgbaF16 { premultiplied: true } }, meta: meta(p.display) };
+        let frame = Frame { width: p.w, height: p.h, pixels, meta: meta(p.display) };
         FrameHandle { frame, pts: p.f as i64, pts_us: if self.fps > 0.0 { (p.f as f64 / self.fps * 1e6) as i64 } else { 0 }, frame_no: p.f, keyframe: true, decode_ms: 0.0 }
     }
     fn landed(&self, p: FrameParts) -> Option<FrameHandle> {
@@ -345,7 +411,7 @@ struct Worker { hub: Arc<Hub>, clip: u32, block: u32, scale: u32, frames: i32, s
     sizes: Vec<Size>, /// the read-ahead setting's (ahead, behind)
     window: (i32, i32), /// counts the blocks this clip has had: an answer for an earlier one is not ours any more
     generation: u32, /// a size the viewer asks for, and since when
-    turning: Option<(u32, Instant)>, who: String, path: String, /// the clip is open as its display rendering
+    turning: Option<(u32, Instant)>, who: String, path: String, /** the presenter's device, for blocks on its card */ up: Option<Uploader>, /// the clip is open as its display rendering
     display: bool }
 /// How long a new size on screen has to hold before frames are asked at it.
 const SETTLE: Duration = Duration::from_millis(400);
@@ -372,13 +438,13 @@ impl Worker {
         // The clip and the block are given back. A provider that is alive answers `detached` once nothing of ours is
         // under way; only then (or once it is gone) may the memory be let go - and it stays mapped for as long as a
         // frame still on screen reads it.
-        let block = self.shared.window.lock().unwrap().block.take();
+        let (block, card) = { let mut w = self.shared.window.lock().unwrap(); (w.block.take(), w.card.take()) };
         self.hub.changed.lock().unwrap().remove(&self.clip);
         if self.hub.alive.load(Acquire) {
             let detached = self.hub.call(|id| ToProvider::Detach { id, block: self.block }, Duration::from_secs(5));
             let _ = self.hub.call(|id| ToProvider::Close { id, clip: self.clip }, Duration::from_secs(5));
             // no answer from a provider still running: it may yet write - the mapping is kept rather than pulled from under it
-            if detached.is_none() && self.hub.alive.load(Acquire) && let Some(b) = block { std::mem::forget(b) }
+            if detached.is_none() && self.hub.alive.load(Acquire) { if let Some(b) = block { std::mem::forget(b) } if let Some(c) = card { std::mem::forget(c) } }
         }
     }
     /// The viewer shows the picture at another size, and has for a moment: a block of slots of that size takes the
@@ -400,12 +466,11 @@ impl Worker {
             Some(ToHost::Clip(c)) if (c.picture.encoding == "display") == display => clip = c.clip,
             other => { if let Some(ToHost::Clip(c)) = other { let clip = c.clip; self.hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {})); } log::warn!("remote sequence: the clip did not open in the other encoding"); self.shared.want_display.store(self.display, Release); return }
         } }
-        let slots = slots_for(&want, self.window.0, self.window.1);
-        let (block, number) = match attach(&self.hub, &want, slots, &self.who) { Ok(b) => b, Err(e) => {
+        let (block, card, number, slots) = match place(&self.hub, &want, self.window.0, self.window.1, &self.who, self.up.as_ref()) { Ok(b) => b, Err(e) => {
             log::warn!("remote sequence: no block at {} x {}: {e}", want.width, want.height); self.shared.view.store(0, Release); self.shared.want_display.store(self.display, Release);
             if clip != self.clip { self.hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {})); }
             return } };
-        let old = { let mut w = self.shared.window.lock().unwrap(); w.made.clear(); w.failed.clear(); w.pins = (0..slots).map(|_| Arc::new(())).collect(); w.display = display; w.block.replace(block) };
+        let old = { let mut w = self.shared.window.lock().unwrap(); w.made.clear(); w.failed.clear(); w.pins = (0..slots).map(|_| Arc::new(())).collect(); w.display = display; (std::mem::replace(&mut w.block, block), std::mem::replace(&mut w.card, card)) };
         if clip != self.clip {
             let gone = std::mem::replace(&mut self.clip, clip); self.hub.changed.lock().unwrap().remove(&gone); self.listen(); self.shared.clip.store(clip, Release);
             self.hub.ask(|id| ToProvider::Close { id, clip: gone }, Box::new(|_| {})); self.display = display; self.shared.display.store(display, Release);
@@ -532,7 +597,7 @@ mod tests {
         for f in 0..8 { thumbs.load_thumbnail(f, 320).expect("a thumbnail"); }
         eprintln!("8 more thumbnails: {:.1} ms each", t.elapsed().as_secs_f64() * 1e3 / 8.0);
 
-        let d = RemoteDecoder::open(&clip, 24, 4).expect("the clip opens beside its thumbnail loader");
+        let d = RemoteDecoder::open(&clip, 24, 4, None).expect("the clip opens beside its thumbnail loader");
         assert!(wait(20, || d.fetch_front().is_some()), "the first frame lands");
         let first = d.decode_size();
         let small = c.picture.sizes.iter().map(|s| s.width).min().unwrap();
@@ -588,7 +653,7 @@ mod tests {
         // leaving does not wait on the provider for long
         for round in 0..4 {
             let t = Instant::now();
-            let again = RemoteDecoder::open(&clip, 24, 4).expect("the clip opens again");
+            let again = RemoteDecoder::open(&clip, 24, 4, None).expect("the clip opens again");
             assert!(wait(20, || again.fetch_front().is_some()), "its first frame lands");
             let first = t.elapsed();
             if round % 2 == 1 { again.play(); again.seek_to_frame((c.frames / 2) as i32); let _ = wait(1, || again.fetch_front().is_some()); }   // (left in the middle of work)
@@ -610,6 +675,56 @@ mod tests {
         eprintln!("killed: the clip is in error after {:.0} ms: {}", t.elapsed().as_secs_f64() * 1e3, d.last_error());
         assert!(d.fetch_latest().is_some(), "the last picture holds");
         drop(d);
-        assert!(RemoteDecoder::open(&clip, 24, 4).is_ok(), "the next open starts the provider anew");
+        assert!(RemoteDecoder::open(&clip, 24, 4, None).is_ok(), "the next open starts the provider anew");
+    }
+    /// Windows, with a provider that writes blocks on the GPU and `QCV_REMOTE_CARD` set beside `QCV_REMOTE_CLIP`: the
+    /// clip's frames through a block on the presenter's card are the picture its frames through memory are, and they
+    /// come as textures; frames are counted each way.
+    #[cfg(windows)]
+    #[test]
+    fn frames_from_a_block_on_the_card() {
+        let (Ok(clip), true) = (std::env::var("QCV_REMOTE_CLIP"), std::env::var_os("QCV_REMOTE_CARD").is_some()) else { eprintln!("QCV_REMOTE_CLIP and QCV_REMOTE_CARD not set: skipped"); return };
+        let mut engine = min_present::engine::Engine::headless(wgpu::TextureFormat::Rgba16Float).expect("a headless engine");
+        let mut look = |d: &RemoteDecoder, f: i32| -> (Vec<f32>, bool) {
+            d.seek_to_frame(f);
+            let mut got = None;
+            assert!(wait(30, || { got = d.fetch_front(); got.is_some() }), "frame {f} lands");
+            let h = got.unwrap();
+            let on_card = matches!(h.frame.pixels, Pixels::Gpu(_));
+            engine.show(&h.frame).expect("the frame shown");
+            (engine.capture(false).expect("the picture").0, on_card)
+        };
+        // through memory, then through the card: the same decoder size (full HD's cover), the same frames
+        gpu_blocks(false);
+        let memory = RemoteDecoder::open(&clip, 24, 4, Some(engine.uploader())).expect("the clip through memory");
+        let frames = memory.frames;
+        let picks: Vec<i32> = [0, frames / 2, frames - 1].into_iter().collect();
+        let through_memory: Vec<Vec<f32>> = picks.iter().map(|f| { let (px, on_card) = look(&memory, *f); assert!(!on_card); px }).collect();
+        let rate = |d: &RemoteDecoder| -> f64 { d.seek_to_frame(0); assert!(wait(30, || d.fetch_front().is_some())); d.play(); let n = frames.min(90); let t = Instant::now(); for f in 1..n { assert!(wait(30, || d.fetch_due(f).0.is_some()), "frame {f} plays") } (n - 1) as f64 / t.elapsed().as_secs_f64() };
+        let memory_rate = rate(&memory);
+        let size = memory.decode_size();
+        drop(memory);
+        gpu_blocks(true);
+        let card = RemoteDecoder::open(&clip, 24, 4, Some(engine.uploader())).expect("the clip through the card");
+        assert_eq!(card.decode_size(), size);
+        for (f, want) in picks.iter().zip(&through_memory) {
+            let (px, on_card) = look(&card, *f);
+            assert!(on_card, "the frame comes as a texture from a block on the card (was the block refused? see the log)");
+            let far = px.iter().zip(want).filter(|(a, b)| (**a - **b).abs() > 0.01 * a.abs().max(b.abs()).max(0.01)).count();
+            eprintln!("frame {f} at {} x {}: {far} of {} values more than 1 % from the memory path's", size.0, size.1, px.len());
+            assert!((far as f64) < px.len() as f64 * 0.001, "the picture through the card is the picture through memory");
+        }
+        let card_rate = rate(&card);
+        eprintln!("played as fast as they come at {} x {}: {card_rate:.0} frames a second through the card, {memory_rate:.0} through memory", size.0, size.1);
+        // at full size, where the card is for
+        let full = card.facts.picture.sizes.iter().map(|s| s.width).max().unwrap();
+        if full > size.0 {
+            card.set_view(full);
+            assert!(wait(30, || card.decode_size().0 == full && card.fetch_due(i32::MAX).0.is_some()), "the clip at full size through the card");
+            let full_rate = rate(&card);
+            eprintln!("at full size ({} x {}): {full_rate:.0} frames a second through the card", card.decode_size().0, card.decode_size().1);
+        }
+        drop(card);
+        gpu_blocks(false);
     }
 }
