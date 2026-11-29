@@ -261,17 +261,23 @@ impl VideoThumbLoader {
         let fps = session.info.rate().as_f64(); let frames = session.info.frame_count;
         Some(VideoThumbLoader { session, fps, frames, sws: std::ptr::null_mut(), sws_key: (0, 0, 0, 0, 0), range })
     }
-    pub fn factory() -> LoaderFactory { Arc::new(|key: &str| { let (path, r) = split_range_key(key); VideoThumbLoader::open_with(path, r).map(|l| Box::new(l) as Box<dyn ThumbLoader>) }) }
+    pub fn factory() -> LoaderFactory { Arc::new(|key: &str| video_loader(key)) }
     /// QCView `getOrCreateLoader`: a still's key (an image-sequence frame's own file, `?layer=` for an EXR part) goes to the
     /// image loaders, anything else to the video loader.
     pub fn any_factory() -> LoaderFactory {
         Arc::new(|key: &str| {
             let (file, layer) = key.split_once("?layer=").unwrap_or((key, ""));
             if min_image::Format::of(file).is_some() { return Some(Box::new(ImageThumbLoader { path: file.to_string(), layer: layer.to_string() }) as Box<dyn ThumbLoader>) }
-            let (path, r) = split_range_key(key);
-            VideoThumbLoader::open_with(path, r).map(|l| Box::new(l) as Box<dyn ThumbLoader>)
+            video_loader(key)
         })
     }
+}
+/// The loader for a file of moving pictures by its key: a remote sequence's comes from its provider (canon row 624),
+/// any other from FFmpeg, with the key's Range override.
+pub fn video_loader(key: &str) -> Option<Box<dyn ThumbLoader>> {
+    let (path, r) = split_range_key(key);
+    if crate::remote_decoder::reads(path) { return crate::remote_decoder::RemoteThumbLoader::open(path).map(|l| Box::new(l) as Box<dyn ThumbLoader>) }
+    VideoThumbLoader::open_with(path, r).map(|l| Box::new(l) as Box<dyn ThumbLoader>)
 }
 /// A video's cache key with its Range override (`?range=full` / `?range=limited`; Auto = the bare path), so thumbnails
 /// made under one override never answer for another — the `?layer=` pattern.

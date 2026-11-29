@@ -4667,3 +4667,13 @@ msgstr "タイムコードは映像上に残ります。クリックするとコ
 msgctxt "CompactStrip"
 msgid "Timecode hides with the controls. Click to keep it on the picture."
 msgstr "タイムコードはコントロールと一緒に隠れます。クリックすると映像上に残ります。"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Auto (Linear)"
+msgstr "自動（リニア）"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "The program that reads this clip stopped. Open the clip again to start it anew."
+msgstr "このクリップを読み込むプログラムが停止しました。クリップをもう一度開くと再起動します。"

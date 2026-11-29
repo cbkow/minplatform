@@ -153,7 +153,7 @@ impl ProjectManager {
         let item = MediaItem { id: new_uuid(), name: Path::new(&abs).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), path: abs.clone(), media_type: t, ..Default::default() };
         let id = item.id.clone();
         self.pool.push(item); self.route(&id, t); self.mark_dirty();
-        let probes = if matches!(t, MediaType::Video | MediaType::Audio) { vec![Probe::FullVideo(id.clone(), abs.clone()), Probe::Adobe(id.clone(), abs)] } else { vec![] };
+        let probes = if matches!(t, MediaType::Video | MediaType::Audio | MediaType::RemoteSequence /* its provider states what FFmpeg does not find */) { vec![Probe::FullVideo(id.clone(), abs.clone()), Probe::Adobe(id.clone(), abs)] } else { vec![] };
         (Some(id), probes)
     }
     fn add_sequence(&mut self, abs_first: &str, seq: min_paths::sequence::Sequence, fps: f64) -> String {

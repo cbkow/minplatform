@@ -30,6 +30,9 @@ impl MetadataService {
         })).ok();
     }
     pub fn request_video_extraction(&self, media_id: &str, path: &str) { let id = media_id.to_string(); self.submit(media_id, path, "video", move |p| MetadataEvent::Video(id, extract(p))) }
+    /// As `request_video_extraction`, with what the extraction found passed through `finish` on the worker (a source
+    /// FFmpeg reads only in part states the rest itself: a remote sequence, canon row 624).
+    pub fn request_video_extraction_with(&self, media_id: &str, path: &str, finish: impl FnOnce(&str, VideoMetadata) -> VideoMetadata + Send + 'static) { let id = media_id.to_string(); self.submit(media_id, path, "video", move |p| MetadataEvent::Video(id, finish(p, extract(p)))) }
     pub fn request_adobe_extraction(&self, media_id: &str, path: &str) { let id = media_id.to_string(); self.submit(media_id, path, "adobe", move |p| MetadataEvent::Adobe(id, read_adobe_metadata(p))) }
     pub fn request_rotation_probe(&self, media_id: &str, path: &str) { let id = media_id.to_string(); self.submit(media_id, path, "rotation", move |p| MetadataEvent::Rotation(id, probe_rotation(p))) }
     pub fn request_container_probe(&self, media_id: &str, path: &str) { let id = media_id.to_string(); self.submit(media_id, path, "container", move |p| MetadataEvent::Container(id, probe_container(p))) }

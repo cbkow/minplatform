@@ -4675,3 +4675,13 @@ msgstr "O timecode permanece sobre a imagem. Clique para ocultá-lo com os contr
 msgctxt "CompactStrip"
 msgid "Timecode hides with the controls. Click to keep it on the picture."
 msgstr "O timecode é ocultado com os controles. Clique para mantê-lo sobre a imagem."
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Auto (Linear)"
+msgstr "Auto (Linear)"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "The program that reads this clip stopped. Open the clip again to start it anew."
+msgstr "O programa que lê este clipe parou. Abra o clipe novamente para reiniciá-lo."

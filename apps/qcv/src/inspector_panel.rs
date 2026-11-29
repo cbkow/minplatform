@@ -238,9 +238,8 @@ impl InspectorPanel {
             let (tx, rx) = std::sync::mpsc::channel(); self.hero_rx = Some(rx);
             let seq = p.decoder().as_sequence().is_some();
             if !p.is_audio_only() { std::thread::Builder::new().name("qcv-hero".into()).spawn(move || {
-                use qcv_player::ThumbLoader;
                 let px = if seq { qcv_player::min_image::load_thumbnail(&src, &layer, 480).ok().and_then(|img| qcv_player::thumbnail_cache::image_thumb(&img, 480)) }
-                         else { let (file, r) = qcv_player::thumbnail_cache::split_range_key(&src); qcv_player::VideoThumbLoader::open_with(file, r).and_then(|mut l| l.load_thumbnail(frame, 480)) };
+                         else { qcv_player::thumbnail_cache::video_loader(&src).and_then(|mut l| l.load_thumbnail(frame, 480)) };
                 let _ = tx.send((key, px));
             }).ok(); }
         }
@@ -360,6 +359,7 @@ impl InspectorPanel {
         let detected_t = v.map(|m| { let t = m.color_transfer.to_lowercase(); let p = m.color_primaries.to_lowercase();
             if t == "smpte2084" || t.contains("pq") { if p.contains("432") || p.contains("431") || p.contains("p3") { "Auto (PQ P3)" } else { "Auto (PQ 2020)" } }
             else if t.contains("arib") || t.contains("hlg") { "Auto (HLG)" }
+            else if t == "linear" { "Auto (Linear)" }   // ours: a source that states linear light (a remote sequence, canon row 624)
             else if t.is_empty() || t == "unknown" || t == "unspecified" { "Auto (SDR, untagged)" } else { "Auto (SDR)" } }).unwrap_or("Auto");
         color.push(chips("Transfer", &[("auto", detected_t), ("sdr", "SDR 709"), ("pq2020", "PQ 2020"), ("pqp3", "PQ P3"), ("hlg", "HLG"), ("linear", "Linear")],
             match self.transfer { TransferOverride::Auto => "auto", TransferOverride::SdrRec709 => "sdr", TransferOverride::Pq2020 => "pq2020", TransferOverride::PqP3D65 => "pqp3", TransferOverride::Hlg => "hlg", TransferOverride::Linear => "linear" }));

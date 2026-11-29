@@ -19,6 +19,10 @@ pub fn media_info(m: &MediaItem) -> MediaInfo {
         if v.loaded { fps = v.frame_rate; frames = v.total_frames as i64; w = v.width; h = v.height; probed_audio = v.audio_channels > 0; }   // the item's `has_audio` is not known yet either (the playbar's waveform reads the clip's)
         else { log::warn!("playlist: no metadata for '{}' — the clip is empty until it arrives", m.name); }
     }
+    // a remote sequence whose facts have not arrived yet: its provider is asked now
+    if kind == ClipMediaKind::RemoteSequence && (fps <= 0.0 || frames <= 0) && let Some((_, c)) = qcv_player::remote_decoder::facts(&m.path) {
+        fps = c.rate.0.max(1) as f64 / c.rate.1.max(1) as f64; frames = c.frames as i64; w = c.width as i32; h = c.height as i32;
+    }
     let rate = if fps > 0.0 { Rate::from_f64(fps) } else { Rate::new(24, 1) };
     // an audio clip (canon row 278): its duration at the audio mode's 24 fps — the item's, or a probe before the metadata arrives
     let secs = if kind == ClipMediaKind::Audio && m.duration <= 0.0 { qcv_meta::extract(&m.path).duration } else { m.duration };

@@ -4683,3 +4683,13 @@ msgstr "Тайм-код остаётся на изображении. Нажми
 msgctxt "CompactStrip"
 msgid "Timecode hides with the controls. Click to keep it on the picture."
 msgstr "Тайм-код скрывается вместе с элементами управления. Нажмите, чтобы он оставался на изображении."
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Auto (Linear)"
+msgstr "Авто (Линейный)"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "The program that reads this clip stopped. Open the clip again to start it anew."
+msgstr "Программа, читающая этот клип, остановилась. Откройте клип снова, чтобы запустить её заново."

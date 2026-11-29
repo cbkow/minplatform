@@ -51,6 +51,40 @@ pub fn provider_for(path: &str) -> Option<&'static Described> {
 /// Whether a provider opens this path.
 pub fn reads(path: &str) -> bool { provider_for(path).is_some() }
 
+/// A clip's facts as its provider stated them, with the provider's name: remembered from the clip's last open, else
+/// asked now - the clip is opened and closed again, no frame is made. None where no provider reads the path or answers.
+pub fn facts(path: &str) -> Option<(String, ClipFacts)> {
+    if let Some(k) = KNOWN.lock().unwrap().iter().find(|k| k.0 == path) { return Some((k.1.clone(), k.2.clone())) }
+    let described = provider_for(path)?;
+    let hub = Hub::of(described).ok()?;
+    let Some(ToHost::Clip(c)) = hub.call(|id| ToProvider::Open { id, path: path.to_string(), gamut: Some("rec2020".into()) }, PATIENCE) else { return None };
+    let clip = c.clip;
+    hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {}));
+    remember(path, &described.name, &c);
+    Some((described.name.clone(), c))
+}
+static KNOWN: Mutex<Vec<(String, String, ClipFacts)>> = Mutex::new(Vec::new());
+fn remember(path: &str, provider: &str, c: &ClipFacts) { let mut k = KNOWN.lock().unwrap(); k.retain(|e| e.0 != path); k.push((path.to_string(), provider.to_string(), c.clone())); }
+
+/// A block of `slots` frames of `size` made and handed to the provider: the block, its number, its slot count.
+fn attach(hub: &Hub, size: &Size, slots: u32, who: &str) -> Result<(Arc<Block>, u32), Error> {
+    let number = hub.blocks.fetch_add(1, AcqRel) + 1;
+    let name = format!("/qcv-{}-{number}", std::process::id());
+    let bytes = (size.bytes.div_ceil(hub.page.max(1)) * hub.page.max(1)) as usize;
+    let block = Arc::new(Block::create(&name, slots, bytes).map_err(|e| Error::Open(format!("{slots} frames of shared memory: {e}")))?);
+    let attached = hub.call(|id| ToProvider::Attach { id, block: number, name: name.clone(), slots, slot_bytes: bytes as u64, purpose: Purpose::Frames }, PATIENCE);
+    block.unlink();
+    if !matches!(attached, Some(ToHost::Attached { .. })) { return Err(Error::Open(match attached { Some(ToHost::Error { message, .. }) => message, _ => format!("{who} did not take the shared memory") })) }
+    Ok((block, number))
+}
+/// The window's slots at a size: the read-ahead setting's, bounded by [`BUDGET`].
+fn slots_for(size: &Size, ahead: i32, behind: i32) -> u32 { ((ahead + behind + 1).max(8) as u64).min(BUDGET / size.bytes.max(1)).max(8) as u32 }
+/// The smallest size that covers a picture `width` pixels wide on screen (0: not known yet - a full-HD picture).
+fn size_for(sizes: &[Size], width: u32) -> Size {
+    let width = if width == 0 { 1920 } else { width };
+    sizes.iter().filter(|s| s.width >= width).min_by_key(|s| s.width).or_else(|| sizes.iter().max_by_key(|s| s.width)).cloned().unwrap()
+}
+
 type Reply = Box<dyn FnOnce(ToHost) + Send>;
 /// One running provider: requests go out with a number, and each answer finds its asker by it.
 struct Hub { provider: Provider, waiting: Mutex<HashMap<u64, Reply>>, alive: AtomicBool, page: u64, blocks: AtomicU32 }
@@ -105,7 +139,8 @@ unsafe impl Send for SlotBytes {}
 unsafe impl Sync for SlotBytes {}
 impl AsRef<[u8]> for SlotBytes { fn as_ref(&self) -> &[u8] { unsafe { std::slice::from_raw_parts(self.block.slot(self.slot), self.len) } } }
 
-enum Ev { Answer(ToHost, i32, u32), Wake }
+/// (an answer: the message, its frame, its slot, and the block generation it was asked in)
+enum Ev { Answer(ToHost, i32, u32, u32), Wake }
 #[derive(Default)]
 struct Window {
     playhead: i32,
@@ -115,7 +150,13 @@ struct Window {
     block: Option<Arc<Block>>,
     pins: Vec<Arc<()>>,
 }
-struct Shared { window: Mutex<Window>, wake: Mutex<Sender<Ev>>, stop: AtomicBool, dead: AtomicBool, why: Mutex<String> }
+struct Shared { window: Mutex<Window>, wake: Mutex<Sender<Ev>>, stop: AtomicBool, dead: AtomicBool, why: Mutex<String>,
+    /// the picture's width on screen in pixels, as the viewer said last (0: not said)
+    view: AtomicU32,
+    /// the frames were thrown away (another size): the one on screen is to be handed out again
+    redo: AtomicBool,
+    /// the size frames are asked at now, as (width, height)
+    size: Mutex<(u32, u32)> }
 
 pub struct RemoteDecoder {
     pub info: SessionInfo, index: Arc<FrameIndex>, fps: f64, frames: i32,
@@ -144,16 +185,11 @@ impl RemoteDecoder {
         let facts = match hub.call(|id| ToProvider::Open { id, path: path.to_string(), gamut: Some("rec2020".into()) }, PATIENCE) {
             Some(ToHost::Clip(c)) => c, Some(ToHost::Error { message, .. }) => return Err(Error::Open(message)), _ => return Err(Error::Open(format!("{} did not answer", described.name))) };
         if facts.frames == 0 || facts.picture.sizes.is_empty() { return Err(Error::Open("the clip has no frames".into())) }
-        // the smallest size that still covers a full-HD picture, until a viewer says what it shows
-        let size = facts.picture.sizes.iter().filter(|s| s.width >= 1920).min_by_key(|s| s.width).or_else(|| facts.picture.sizes.iter().max_by_key(|s| s.width)).cloned().unwrap();
-        let slots = ((ahead + behind + 1).max(8) as u64).min(BUDGET / size.bytes.max(1)).max(8) as u32;
-        let number = hub.blocks.fetch_add(1, AcqRel) + 1;
-        let name = format!("/qcv-{}-{number}", std::process::id());
-        let bytes = (size.bytes.div_ceil(hub.page.max(1)) * hub.page.max(1)) as usize;
-        let block = Arc::new(Block::create(&name, slots, bytes).map_err(|e| Error::Open(format!("{slots} frames of shared memory: {e}")))?);
-        let attached = hub.call(|id| ToProvider::Attach { id, block: number, name: name.clone(), slots, slot_bytes: bytes as u64, purpose: Purpose::Frames }, PATIENCE);
-        block.unlink();
-        if !matches!(attached, Some(ToHost::Attached { .. })) { return Err(Error::Open(match attached { Some(ToHost::Error { message, .. }) => message, _ => format!("{} did not take the shared memory", described.name) })) }
+        remember(path, &described.name, &facts);
+        // the smallest size that still covers a full-HD picture, until a viewer says what it shows (`set_view`)
+        let size = size_for(&facts.picture.sizes, 0);
+        let slots = slots_for(&size, ahead, behind);
+        let (block, number) = attach(&hub, &size, slots, &described.name)?;
 
         let (frames, rate) = (facts.frames.min(i32::MAX as u64) as i32, (facts.rate.0.max(1) as i32, facts.rate.1.max(1) as i32));
         let fps = rate.0 as f64 / rate.1 as f64;
@@ -161,8 +197,9 @@ impl RemoteDecoder {
             source_timecode: (!facts.timecode.is_empty()).then(|| facts.timecode.clone()), drop_frame: facts.drop_frame, time_base: (rate.1, rate.0), frame_rate: rate, intra_only: true, meta: meta(), duration_secs: frames as f64 / fps, tags: Default::default() };
         let index = Arc::new(FrameIndex::new(rate.1, rate.0, rate.0, rate.1, frames, true));
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared { window: Mutex::new(Window { block: Some(block.clone()), pins: (0..slots).map(|_| Arc::new(())).collect(), ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()) });
-        let job = Worker { hub, clip: facts.clip, block: number, scale: size.scale, frames, slots, behind: behind.clamp(0, slots as i32 / 4), shared: shared.clone(), tx, rx, flying: HashMap::new(), free: (0..slots).rev().collect() };
+        let shared = Arc::new(Shared { window: Mutex::new(Window { block: Some(block.clone()), pins: (0..slots).map(|_| Arc::new(())).collect(), ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)) });
+        let job = Worker { hub, clip: facts.clip, block: number, scale: size.scale, frames, slots, behind: behind.clamp(0, slots as i32 / 4), shared: shared.clone(), tx, rx, flying: HashMap::new(), free: (0..slots).rev().collect(),
+            sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, turning: None, who: described.name.clone() };
         let worker = std::thread::Builder::new().name("qcv-remote".into()).spawn(move || job.run()).map_err(|e| Error::Open(e.to_string()))?;
         Ok(RemoteDecoder { info, index, fps, frames, shared, worker: Some(worker), playing: AtomicBool::new(false), seeks: AtomicU32::new(0), published: AtomicU64::new(0), current: AtomicI32::new(-1),
             want: Mutex::new(Some(0)), last: AtomicI32::new(-1), shown: Mutex::new(None), provider: described.name.clone(), facts })
@@ -183,6 +220,12 @@ impl RemoteDecoder {
         let w = self.shared.window.lock().unwrap();
         ((1..=w.playhead).take_while(|d| w.made.contains_key(&(w.playhead - d))).count() as i32, (1..self.frames - w.playhead).take_while(|d| w.made.contains_key(&(w.playhead + d))).count() as i32)
     }
+
+    /// The picture is `width` pixels wide on screen: frames are asked at the smallest size that covers it. A change is
+    /// taken up once it has held for a moment (a window being dragged to a new size asks for nothing on the way).
+    pub fn set_view(&self, width: u32) { self.shared.view.store(width, Release) }
+    /// The size frames are asked at now.
+    pub fn decode_size(&self) -> (u32, u32) { *self.shared.size.lock().unwrap() }
 
     fn move_to(&self, f: i32) {
         let f = f.clamp(0, self.frames - 1);
@@ -235,6 +278,7 @@ impl RemoteDecoder {
     pub fn fetch_due(&self, f: i32) -> (Option<FrameHandle>, u32) {
         if self.want.lock().unwrap().is_some() { return (self.fetch_front(), 0) }
         let f = if f == i32::MAX { self.shared.window.lock().unwrap().playhead } else { self.move_to(f); f.clamp(0, self.frames - 1) };
+        if self.shared.redo.swap(false, AcqRel) { self.last.store(-1, Release) }
         if self.last.load(Acquire) == f { return (None, 0) }
         let Some(p) = self.parts(f) else { return (None, 0) };
         self.last.store(f, Release);
@@ -251,20 +295,27 @@ impl Drop for RemoteDecoder {
     }
 }
 
-struct Worker { hub: Arc<Hub>, clip: u32, block: u32, scale: u32, frames: i32, slots: u32, behind: i32, shared: Arc<Shared>, tx: Sender<Ev>, rx: Receiver<Ev>, flying: HashMap<i32, u32>, free: Vec<u32> }
+struct Worker { hub: Arc<Hub>, clip: u32, block: u32, scale: u32, frames: i32, slots: u32, behind: i32, shared: Arc<Shared>, tx: Sender<Ev>, rx: Receiver<Ev>, flying: HashMap<i32, u32>, free: Vec<u32>,
+    sizes: Vec<Size>, /// the read-ahead setting's (ahead, behind)
+    window: (i32, i32), /// counts the blocks this clip has had: an answer for an earlier one is not ours any more
+    generation: u32, /// a size the viewer asks for, and since when
+    turning: Option<(u32, Instant)>, who: String }
+/// How long a new size on screen has to hold before frames are asked at it.
+const SETTLE: Duration = Duration::from_millis(400);
 impl Worker {
     fn die(&self, why: &str) { *self.shared.why.lock().unwrap() = why.to_string(); self.shared.dead.store(true, Release); }
     fn run(mut self) {
         loop {
             if self.shared.stop.load(Acquire) { break }
             if !self.hub.alive.load(Acquire) { self.die("The provider ended."); break }
+            self.follow_view();
             self.feed();
             match self.rx.recv_timeout(Duration::from_millis(200)) {
-                Ok(Ev::Answer(m, frame, slot)) => self.answered(m, frame, slot),
+                Ok(Ev::Answer(m, frame, slot, generation)) => self.answered(m, frame, slot, generation),
                 Ok(Ev::Wake) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            while let Ok(e) = self.rx.try_recv() { if let Ev::Answer(m, frame, slot) = e { self.answered(m, frame, slot) } }
+            while let Ok(e) = self.rx.try_recv() { if let Ev::Answer(m, frame, slot, generation) = e { self.answered(m, frame, slot, generation) } }
         }
         // The clip and the block are given back. A provider that is alive answers `detached` once nothing of ours is
         // under way; only then (or once it is gone) may the memory be let go - and it stays mapped for as long as a
@@ -277,7 +328,26 @@ impl Worker {
             if detached.is_none() && self.hub.alive.load(Acquire) && let Some(b) = block { std::mem::forget(b) }
         }
     }
-    fn answered(&mut self, m: ToHost, frame: i32, slot: u32) {
+    /// The viewer shows the picture at another size, and has for a moment: a block of slots of that size takes the
+    /// place of this one. The frames made so far go with the old block, which lives on for as long as the frame on
+    /// screen reads it and the provider has not said it is done with it.
+    fn follow_view(&mut self) {
+        let want = size_for(&self.sizes, self.shared.view.load(Acquire));
+        if self.shared.view.load(Acquire) == 0 || want.scale == self.scale { self.turning = None; return }
+        match self.turning { Some((scale, since)) if scale == want.scale => if since.elapsed() < SETTLE { return }, _ => { self.turning = Some((want.scale, Instant::now())); return } }
+        self.turning = None;
+        let slots = slots_for(&want, self.window.0, self.window.1);
+        let (block, number) = match attach(&self.hub, &want, slots, &self.who) { Ok(b) => b, Err(e) => { log::warn!("remote sequence: no block at {} x {}: {e}", want.width, want.height); self.shared.view.store(0, Release); return } };
+        let old = { let mut w = self.shared.window.lock().unwrap(); w.made.clear(); w.pins = (0..slots).map(|_| Arc::new(())).collect(); w.block.replace(block) };
+        let was = std::mem::replace(&mut self.block, number);
+        (self.scale, self.slots, self.behind, self.generation) = (want.scale, slots, self.window.1.clamp(0, slots as i32 / 4), self.generation + 1);
+        self.free = (0..slots).rev().collect(); self.flying.clear();
+        *self.shared.size.lock().unwrap() = (want.width, want.height);
+        self.shared.redo.store(true, Release);
+        self.hub.ask(|id| ToProvider::Detach { id, block: was }, Box::new(move |_| drop(old)));
+    }
+    fn answered(&mut self, m: ToHost, frame: i32, slot: u32, generation: u32) {
+        if generation != self.generation { return }
         self.flying.remove(&frame);
         let mut w = self.shared.window.lock().unwrap();
         match m {
@@ -306,9 +376,112 @@ impl Worker {
                 w.made.remove(&victim).unwrap().0
             } };
             let tx = self.tx.clone();
-            let (clip, scale, block) = (self.clip, self.scale, self.block);
-            if !self.hub.ask(|id| ToProvider::Frame { id, clip, frame: frame as u64, scale, generation: 0, block, slot }, Box::new(move |m| { let _ = tx.send(Ev::Answer(m, frame, slot)); })) { self.free.push(slot); break }
+            let (clip, scale, block, generation) = (self.clip, self.scale, self.block, self.generation);
+            if !self.hub.ask(|id| ToProvider::Frame { id, clip, frame: frame as u64, scale, generation: 0, block, slot }, Box::new(move |m| { let _ = tx.send(Ev::Answer(m, frame, slot, generation)); })) { self.free.push(slot); break }
             self.flying.insert(frame, slot);
         }
+    }
+}
+
+/// A remote sequence's thumbnails: its provider makes the frame at a small size into one slot of its own, and the
+/// samples go on as the linear light they are (the colour stage reads them as it reads the clip's picture).
+pub struct RemoteThumbLoader { hub: Arc<Hub>, clip: u32, block: Arc<Block>, number: u32, scale: u32, frames: u64 }
+unsafe impl Send for RemoteThumbLoader {}
+impl RemoteThumbLoader {
+    pub fn open(path: &str) -> Option<RemoteThumbLoader> {
+        let described = provider_for(path)?;
+        let hub = Hub::of(described).ok()?;
+        let Some(ToHost::Clip(c)) = hub.call(|id| ToProvider::Open { id, path: path.to_string(), gamut: Some("rec2020".into()) }, PATIENCE) else { return None };
+        if c.frames == 0 || c.picture.sizes.is_empty() { return None }
+        let size = size_for(&c.picture.sizes, 480);
+        match attach(&hub, &size, 1, &described.name) {
+            Ok((block, number)) => Some(RemoteThumbLoader { hub, clip: c.clip, block, number, scale: size.scale, frames: c.frames }),
+            Err(_) => { let clip = c.clip; hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {})); None }
+        }
+    }
+}
+impl crate::thumbnail_cache::ThumbLoader for RemoteThumbLoader {
+    fn load_thumbnail(&mut self, source_frame: i32, max_size: u32) -> Option<crate::thumbnail_cache::ThumbPixels> {
+        let frame = (source_frame.max(0) as u64).min(self.frames - 1);
+        let (clip, scale, block) = (self.clip, self.scale, self.number);
+        let Some(ToHost::FrameDone { result: FrameResult::Made, width, height, .. }) = self.hub.call(|id| ToProvider::Frame { id, clip, frame, scale, generation: 0, block, slot: 0 }, PATIENCE) else { return None };
+        let (w, h) = (width as usize, height as usize);
+        if w == 0 || h == 0 { return None }
+        let src = unsafe { std::slice::from_raw_parts(self.block.slot(0), w * h * 8) };
+        // reduced to fit the longest side by taking the nearest sample (as the video thumbnails are)
+        let k = if max_size == 0 { 1.0 } else { (max_size as f64 / w.max(h) as f64).min(1.0) };
+        let (tw, th) = (((w as f64 * k).round() as usize).max(1), ((h as f64 * k).round() as usize).max(1));
+        let mut out = Vec::with_capacity(tw * th * 3);
+        for y in 0..th { let sy = (y * h / th).min(h - 1); for x in 0..tw { let i = (sy * w + (x * w / tw).min(w - 1)) * 8; for c in 0..3 { out.push(u16::from_le_bytes([src[i + c * 2], src[i + c * 2 + 1]])) } } }
+        Some(crate::thumbnail_cache::ThumbPixels { width: tw as u32, height: th as u32, samples: crate::thumbnail_cache::ThumbSamples::Half(out) })
+    }
+}
+impl Drop for RemoteThumbLoader {
+    fn drop(&mut self) {
+        if !self.hub.alive.load(Acquire) { return }
+        let (block, clip) = (self.number, self.clip);
+        let detached = self.hub.call(|id| ToProvider::Detach { id, block }, Duration::from_secs(5));
+        self.hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {}));
+        // (as the decoder: no answer from a provider still running - the memory is kept rather than pulled from under it)
+        if detached.is_none() && self.hub.alive.load(Acquire) { std::mem::forget(self.block.clone()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::thumbnail_cache::{ThumbLoader, ThumbSamples};
+    fn wait(patience: u64, mut f: impl FnMut() -> bool) -> bool { let t = Instant::now(); while t.elapsed() < Duration::from_secs(patience) { if f() { return true } std::thread::sleep(Duration::from_millis(5)) } false }
+    /// With a provider described on this machine and a clip it reads named in `QCV_REMOTE_CLIP` (fixtures never
+    /// travel): its facts without frames, a thumbnail, the decode size following the viewer, and the provider killed.
+    #[test]
+    fn a_provider_serves_facts_thumbnails_and_sizes_and_may_die() {
+        let Ok(clip) = std::env::var("QCV_REMOTE_CLIP") else { eprintln!("QCV_REMOTE_CLIP not set: skipped"); return };
+        let t = Instant::now();
+        let (name, c) = facts(&clip).expect("the clip's facts");
+        eprintln!("facts from {name}: {} x {}, {} frames, sizes {:?} ({:.0} ms)", c.width, c.height, c.frames, c.picture.sizes.iter().map(|s| s.width).collect::<Vec<_>>(), t.elapsed().as_secs_f64() * 1e3);
+        assert!(c.frames > 0 && c.width > 0);
+        assert!(facts(&clip).is_some(), "the facts are remembered");
+
+        let t = Instant::now();
+        let mut thumbs = RemoteThumbLoader::open(&clip).expect("a thumbnail loader");
+        let px = thumbs.load_thumbnail((c.frames / 2) as i32, 320).expect("a thumbnail");
+        eprintln!("thumbnail {} x {} ({:.0} ms with the open)", px.width, px.height, t.elapsed().as_secs_f64() * 1e3);
+        assert!(px.width.max(px.height) == 320);
+        let ThumbSamples::Half(v) = &px.samples else { panic!("linear samples") };
+        assert_eq!(v.len(), (px.width * px.height * 3) as usize);
+        assert!(v.iter().any(|b| half::f16::from_bits(*b).to_f32() > 0.01), "the thumbnail has a picture");
+        let t = Instant::now();
+        for f in 0..8 { thumbs.load_thumbnail(f, 320).expect("a thumbnail"); }
+        eprintln!("8 more thumbnails: {:.1} ms each", t.elapsed().as_secs_f64() * 1e3 / 8.0);
+
+        let d = RemoteDecoder::open(&clip, 24, 4).expect("the clip opens beside its thumbnail loader");
+        assert!(wait(20, || d.fetch_front().is_some()), "the first frame lands");
+        let first = d.decode_size();
+        let small = c.picture.sizes.iter().map(|s| s.width).min().unwrap();
+        if small < first.0 {
+            d.set_view(small.min(600));
+            let t = Instant::now();
+            assert!(wait(20, || d.decode_size().0 < first.0), "frames are asked at the smaller size");
+            assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some_and(|h| h.frame.width == d.decode_size().0)), "the frame on screen comes again at the new size");
+            eprintln!("size {} -> {} wide, the frame again after {:.0} ms (of which {} ms are the wait for the view to settle)", first.0, d.decode_size().0, t.elapsed().as_secs_f64() * 1e3, SETTLE.as_millis());
+            d.set_view(first.0);
+            assert!(wait(20, || d.decode_size() == first && d.fetch_due(i32::MAX).0.is_some()), "and back");
+        }
+        drop(thumbs);
+        d.play();
+        /* frame 0 was handed out above, and each frame is handed out once */ for f in 1..(c.frames.min(12) as i32) { assert!(wait(20, || d.fetch_due(f).0.is_some()), "frame {f} plays") }
+        let (behind, ahead) = d.buffered();
+        eprintln!("buffered {behind} behind, {ahead} ahead");
+
+        // the provider is killed under the clip
+        let pid = Hub::of(provider_for(&clip).unwrap()).unwrap().provider.pid();
+        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+        let t = Instant::now();
+        assert!(wait(5, || d.state() == State::Errored), "the clip says its provider ended");
+        eprintln!("killed: the clip is in error after {:.0} ms: {}", t.elapsed().as_secs_f64() * 1e3, d.last_error());
+        assert!(d.fetch_latest().is_some(), "the last picture holds");
+        drop(d);
+        assert!(RemoteDecoder::open(&clip, 24, 4).is_ok(), "the next open starts the provider anew");
     }
 }
