@@ -1,7 +1,8 @@
 //! Compact mode's controls (canon row 617, the owner 2026-11-26: the Quick Look preview's glass bar taken for compact
 //! mode; before it row 172's opaque band under the picture, QCView's `CompactStrip.qml`). The picture has the whole
-//! window. Over its foot a glass bar: the timecode, rewind, play / pause, fast-forward (the hold buttons are row 615's),
-//! the scrubber in its line state, the pin (Always on Top) and the exit. The bar shows while the pointer moves over the
+//! window. Over its foot a glass bar: the timecode, skip to start, rewind, play / pause, fast-forward, skip to end (the
+//! hold buttons are row 615's), the scrubber in its line state, the speaker, loop (row 628: the set the family's bars
+//! grew to), the pin (Always on Top) and the exit. The bar shows while the pointer moves over the
 //! window, rests on the bar, scrubs or holds a button, and fades when the pointer leaves or has rested two seconds.
 //! While it is away the timecode stays, alone on a small plate where the bar has it; a click on the bar's timecode
 //! turns that off and on. The window is moved by the picture (the timecode was its handle on the old band).
@@ -17,7 +18,9 @@ use vello::Scene;
 pub enum Cmd { Act(Action), Pin, Exit, KeepTimecode(bool) }
 
 pub struct CompactStrip {
-    rew: ActionButton, play: ActionButton, ff: ActionButton, pin: ActionButton, exit: ActionButton,
+    start: ActionButton, rew: ActionButton, play: ActionButton, ff: ActionButton, end: ActionButton, sound: ActionButton, looping: ActionButton, pin: ActionButton, exit: ActionButton,
+    /// the clip has sound (the speaker is on the bar only then)
+    has_sound: bool,
     tc: String, tc_rect: Rect, tc_hover: bool, tc_press: bool, live: bool,
     pub tooltips: Tooltips,
     /// the glass bar
@@ -41,10 +44,11 @@ fn tr_bar(s: &str) -> String { min_i18n::trc_hint("TransportBar", s) }
 
 impl CompactStrip {
     /// A language switch (canon row 197): the labels built at construction, rebuilt; the state stays.
-    pub fn relabel(&mut self) { let f = Self::new(); self.rew.tooltip = f.rew.tooltip; self.ff.tooltip = f.ff.tooltip; self.play.tooltip = f.play.tooltip; self.pin.tooltip = f.pin.tooltip; self.exit.tooltip = f.exit.tooltip; }
+    pub fn relabel(&mut self) { let f = Self::new(); self.start.tooltip = f.start.tooltip; self.end.tooltip = f.end.tooltip; self.looping.tooltip = f.looping.tooltip; self.sound.tooltip = f.sound.tooltip; self.rew.tooltip = f.rew.tooltip; self.ff.tooltip = f.ff.tooltip; self.play.tooltip = f.play.tooltip; self.pin.tooltip = f.pin.tooltip; self.exit.tooltip = f.exit.tooltip; }
     pub fn new() -> CompactStrip {
         let now = Instant::now();
-        CompactStrip { rew: ActionButton::new("rewind", &tr_bar("Rewind (hold; J)")).size_s().hold().glass(), ff: ActionButton::new("fast-forward", &tr_bar("Fast-forward (hold; L)")).size_s().hold().glass(), play: ActionButton::new("play", &tr("Play (Space)")).size_s().glass(), pin: ActionButton::new("push-pin", &tr("Always on Top (Ctrl+Alt+T)")).size_s().glass(), exit: ActionButton::new("arrows-out-simple", &tr("Leave Compact Mode (Ctrl+Shift+C, Esc)")).size_s().glass(),
+        CompactStrip { start: ActionButton::new("skip-back", &tr_bar("Skip to start (Home)")).size_s().glass(), end: ActionButton::new("skip-forward", &tr_bar("Skip to end (End)")).size_s().glass(), sound: ActionButton::new("speaker-high", &tr_bar("Mute (M)")).size_s().glass(), looping: ActionButton::new("repeat", &tr_bar("Loop (V)")).size_s().glass(), has_sound: false,
+            rew: ActionButton::new("rewind", &tr_bar("Rewind (hold; J)")).size_s().hold().glass(), ff: ActionButton::new("fast-forward", &tr_bar("Fast-forward (hold; L)")).size_s().hold().glass(), play: ActionButton::new("play", &tr("Play (Space)")).size_s().glass(), pin: ActionButton::new("push-pin", &tr("Always on Top (Ctrl+Alt+T)")).size_s().glass(), exit: ActionButton::new("arrows-out-simple", &tr("Leave Compact Mode (Ctrl+Shift+C, Esc)")).size_s().glass(),
             live: false, tc: String::new(), tc_rect: Rect::ZERO, tc_hover: false, tc_press: false, tooltips: Tooltips::default().glass(), rect: Rect::ZERO, scrub_rect: Rect::ZERO,
             keep_tc: true, bar: Ramp::new(0.0, 160), drawn: 0.0, inside: false, moved: now.checked_sub(REST).unwrap_or(now), pointer: (-1.0, -1.0) }
     }
@@ -65,18 +69,34 @@ impl CompactStrip {
         let l = fonts.layout(&self.tc, Family::Mono, t::TIMECODE_WELL_FONT_SIZE * k as f32, t::FONT_WEIGHT_REGULAR as f32, peniko::Color::WHITE);
         let mut x = self.rect.x0 + 12.0 * k;
         self.tc_rect = Rect::new(x, cy - bh / 2.0, x + l.width() as f64, cy + bh / 2.0); x += l.width() as f64 + gap;
-        if self.alpha(now) <= 0.01 { for b in [&mut self.rew, &mut self.play, &mut self.ff, &mut self.pin, &mut self.exit] { b.rect = Rect::ZERO; } self.scrub_rect = Rect::ZERO; return changed }
-        for b in [&mut self.rew, &mut self.play, &mut self.ff, &mut self.pin, &mut self.exit] { b.corners = min_ui::action_button::Corners::all(6.0 * k); }
-        for b in [&mut self.rew, &mut self.play, &mut self.ff] { b.rect = Rect::new(x, cy - bh / 2.0, x + bw, cy + bh / 2.0); x += bw + tight; }
+        for b in self.buttons() { b.rect = Rect::ZERO; }
+        if self.alpha(now) <= 0.01 { self.scrub_rect = Rect::ZERO; return changed }
+        for b in self.buttons() { b.corners = min_ui::action_button::Corners::all(6.0 * k); }
+        // The whole set where the window has the room (the order and the spacings of the family's bar: the timecode,
+        // the transport cluster, the line, the speaker, loop, then compact mode's own pin and exit). A narrow window
+        // gives up, in this order: the skips to the ends, loop, the speaker, and last the line. Play, the hold
+        // buttons, pin and exit stay. A live feed has no ends, no loop, and its sound is the Live strip's.
+        let fixed = (x - self.rect.x0) + 3.0 * (bw + tight) + (gap - tight) + 10.0 * k + 2.0 * bw + tight + gap;
+        let room = |n: usize| self.rect.width() - fixed - n as f64 * (bw + tight) >= 64.0 * k;
+        let (may_sound, may_file) = (self.has_sound && !self.live, !self.live);
+        let (ends, lp, snd) = [(true, true, true), (false, true, true), (false, false, true), (false, false, false)].into_iter()
+            .map(|(e, l, s)| (e && may_file, l && may_file, s && may_sound)).find(|&(e, l, s)| room(e as usize * 2 + l as usize + s as usize)).unwrap_or((false, false, false));
+        let cluster: Vec<&mut ActionButton> = if ends { vec![&mut self.start, &mut self.rew, &mut self.play, &mut self.ff, &mut self.end] } else { vec![&mut self.rew, &mut self.play, &mut self.ff] };
+        for b in cluster { b.rect = Rect::new(x, cy - bh / 2.0, x + bw, cy + bh / 2.0); x += bw + tight; }
         x += gap - tight;
         let mut rx = self.rect.x1 - 10.0 * k;
         self.exit.rect = Rect::new(rx - bw, cy - bh / 2.0, rx, cy + bh / 2.0); rx -= bw + tight;
-        self.pin.rect = Rect::new(rx - bw, cy - bh / 2.0, rx, cy + bh / 2.0); rx -= bw + gap;
+        self.pin.rect = Rect::new(rx - bw, cy - bh / 2.0, rx, cy + bh / 2.0); rx -= bw + tight;
+        if lp { self.looping.rect = Rect::new(rx - bw, cy - bh / 2.0, rx, cy + bh / 2.0); rx -= bw + tight; }
+        if snd { self.sound.rect = Rect::new(rx - bw, cy - bh / 2.0, rx, cy + bh / 2.0); rx -= bw + tight; }
+        rx -= gap - tight;
         let sh = (t::SCRUBBER_HEIGHT as f64 * k).min(self.rect.height());
         // a window too narrow for a line to scrub gets none
         self.scrub_rect = if rx - x > 40.0 * k { Rect::new(x, cy - sh / 2.0, rx, cy + sh / 2.0) } else { Rect::ZERO };
         changed
     }
+    fn buttons(&mut self) -> [&mut ActionButton; 9] { [&mut self.start, &mut self.rew, &mut self.play, &mut self.ff, &mut self.end, &mut self.sound, &mut self.looping, &mut self.pin, &mut self.exit] }
+    fn all(&self) -> [&ActionButton; 9] { [&self.start, &self.rew, &self.play, &self.ff, &self.end, &self.sound, &self.looping, &self.pin, &self.exit] }
     /// A live feed (QCView CompactStrip: the LIVE badge in the accent, a live dot at the track's start).
     pub fn set_live(&mut self, on: bool) { self.live = on; if on { self.tc = tr("LIVE"); } }
     pub fn sync(&mut self, p: Option<&dyn qcv_player::Playback>, tc: &str, pinned: bool, now: Instant) {
@@ -87,12 +107,15 @@ impl CompactStrip {
         if let Some(p) = p { self.play.icon = if p.is_playing() { "pause" } else { "play" }; self.play.tooltip = tr(if p.is_playing() { "Pause (Space)" } else { "Play (Space)" }); }
         self.tc = if self.live { tr("LIVE") } else { tc.to_string() };
         self.pin.selected = pinned;
+        for b in [&mut self.start, &mut self.end, &mut self.looping, &mut self.sound] { if b.enabled != has { b.enabled = has; if !has { b.reset(now); } } }
+        self.has_sound = p.is_some_and(|p| p.has_audio());
+        if let Some(p) = p { self.looping.selected = p.loop_enabled(); let m = p.is_muted(); self.sound.icon = if m { "speaker-x" } else { "speaker-high" }; self.sound.tooltip = tr_bar(if m { "Unmute (M)" } else { "Mute (M)" }); self.sound.selected = m; }
     }
     /// Returns (commands, redraw needed, consumed).
     pub fn event(&mut self, e: &Event, now: Instant) -> (Vec<Cmd>, bool, bool) {
         let mut cmds = vec![]; let mut dirty = false;
         match e.pos() { Some(p) if !matches!(e, Event::Leave) => { self.inside = true; self.pointer = p; self.moved = now; } _ => self.inside = false }
-        for (b, cmd) in [(&mut self.play, Cmd::Act(Action::TogglePlayback)), (&mut self.pin, Cmd::Pin), (&mut self.exit, Cmd::Exit)] {
+        for (b, cmd) in [(&mut self.play, Cmd::Act(Action::TogglePlayback)), (&mut self.start, Cmd::Act(Action::SeekToStart)), (&mut self.end, Cmd::Act(Action::SeekToEnd)), (&mut self.looping, Cmd::Act(Action::ToggleLoop)), (&mut self.sound, Cmd::Act(Action::ToggleMute)), (&mut self.pin, Cmd::Pin), (&mut self.exit, Cmd::Exit)] {
             match b.event(e, now) { Response::None => {} Response::Clicked => { cmds.push(cmd); dirty = true; } _ => dirty = true }
         }
         for (b, dir) in [(&mut self.rew, -1), (&mut self.ff, 1)] {
@@ -105,7 +128,7 @@ impl CompactStrip {
         if over_tc != self.tc_hover { self.tc_hover = over_tc; dirty = true; }
         match e { Event::Down { button: min_ui::Button::Primary, .. } => self.tc_press = over_tc, Event::Up { button: min_ui::Button::Primary, .. } => { if self.tc_press && over_tc { self.keep_tc = !self.keep_tc; cmds.push(Cmd::KeepTimecode(self.keep_tc)); dirty = true; } self.tc_press = false; } Event::Leave => self.tc_press = false, _ => {} }
         if matches!(e, Event::Down { .. }) { self.tooltips.pressed(now); }
-        let tip: Option<(u64, Rect, String)> = if self.play.hovered() { Some((1, self.play.rect, self.play.tooltip.clone())) } else if self.rew.hovered() { Some((5, self.rew.rect, self.rew.tooltip.clone())) } else if self.ff.hovered() { Some((6, self.ff.rect, self.ff.tooltip.clone())) } else if self.pin.hovered() { Some((2, self.pin.rect, self.pin.tooltip.clone())) } else if self.exit.hovered() { Some((3, self.exit.rect, self.exit.tooltip.clone())) }
+        let tip: Option<(u64, Rect, String)> = if let Some((i, b)) = [&self.start, &self.end, &self.sound, &self.looping].into_iter().enumerate().find(|(_, b)| b.hovered()) { Some((10 + i as u64 + if self.sound.selected { 10 } else { 0 }, b.rect, b.tooltip.clone())) } else if self.play.hovered() { Some((1, self.play.rect, self.play.tooltip.clone())) } else if self.rew.hovered() { Some((5, self.rew.rect, self.rew.tooltip.clone())) } else if self.ff.hovered() { Some((6, self.ff.rect, self.ff.tooltip.clone())) } else if self.pin.hovered() { Some((2, self.pin.rect, self.pin.tooltip.clone())) } else if self.exit.hovered() { Some((3, self.exit.rect, self.exit.tooltip.clone())) }
             else if self.tc_hover { Some((if self.keep_tc { 4 } else { 7 }, self.tc_rect, tr(if self.keep_tc { "Timecode stays on the picture. Click to hide it with the controls." } else { "Timecode hides with the controls. Click to keep it on the picture." }))) } else { None };
         if self.tooltips.hover(tip.as_ref().map(|(k, r, s)| (*k, *r, s.as_str())), now) { dirty = true; }
         // the bar's own ground is nobody's handle: a press on it (off the scrubber) neither scrubs nor moves the window
@@ -113,8 +136,8 @@ impl CompactStrip {
         (cmds, dirty, consumed)
     }
     /// A button of the bar is held.
-    #[allow(dead_code)] pub fn pressed(&self) -> bool { [&self.rew, &self.play, &self.ff, &self.pin, &self.exit].iter().any(|b| b.is_pressed()) }
-    pub fn tick(&mut self, now: Instant) -> bool { self.bar.animating(now) || self.tooltips.tick(now) || self.rew.animating(now) || self.ff.animating(now) || self.play.animating(now) || self.pin.animating(now) || self.exit.animating(now) }
+    #[allow(dead_code)] pub fn pressed(&self) -> bool { self.all().iter().any(|b| b.is_pressed()) }
+    pub fn tick(&mut self, now: Instant) -> bool { self.bar.animating(now) || self.tooltips.tick(now) || self.all().iter().any(|b| b.animating(now)) }
     /// The bar with everything on it, at its present strength; `scrub` paints the scrubber's line into it. Under it,
     /// while it is away, the timecode on its plate.
     pub fn paint(&self, scene: &mut Scene, fonts: &mut Fonts, scale: f64, bounds: Rect, now: Instant, scrub: impl FnOnce(&mut Scene, &mut Fonts)) {
@@ -134,7 +157,7 @@ impl CompactStrip {
         paint::rounded(&mut b, self.rect, 10.0 * k, glass);
         min_ui::fonts::draw_layout(&mut b, &l, at);
         if self.scrub_rect.width() > 0.0 { scrub(&mut b, fonts); }
-        self.rew.paint(&mut b, fonts, k, now); self.ff.paint(&mut b, fonts, k, now); self.play.paint(&mut b, fonts, k, now); self.pin.paint(&mut b, fonts, k, now); self.exit.paint(&mut b, fonts, k, now);
+        for btn in self.all() { if btn.rect.width() > 0.0 { btn.paint(&mut b, fonts, k, now); } }
         if self.live && self.scrub_rect.width() > 0.0 { let d = 8.0 * k; let y = self.scrub_rect.y0 + (self.scrub_rect.height() - d) / 2.0; paint::rounded(&mut b, Rect::new(self.scrub_rect.x0, y, self.scrub_rect.x0 + d, y + d), d / 2.0, LIVE_RED); }
         layer(scene, a, &b);
     }
