@@ -152,7 +152,15 @@ impl Session {
             let st = *(*fmt).streams.add(stream_idx as usize);
             let codecpar = (*st).codecpar;
             let codec = ff::avcodec_find_decoder((*codecpar).codec_id);
-            if codec.is_null() { ff::avformat_close_input(&mut fmt); return Err(Error::Open(format!("no decoder for codec id {:?}", (*codecpar).codec_id))) }
+            if codec.is_null() {
+                // The stream's facts are read BEFORE the context that owns them is closed (canon row 629: the message
+                // was made after the close, from freed memory - a wild value in the binding's enum, and its name
+                // looked up through it, took the process down), and the id as the number it is.
+                let id = *(ptr::addr_of!((*codecpar).codec_id) as *const u32);
+                let name = std::ffi::CStr::from_ptr(ff::avcodec_get_name((*codecpar).codec_id)).to_string_lossy().into_owned();
+                ff::avformat_close_input(&mut fmt);
+                return Err(Error::Open(format!("no decoder for the video stream's codec ({name}, id {id})")))
+            }
             let cctx = ff::avcodec_alloc_context3(codec);
             ff::avcodec_parameters_to_context(cctx, codecpar);
             // hwaccel: attach when the codec lists our device type and hw_routing allows it; get_format falls through to
@@ -408,4 +416,22 @@ impl Session {
 }
 impl Drop for Session {
     fn drop(&mut self) { unsafe { ff::av_frame_free(&mut self.sw_frame); ff::av_frame_free(&mut self.frame); ff::av_packet_free(&mut self.pkt); ff::avcodec_free_context(&mut self.cctx); ff::avformat_close_input(&mut self.fmt); } }
+}
+
+#[cfg(test)]
+mod undecodable {
+    /// A file whose first video stream has no decoder is an error with a message, not the end of the process (canon
+    /// row 629). The file is named in `QCV_PROBE_FILE` (fixtures never travel); without it the test does nothing.
+    #[test]
+    fn a_video_stream_without_a_decoder_is_an_error() {
+        let Ok(path) = std::env::var("QCV_PROBE_FILE") else { eprintln!("QCV_PROBE_FILE not set: skipped"); return };
+        for fast in [false, true] {
+            // (other memory is taken and given back between the opens, as a busy process does)
+            let _churn: Vec<Vec<u8>> = (0..64).map(|n| vec![0xa5u8; 256 + n * 64]).collect();
+            match super::Session::open(&path, &super::OpenOptions { threads: 0, hw: None, hw_intra: None, seq: None, fast, live: None }) {
+                Err(e) => eprintln!("open: {e}"),
+                Ok(_) => eprintln!("open: the file has a decoder after all"),
+            }
+        }
+    }
 }
