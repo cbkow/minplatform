@@ -60,3 +60,11 @@ the other one; a process that dies with frames under way; how much card memory a
 what a host and a provider must each say to agree on one (the system's GPU interface, the adapter, the resource's
 kind), and a fall back to memory wherever they do not. That is a design with rulings of its own, not part of this
 spike. The spike dies here; nothing of it becomes a crate.
+
+**Added the same night: the two-card case.** With `S25_HOST_CARD=other` the host's Direct3D is on the machine's other
+GPU (an integrated one, no screen on it) while the writer's CUDA stays on the NVIDIA card: the import is refused
+(error 1) and nothing else happens. A host and a provider on different cards find out at the attach, cleanly.
+
+**And a real decoder (a frame provider's, outside this repository):** its GPU pipeline's own context takes the
+import; a 6144 x 3456 frame written into such a buffer is byte for byte the frame its memory path gives, at 272
+frames a second where memory gives 64.
