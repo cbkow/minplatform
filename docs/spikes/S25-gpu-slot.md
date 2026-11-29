@@ -29,6 +29,34 @@ into its texture) and waits for that. For comparison the writer also brings the 
 sides in place of each side waiting for its own work; a card other than the host's; what happens when either
 process dies; any system but Windows; any card but NVIDIA's.
 
-## Verdict
+## Verdict: PASS (2026-11-28, the Windows machine: RTX 4090, the spike at head `0e203b7`, its first run)
 
-(not run yet)
+Yes. The writer imports the host's buffer by its NAME alone, with no Direct3D of its own, and what its CUDA writes is
+what the host's Direct3D reads: the first and last 4 KB of 8 frames one after the other, then of every 16th frame,
+held the frame's value each time.
+
+| One frame | on the card, writer to slot to the host's buffer | the writer's copy alone | the host's copy alone | to host memory in the writer |
+|---|---|---|---|---|
+| 3072 x 1728 (41 MB) | 2547 a second | 8547 | 7607 | 265 |
+| **6144 x 3456 (162 MB)** | **842 a second** (bar: 200) | 1745 | 2245 | 69 |
+| 12288 x 6480 (608 MB) | 265 a second | 475 | 669 | 21 |
+
+- A copy on the card moves about 280 GB a second; the trip to host memory about 11 to 13 GB a second (and a host
+  would then pay an upload of the same size to draw the frame, which the last column does not count).
+- The whole round at 6144 x 3456 takes 1.2 ms, the pipe between the two processes included: a provider whose
+  decoder makes 266 frames a second would keep them all.
+- At 12288 x 6480 the card path makes 265 frames a second where memory makes 21.
+
+**What it means.** A frame can stay on the card from a provider's decoder to a host's draw, across two processes, on
+Windows with an NVIDIA card - and the host stays the owner of the block, as the link has it for memory: it makes the
+buffer, names it, and nothing is left when both ends are gone. The writer needs the installed driver's CUDA library
+and nothing else.
+
+**Still not known** (the list above stands): whether a real decoder lets its context be used for the import or wants
+one given to it; a texture as the slot; a fence both sides share; two cards in one machine, where the host draws on
+the other one; a process that dies with frames under way; how much card memory a window of slots may take.
+
+**Next, if this is taken up:** a third kind of block in the link beside frames and sound - frames on a GPU - with
+what a host and a provider must each say to agree on one (the system's GPU interface, the adapter, the resource's
+kind), and a fall back to memory wherever they do not. That is a design with rulings of its own, not part of this
+spike. The spike dies here; nothing of it becomes a crate.
