@@ -726,6 +726,20 @@ mod tests {
             let full_rate = rate(&card);
             eprintln!("at full size ({} x {}): {full_rate:.0} frames a second through the card", card.decode_size().0, card.decode_size().1);
         }
+        // two clips at once, each with a block of its own on the card (a dual view's two sides): both come as textures,
+        // both play, and the card's budget is shared by what the system says is left
+        let other = RemoteDecoder::open(&std::env::var("QCV_REMOTE_CLIP_B").unwrap_or(clip.clone()), 24, 4, Some(up.clone())).expect("a second clip through the card");
+        let (_, a_on_card) = look(&card, 1);
+        let (_, b_on_card) = look(&other, 2.min(other.frames - 1));
+        assert!(a_on_card && b_on_card, "both clips come from blocks on the card");
+        card.seek_to_frame(0); other.seek_to_frame(0);
+        assert!(wait(30, || card.fetch_front().is_some()) && wait(30, || other.fetch_front().is_some()));
+        card.play(); other.play();
+        let n = card.frames.min(other.frames).min(60);
+        let t = Instant::now();
+        for f in 1..n { assert!(wait(30, || card.fetch_due(f).0.is_some()), "side A frame {f}"); assert!(wait(30, || other.fetch_due(f).0.is_some()), "side B frame {f}") }
+        eprintln!("two clips at once at {} x {} and {} x {}: {:.0} frames a second each", card.decode_size().0, card.decode_size().1, other.decode_size().0, other.decode_size().1, (n - 1) as f64 / t.elapsed().as_secs_f64());
+        drop(other);
         drop(card);
         gpu_blocks(false);
     }
