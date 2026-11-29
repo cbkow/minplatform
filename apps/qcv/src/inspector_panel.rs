@@ -335,6 +335,7 @@ impl InspectorPanel {
         let auto_label = if rot > 0 { tf(tr("Auto (%1°)"), &[&rot]) } else { tr("Auto").to_string() };
         geometry.push(chips("Rotation", &[("auto", auto_label.as_str()), ("0", "0°"), ("90", "90°"), ("180", "180°"), ("270", "270°")], match self.geometry.rotation { None => "auto", Some(0) => "0", Some(90) => "90", Some(180) => "180", Some(270) => "270", _ => "auto" }));
         // ---- Color ----
+        let by_number = p.decoder().is_frame_addressed();
         let mut color = vec![];
         if let Some(m) = v {
             if !m.colorspace.is_empty() { color.push(row("Colorspace", m.colorspace.clone(), false)); }
@@ -346,13 +347,15 @@ impl InspectorPanel {
             }
             if !m.nclc_tag.is_empty() { color.push(row("NCLC tag", m.nclc_tag.clone(), true)); }
             let (value, note) = if !m.container_range_tag.is_empty() { (m.container_range_tag.clone(), String::new()) } else if !m.color_range.is_empty() { (tr("untagged").to_string(), tf(tr("decoder: %1"), &[&m.color_range])) } else { (tr("untagged").to_string(), tr(if m.is_rgb { "Auto assumes full" } else { "Auto assumes limited" }).to_string()) };
-            color.push(row_n("Range tag", value, note, false));
+            if !by_number { color.push(row_n("Range tag", value, note, false)); }
         } else {
             color.push(row("Colorspace", format!("{:?}", i.meta.matrix), false)); color.push(row("Primaries", format!("{:?}", i.meta.primaries), false)); color.push(row("Transfer", format!("{:?}", i.meta.transfer), false));
         }
         // the Range picker: Auto labels itself with the detected range (QCView's rule)
         let detected = v.map(|m| if m.color_range == "full" { "Auto (Full)" } else if m.color_range == "limited" { "Auto (Limited)" } else if m.container_range_tag == "full" { "Auto (Full)" } else if m.container_range_tag == "limited" { "Auto (Limited)" } else if m.is_rgb { "Auto (Full, assumed)" } else { "Auto (Limited, assumed)" }).unwrap_or("Auto");
-        color.push(chips("Range", &[("auto", detected), ("full", "Full"), ("limited", "Limited")], match self.range { RangeOverride::Auto => "auto", RangeOverride::Full => "full", RangeOverride::Limited => "limited" }));
+        // ours (the owner 2026-11-28): no Range rows where the override reaches nothing - frames by number (an image
+        // sequence, a remote one) arrive as full-range RGB and the override is the video decoders' alone
+        if !by_number { color.push(chips("Range", &[("auto", detected), ("full", "Full"), ("limited", "Limited")], match self.range { RangeOverride::Auto => "auto", RangeOverride::Full => "full", RangeOverride::Limited => "limited" })); }
         // the Transfer override (QCView InspectorPanel.qml "Transfer / encoding override"): how the clip is READ when its tags are
         // missing or wrong (an untagged PQ export); Auto labels itself with the tags' resolution. A decode fact, not a curve choice —
         // sRGB 2.2 vs BT.1886 2.4 is the chain's Input (canon §18.6).
