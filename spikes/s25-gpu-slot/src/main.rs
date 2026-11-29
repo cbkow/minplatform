@@ -57,13 +57,15 @@ mod win {
         for i in 0.. {
             let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) else { break };
             let d = adapter.GetDesc1().or_else(e("the adapter"))?;
-            if d.VendorId != 0x10DE { continue }
+            // (S25_HOST_CARD=other puts the host on a card that is NOT NVIDIA's: the two-card case, where the import must be refused)
+            let other = std::env::var("S25_HOST_CARD").is_ok_and(|v| v == "other");
+            if (d.VendorId == 0x10DE) == other || d.VendorId == 0x1414 /* the software adapter */ { continue }
             card = String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string();
             let mut made: Option<ID3D12Device> = None;
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut made).or_else(e("a Direct3D 12 device"))?;
             dev = made; break
         }
-        let dev = dev.ok_or("no NVIDIA card with Direct3D 12 here")?;
+        let dev = dev.ok_or("no such card with Direct3D 12 here")?;
         println!("host: Direct3D 12 on {card}; one frame is {width} x {height} half-float RGBA = {:.0} MB", bytes as f64 / 1048576.0);
 
         // the slot: made here, shareable, under a name the writer is told
