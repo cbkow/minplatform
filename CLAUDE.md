@@ -1,5 +1,18 @@
 # minplatform — working notes for Claude
 
+- **State (2026-11-28, end of day): QCView 3.0.8, UFB 2.0.10 and minNotes 3.0.4 are set in the manifests and NOT
+  released - nothing tagged; they wait on the owner's word (row 629).** What they carry: a crash mended in
+  `min-ffmpeg` (a file whose video stream has no decoder could end the process, row 629 - in all three), and in QCView
+  the frame link (rows 622-633): a clip QCView cannot decode itself is pulled frame by frame from a PROVIDER - another
+  program, found through a description file - into shared memory QCView owns, or on Windows into a block on its own
+  graphics card (`crates/min-framelink` with `PROTOCOL.md`, MIT or Apache-2.0; `crates/qcv-player/src/remote_decoder.rs`;
+  `crates/min-present/src/card_block.rs`; spikes S24, S25). Such clips are a kind of their own (`RemoteSequence`,
+  the "RAW" header in the project panel), with a View of their own in the Inspector (row 625) and a setting,
+  Performance, "Keep frames from other programs on the GPU" (Windows, on by default, row 633). Compact mode's bar took
+  the family's set of controls (row 628); the Inspector shows no Range rows for frames by number (row 624). Everything
+  about providers in this repository is worded generically: no vendor, no SDK, no program is named.
+  `examples/pattern_provider` in `min-framelink` is a provider that reads no file, for tests on any machine;
+  the provider tests in `qcv-player` run only with `QCV_REMOTE_CLIP` set.
 - **State (2026-11-26, evening): QCView 3.0.7 is RELEASED on macOS and PACKED for the Store (tag `v3.0.7`, row 617: compact mode's controls are a glass bar over the picture, the timecode stays on a plate while the bar is away, `apps/qcv/src/compact_strip.rs`; on macOS the compact window is the system's titled window with its title bar folded in, `mac::compact_chrome`; on Windows it has the system's shadow and is resized from its own edges).** Earlier that day: QCView 3.0.6 was RELEASED on macOS and SUBMITTED to the Store by the owner (tag `v3.0.6`: 3.0.5, released the same
   day on macOS only, plus the Quick Look panel at full size - `preferredContentSize` is in points; rows 604-616, tag `v3.0.5`: a Quick Look
   preview and thumbnails for EXR and MXF - `apps/qcv-quicklook`, two sandboxed extensions in the bundle's `PlugIns`, read
