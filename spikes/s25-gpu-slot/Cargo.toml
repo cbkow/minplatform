@@ -1,0 +1,10 @@
+[package]
+name = "s25-gpu-slot"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Spike S25 (canon row 632): a frame written by CUDA in one process into a Direct3D 12 buffer another process made and reads on the card - no trip through host memory"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Threading", "Win32_System_LibraryLoader"] }
