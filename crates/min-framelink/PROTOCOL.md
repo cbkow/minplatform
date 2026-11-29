@@ -46,6 +46,34 @@ other with nothing between. The host creates it and maps it; the provider maps i
   handle and view - so nothing is left behind there either. The page file is charged for the whole block when it is
   made.
 
+## Blocks on the GPU
+
+A third use beside `frames` and `sound`: **`gpu-frames`** - frames in a block that is on the GPU and never in host
+memory. It is for a provider that decodes on a GPU whose memory is not the host's: bringing each frame to memory, for
+the host to upload it again, costs two trips across the bus that such a block saves. (Where the GPU's memory IS the
+host's - Apple silicon - a memory block is already that, and a host wraps its slots as textures.)
+
+- The host makes the block, names it and owns it, as it does a memory block. First and only kind so far, `d3d12`:
+  one Direct3D 12 buffer made with the shared heap flag, a named shared handle for it, cut into `slots` slots of
+  `slot_bytes` like a memory block. The name on the wire is a memory block's (`/name`; `Local\name` to the system).
+- A provider's `hello` lists the kinds it can write in `gpu` (`["d3d12"]`); a host asks only for a kind listed.
+- The host's `attach` says `"use":"gpu-frames"` and where the block is: `"gpu":{"api":"d3d12","adapter":"<the
+  adapter's LUID, sixteen hexadecimal digits, high part first>"}`. The provider opens the named buffer by whatever
+  means it writes with - Direct3D on that adapter, or its decoder's own way of taking such a buffer in - and answers
+  `attached`, or **`error` when it cannot have it** (another adapter than its own, a kind it does not write, no memory).
+  A refusal is an answer, not an end: the host then makes a memory block and goes on.
+- **Rows** of a frame in such a block are `width * 8` bytes rounded up to a multiple of 256 (in memory they are
+  packed), so a slot holds that many bytes times the height at least. A host copies such a slot into a texture as it is.
+- `frame` and `frame-done` are as for memory, and so is the slot's rule: it is the provider's from the request to
+  the answer, and **the answer is given only when the GPU has finished writing the slot**.
+- A provider may serve a clip into memory blocks and into a block on the GPU at once (thumbnails and stills are
+  read on the CPU). If it makes frames for the GPU with other machinery than for memory, a clip that has been written
+  to the GPU is expected to give memory the same picture from then on.
+- `detach` as for memory. Nothing is left behind when both ends are gone: a shared handle's name goes with it.
+
+`examples/gpu_host.rs` is a host that tries any described provider with such a block; `examples/pattern_provider.rs`
+writes one.
+
 ## A frame in a slot
 
 RGBA, four 16-bit half floats a pixel, little endian. Rows are packed (`width * 8` bytes a row, no padding), the top
