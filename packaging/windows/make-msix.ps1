@@ -10,7 +10,10 @@
 #     crates\qcv-project\src\extensions.rs (one list for both OSes, only what the app opens)
 # The .msix is UNSIGNED - what Partner Center takes (Microsoft signs it). -Pfx signs a private sideload copy for testing
 # (QCV_SIGNING_PASSWORD in the environment if the PFX has one; from the desktop session).
-# Usage (from the repo root):  powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\make-msix.ps1 [-StageOnly] [-Pfx <file> | -SignThumbprint <hash>]
+# Usage (from the repo root):  powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\make-msix.ps1 [-StageOnly] [-TestIdentity] [-Pfx <file> | -SignThumbprint <hash>]
+# -TestIdentity packs a TEST package that installs BESIDE the real one (canon row 631; minRender's switch of the same name):
+# identity cbkow.QCViewTest, shown as "QCView Test", the alias qcview-test.exe, NO file types and NO protocol (it takes
+# nothing over from the installed QCView), no notices check - never for the Store.
 [CmdletBinding()]
 param(
     [string] $Ffmpeg = "",
@@ -18,6 +21,7 @@ param(
     [string] $Dxc = "",
     [string] $Redist = "",
     [switch] $StageOnly,
+    [switch] $TestIdentity,
     [string] $Pfx = "",
     [string] $SignThumbprint = ""
 )
@@ -40,7 +44,7 @@ Write-Host "  vcpkg  : $Vcpkg"
 Write-Host "  redist : $Redist"
 
 $dist  = Join-Path $root "target\dist"
-$stage = Join-Path $dist "win64"
+$stage = Join-Path $dist $(if ($TestIdentity) { "win64-test" } else { "win64" })
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage | Out-Null
 # the exe must BE this version: a failed build leaves the previous exe in target\release, and a package named for the new
@@ -128,6 +132,7 @@ Copy-Item (Join-Path $root "LICENSE") $stage
 # Generated on the Mac (packaging\notices\make_notices.py windows - this box has no Python) and committed with a .check
 # sidecar; verified here against what this build really is: the committed Cargo.lock it was made from, the FFmpeg that
 # is being shipped, and every staged binary. A stale or incomplete notices file FAILS the package.
+if ($TestIdentity) { Write-Host "  notices: NONE - a test package, not for submission" } else {
 $notices = Join-Path $root "packaging\notices\generated\THIRD-PARTY-NOTICES-windows.html"
 $check = Get-Content "$notices.check"
 $want = @{}; $filePats = @(); $ports = @{}
@@ -160,6 +165,7 @@ if ((($want["ffmpeg"] -split " " | Sort-Object -Unique -CaseSensitive) -join " "
 $orphans = Get-ChildItem $stage -File | Where-Object { $_.Extension -in ".dll", ".exe" } | Where-Object { $n = $_.Name; -not ($filePats | Where-Object { $n -like $_ }) } | ForEach-Object { $_.Name }
 if ($orphans) { throw ("Shipped without a notices entry: " + ($orphans -join ", ") + " - add them to packaging\notices\components.json and regenerate.") }
 Copy-Item $notices (Join-Path $stage "THIRD-PARTY-NOTICES.html")
+}
 $bytes = (Get-ChildItem $stage -Recurse -File | Measure-Object Length -Sum).Sum
 Write-Host ("  staged {0} files, {1:N0} MB -> {2}" -f (Get-ChildItem $stage -Recurse -File).Count, ($bytes / 1MB), $stage)
 if ($StageOnly) { return }
@@ -190,7 +196,12 @@ $assoc = @(
     (Get-Assoc "qcviewimage" "Image File" (Get-Exts "IMAGE")),
     (Get-Assoc "qcviewaudio" "Audio File" (Get-Exts "AUDIO"))
 ) -join "`r`n"
-$manifest = (Get-Content (Join-Path $PSScriptRoot "msix\AppxManifest.xml.in") -Raw).Replace("@VERSION@", "$version.0").Replace("@FILE_TYPES@", $assoc)
+$manifest = (Get-Content (Join-Path $PSScriptRoot "msix\AppxManifest.xml.in") -Raw).Replace("@VERSION@", "$version.0")
+if ($TestIdentity) {
+    $manifest = $manifest.Replace("@FILE_TYPES@", "").Replace('Name="cbkow.QCView"', 'Name="cbkow.QCViewTest"').Replace("<DisplayName>QCView</DisplayName>", "<DisplayName>QCView Test</DisplayName>").Replace('DisplayName="QCView"', 'DisplayName="QCView Test"').Replace('Alias="qcview.exe"', 'Alias="qcview-test.exe"')
+    $manifest = [regex]::Replace($manifest, '(?s)\s*<uap:Extension Category="windows.protocol">.*?</uap:Extension>', '')
+    if ($manifest -notmatch 'Name="cbkow.QCViewTest"' -or $manifest -match 'windows.protocol') { throw "The test identity was not written into the manifest." }
+} else { $manifest = $manifest.Replace("@FILE_TYPES@", $assoc) }
 [IO.File]::WriteAllText((Join-Path $stage "AppxManifest.xml"), $manifest, (New-Object Text.UTF8Encoding($false)))
 Copy-Item -Recurse (Join-Path $PSScriptRoot "msix\images") (Join-Path $stage "images")
 
@@ -209,14 +220,14 @@ $priConfig = Join-Path $dist "priconfig.xml"
 & $makePri new /pr $stage /cf $priConfig /mn (Join-Path $stage "AppxManifest.xml") /of (Join-Path $stage "resources.pri") /o | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "MakePri failed ($LASTEXITCODE)." }
 Remove-Item $priConfig
-$out = Join-Path $dist "QCView-$version-win64.msix"
+$out = Join-Path $dist $(if ($TestIdentity) { "QCView-test-$version-win64.msix" } else { "QCView-$version-win64.msix" })
 if (Test-Path $out) { Remove-Item $out }
 & $makeAppx pack /d $stage /p $out /o | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed ($LASTEXITCODE)." }
 Write-Host ("  packed {0} ({1:N0} MB) - unsigned, for Partner Center" -f $out, ((Get-Item $out).Length / 1MB))
 if ($Pfx -or $SignThumbprint) {
     $signTool = Find-SdkTool "signtool.exe"
-    $side = Join-Path $dist "QCView-$version-win64-sideload.msix"
+    $side = Join-Path $dist $(if ($TestIdentity) { "QCView-test-$version-win64-sideload.msix" } else { "QCView-$version-win64-sideload.msix" })
     Copy-Item $out $side -Force
     # the PFX's password comes from the environment (QCV_SIGNING_PASSWORD, QCView's variable) - never from a file in the repo.
     # signtool cannot open a PFX from an SSH session: run this from the logged-on desktop.
