@@ -685,6 +685,7 @@ mod tests {
     fn frames_from_a_block_on_the_card() {
         let (Ok(clip), true) = (std::env::var("QCV_REMOTE_CLIP"), std::env::var_os("QCV_REMOTE_CARD").is_some()) else { eprintln!("QCV_REMOTE_CLIP and QCV_REMOTE_CARD not set: skipped"); return };
         let mut engine = min_present::engine::Engine::headless(wgpu::TextureFormat::Rgba16Float).expect("a headless engine");
+        let up = engine.uploader();
         let mut look = |d: &RemoteDecoder, f: i32| -> (Vec<f32>, bool) {
             d.seek_to_frame(f);
             let mut got = None;
@@ -696,7 +697,7 @@ mod tests {
         };
         // through memory, then through the card: the same decoder size (full HD's cover), the same frames
         gpu_blocks(false);
-        let memory = RemoteDecoder::open(&clip, 24, 4, Some(engine.uploader())).expect("the clip through memory");
+        let memory = RemoteDecoder::open(&clip, 24, 4, Some(up.clone())).expect("the clip through memory");
         let frames = memory.frames;
         let picks: Vec<i32> = [0, frames / 2, frames - 1].into_iter().collect();
         let through_memory: Vec<Vec<f32>> = picks.iter().map(|f| { let (px, on_card) = look(&memory, *f); assert!(!on_card); px }).collect();
@@ -705,7 +706,7 @@ mod tests {
         let size = memory.decode_size();
         drop(memory);
         gpu_blocks(true);
-        let card = RemoteDecoder::open(&clip, 24, 4, Some(engine.uploader())).expect("the clip through the card");
+        let card = RemoteDecoder::open(&clip, 24, 4, Some(up.clone())).expect("the clip through the card");
         assert_eq!(card.decode_size(), size);
         for (f, want) in picks.iter().zip(&through_memory) {
             let (px, on_card) = look(&card, *f);
