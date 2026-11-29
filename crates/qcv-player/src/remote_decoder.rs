@@ -259,6 +259,25 @@ impl RemoteDecoder {
     pub fn show_settings(&self) { let clip = self.shared.clip.load(Acquire); self.hub.ask(|id| ToProvider::ShowSettings { id, clip }, Box::new(|m| if let ToHost::Error { message, .. } = m { log::warn!("remote sequence: the settings were not shown: {message}") })); }
     /// How often the clip's settings were changed in its provider since the open (thumbnails made before are stale).
     pub fn settings_changes(&self) -> u32 { self.shared.settings.load(Acquire) }
+    /// One frame at the clip's full size, as the frames are now (encoding, settings), copied out - for a still. None
+    /// when the frames are at full size already, or the provider does not make it.
+    pub fn still(&self, frame: i32) -> Option<Frame> {
+        let full = self.facts.picture.sizes.iter().max_by_key(|s| s.width)?.clone();
+        if full.width <= self.decode_size().0 || !self.hub.alive.load(Acquire) { return None }
+        let (block, number) = attach(&self.hub, &full, 1, &self.provider).ok()?;
+        let (clip, scale, f, display) = (self.shared.clip.load(Acquire), full.scale, frame.clamp(0, self.frames - 1) as u64, self.display());
+        let made = self.hub.call(|id| ToProvider::Frame { id, clip, frame: f, scale, generation: 0, block: number, slot: 0 }, PATIENCE);
+        let out = if let Some(ToHost::FrameDone { result: FrameResult::Made, width, height, .. }) = made {
+            let (w, h) = (width as usize, height as usize);
+            let (row, pitch) = (w * 8, (w * 8).div_ceil(256) * 256);
+            let (src, mut rows) = (unsafe { std::slice::from_raw_parts(block.slot(0), row * h) }, vec![0u8; pitch * h]);
+            for y in 0..h { rows[y * pitch..y * pitch + row].copy_from_slice(&src[y * row..(y + 1) * row]) }
+            Some(Frame { width, height, pixels: Pixels::Planar { planes: vec![Plane::owned(rows, width, height, pitch as u32)], layout: PlanarLayout::RgbaF16 { premultiplied: true } }, meta: meta(display) })
+        } else { None };
+        // (no answer from a provider still running: the memory is kept rather than pulled from under it)
+        if self.hub.call(|id| ToProvider::Detach { id, block: number }, Duration::from_secs(5)).is_none() && self.hub.alive.load(Acquire) { std::mem::forget(block) }
+        out
+    }
     /// What the frames are now.
     pub fn display(&self) -> bool { self.shared.display.load(Acquire) }
     /// The size frames are asked at now.
@@ -549,6 +568,15 @@ mod tests {
             d.set_display(false);
             assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some_and(|h| h.frame.meta.transfer == Transfer::Linear)), "and back");
         }
+        // a still at full size, and a scrub: the pointer dragged to places far apart, each waited for
+        let t = Instant::now();
+        let still = d.still(0).expect("a still at full size");
+        eprintln!("still {} x {} after {:.0} ms", still.width, still.height, t.elapsed().as_secs_f64() * 1e3);
+        assert_eq!((still.width, still.height), (c.width, c.height));
+        let mut waits: Vec<f64> = (0..24).map(|n| { let f = ((n * 37 + 11) % c.frames as i32).max(1); let t = Instant::now(); d.scrub_to(f); assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some_and(|h| h.frame_no == f)), "the scrubbed frame comes"); t.elapsed().as_secs_f64() * 1e3 }).collect();
+        waits.sort_by(|a, b| a.total_cmp(b));
+        eprintln!("scrub: 24 moves to far frames at {} wide, the frame after {:.0} ms in the middle, {:.0} ms at worst", d.decode_size().0, waits[12], waits[23]);
+        d.seek_to_frame(0); assert!(wait(20, || d.fetch_front().is_some()));
         // its settings changed in the provider's own panel (a run with `QCV_REMOTE_SETTINGS` set, and a provider that
         // changes one by itself when its panel comes up - no person is there): the frame on screen comes anew
         if std::env::var_os("QCV_REMOTE_SETTINGS").is_some() {

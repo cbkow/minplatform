@@ -4712,3 +4712,8 @@ msgstr "カメラ"
 msgctxt "InspectorPanel"
 msgid "Source settings…"
 msgstr "ソース設定…"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 can’t be opened here: the program that reads this kind of file is not installed."
+msgstr "%1 はここでは開けません。この種類のファイルを読み込むプログラムがインストールされていません。"

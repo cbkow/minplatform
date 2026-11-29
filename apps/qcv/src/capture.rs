@@ -150,6 +150,8 @@ impl crate::App {
             self.sdr_restore(1, r1); self.sdr_restore(0, r0);
             c.and_then(|c| c.ok()).map(|c| (c.px, c.alpha, c.w, c.h, c.regions))
         } else {
+            // a remote sequence is shown at the viewer's size; a still is this one frame asked at its full size (row 624)
+            if let Some(f) = self.player.as_ref().and_then(|p| p.decoder().as_remote()).and_then(|r| r.still(r.current_frame())) && let Some(g) = self.gpu.as_mut() { let _ = g.presenter.engine.show(&f); }
             let restore = self.sdr_retarget(0);
             let c = self.gpu.as_mut().and_then(|g| color::slot_engine(g, 0, false).map(|en| (en.bypass_hdr_peak(), en.picture_placement(), en.capture_with_alpha(true))));
             self.sdr_restore(0, restore);

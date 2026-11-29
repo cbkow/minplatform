@@ -4728,3 +4728,8 @@ msgstr "Камера"
 msgctxt "InspectorPanel"
 msgid "Source settings…"
 msgstr "Настройки источника…"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 can’t be opened here: the program that reads this kind of file is not installed."
+msgstr "%1 нельзя открыть здесь: программа, читающая файлы этого типа, не установлена."

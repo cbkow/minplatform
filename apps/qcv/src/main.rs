@@ -329,7 +329,8 @@ impl App {
         if self.unsupported_toast.as_ref().is_some_and(|(i, n)| i == id && (*n || !named)) { return }
         self.unsupported_toast = Some((id.to_string(), named));
         let name = std::path::Path::new(&item.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = if named { let cam = if v.camera_model.is_empty() { "ARRIRAW".to_string() } else { format!("{} ARRIRAW", v.camera_model) }; fill(trw("%1 — %2 can’t be played here: un-debayered camera raw. Review the ProRes / dailies, or convert in DaVinci Resolve or the ARRI Reference Tool."), &[&cam, &name]) }
+        // a remote sequence with no provider for its kind of file on this machine (row 624, ruling 5): said as what it is
+        let text = if item.media_type == qcv_project::MediaType::RemoteSequence && !qcv_player::remote_decoder::reads(&item.path) && std::path::Path::new(&item.path).exists() { fill(trw("%1 can’t be opened here: the program that reads this kind of file is not installed."), &[&name]) } else if named { let cam = if v.camera_model.is_empty() { "ARRIRAW".to_string() } else { format!("{} ARRIRAW", v.camera_model) }; fill(trw("%1 — %2 can’t be played here: un-debayered camera raw. Review the ProRes / dailies, or convert in DaVinci Resolve or the ARRI Reference Tool."), &[&cam, &name]) }
                    else { fill(trw("%1 can’t be played here: unsupported format."), &[&name]) };
         self.toast(&text, min_ui::ToastKind::Notice);
     }
@@ -1073,19 +1074,27 @@ impl App {
             let seq_status = self.player.as_ref().and_then(|p| p.decoder().as_sequence().map(|s| { let c = s.cache(); (c.buffered_behind_coverage(), c.buffered_ahead_coverage(), c.failed_count(), c.looping()) })
                 .or_else(|| p.decoder().as_remote().map(|r| { let (behind, ahead) = r.buffered(); (behind, ahead, r.failed_count(), p.loop_enabled()) })));
             // a remote sequence is asked at the smallest size that covers its picture on screen (row 624)
-            if let Some((p, (_, _, cw, ch))) = self.player.as_ref().zip(g.presenter.engine.content_rect()) && let Some(r) = p.decoder().as_remote() {
-                let i = p.info();
-                r.set_view(if i.height > 0 { cw.min((ch as u64 * i.width as u64 / i.height as u64) as u32) } else { cw });
-            }
-            // and as its View says (row 625); the thumbnails follow
-            let view = self.project.item(&self.loaded_item).map(|m| m.source_view).unwrap_or_default();
+            // and as its View says (row 625) - the single view's clip, or each of a dual view's sides by its own item; the
+            // Inspector shows the state of the side it is on, the thumbnails follow
             let (on, wide) = (self.settings.bool(settings::k::COLOR_ENABLED), if cfg!(windows) { self.screen_hdr == Some(true) } else { self.screen_wide });
-            let want = source_display(on, wide, view);
             qcv_player::remote_decoder::open_as_display(source_display(on, wide, Default::default()));
+            let (cw, ch) = g.presenter.engine.content_rect().map(|(_, _, w, h)| (w, h)).unwrap_or((0, 0));
+            let side_by_side = g.presenter.engine.dual().is_some_and(|d| d.mode == min_present::dual::CompareMode::SideBySide);
+            let inspected = if self.dual.is_some() && g.dual_bars.target == qcv_player::Side::B { 1 } else { 0 };
+            let mut inspector_state = (qcv_project::SourceView::Auto, None);
+            for slot in 0..2 {
+                let p = match self.dual.as_ref() { Some(d) => d.side(if slot == 0 { qcv_player::Side::A } else { qcv_player::Side::B }), None if slot == 0 => self.player.as_ref(), None => None };
+                let Some((p, r)) = p.and_then(|p| p.decoder().as_remote().map(|r| (p, r))) else { continue };
+                let id = if slot == 0 { self.loaded_item.clone() } else { self.project.b_source_media_id().to_string() };
+                let view = self.project.item(&id).map(|m| m.source_view).unwrap_or_default();
+                let (i, cw) = (p.info(), if side_by_side { cw / 2 } else { cw });
+                if cw > 0 { r.set_view(if i.height > 0 { cw.min((ch as u64 * i.width as u64 / i.height as u64) as u32) } else { cw }); }
+                r.set_display(source_display(on, wide, view));
+                if slot == inspected { inspector_state = (view, r.offers_display().then(|| (r.display(), on))); }
+            }
+            g.inspector.set_source_view(inspector_state.0, inspector_state.1);
             if let Some(p) = self.player.as_ref() {
-                let state = p.decoder().as_remote().map(|r| { r.set_display(want); r.offers_display().then(|| (r.display(), on)) });
-                g.inspector.set_source_view(view, state.flatten());
-                if state.is_some() && g.thumbs.key() != p.thumb_key() { g.thumbs.on_open(p); }
+                if p.decoder().as_remote().is_some() && g.thumbs.key() != p.thumb_key() { g.thumbs.on_open(p); }
                 // its settings changed in the provider's panel: the frames come anew by themselves, the thumbnails are made again
                 if let Some(n) = p.decoder().as_remote().map(|r| r.settings_changes()) && n != self.remote_settings { self.remote_settings = n; g.thumbs.on_open(p); g.inspector.redo_hero(); g.ui_dirty = true; }
             }
