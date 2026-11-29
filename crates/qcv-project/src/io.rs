@@ -148,6 +148,7 @@ pub fn media_item_to_json(it: &MediaItem, dir: &str) -> Value {
     o.insert("duration".into(), num_f64(it.duration)); o.insert("hasAudio".into(), json!(it.has_audio)); o.insert("thumbnailPath".into(), json!(collapse_project_dir(&it.thumbnail_path, dir)));
     o.insert("range".into(), range_to_json(&it.range)); o.insert("imageSeq".into(), seq_to_json(&it.image_seq, dir)); o.insert("playlist".into(), playlist_to_json(&it.playlist)); o.insert("video".into(), video_to_json(&it.video)); o.insert("adobe".into(), adobe_to_json(&it.adobe));
     o.insert("videoRangeOverride".into(), json!(it.video_range_override.as_str()));
+    if it.source_view != SourceView::Auto { o.insert("sourceView".into(), json!(it.source_view as i64)); }   // absent = Auto (ours, row 625)
     if it.transfer_override != TransferOverride::Auto { o.insert("transferOverride".into(), json!(it.transfer_override as i64)); }   // absent = Auto
     o.insert("pixelAspectMode".into(), json!(it.pixel_aspect_mode as i64)); o.insert("customParNum".into(), json!(it.custom_par_num)); o.insert("customParDen".into(), json!(it.custom_par_den));
     o.insert("rotationOverride".into(), json!(it.rotation_override)); o.insert("audioRoutingMode".into(), json!(it.audio_routing_mode as i64));
@@ -159,7 +160,7 @@ pub fn media_item_to_json(it: &MediaItem, dir: &str) -> Value {
 pub fn media_item_from_json(o: &Map<String, Value>, dir: &str) -> MediaItem {
     let mut it = MediaItem { id: s(o, "id"), name: s(o, "name"), path: expand_project_dir(&s(o, "path"), dir), media_type: MediaType::parse(&s(o, "type")), duration: f(o, "duration", 0.0), has_audio: b(o, "hasAudio"), thumbnail_path: expand_project_dir(&s(o, "thumbnailPath"), dir),
         range: range_from_json(&obj(o, "range")), image_seq: seq_from_json(&obj(o, "imageSeq"), dir), playlist: playlist_from_json(&obj(o, "playlist")), video: video_from_json(&obj(o, "video")), adobe: adobe_from_json(&obj(o, "adobe")),
-        video_range_override: VideoRange::parse(&s(o, "videoRangeOverride")), transfer_override: TransferOverride::from_i64(i(o, "transferOverride", 0)), pixel_aspect_mode: PixelAspectMode::from_i64(i(o, "pixelAspectMode", 0)),
+        video_range_override: VideoRange::parse(&s(o, "videoRangeOverride")), transfer_override: TransferOverride::from_i64(i(o, "transferOverride", 0)), source_view: SourceView::from_i64(i(o, "sourceView", 0)), pixel_aspect_mode: PixelAspectMode::from_i64(i(o, "pixelAspectMode", 0)),
         custom_par_num: i(o, "customParNum", 1) as i32, custom_par_den: i(o, "customParDen", 1) as i32, rotation_override: i(o, "rotationOverride", -1) as i32, audio_routing_mode: AudioRoutingMode::from_i64(i(o, "audioRoutingMode", 0)),
         ocio_clip: obj(o, "ocioClip"), min_color_clip: obj(o, "minColorClip"), dual_pair: dual_from_json(&obj(o, "dualPair")), load_failed: false };
     if it.custom_par_num <= 0 || it.custom_par_den <= 0 { it.custom_par_num = 1; it.custom_par_den = 1; }

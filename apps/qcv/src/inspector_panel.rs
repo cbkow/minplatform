@@ -22,7 +22,8 @@ use vello::Scene;
 pub enum Cmd { /// the image-sequence card's chips (QCView `ImageSequenceInspector`)
     FrameRate(f64), Stride(i32), /// an EXR layer tile
     Layer(String), /// the path actions (QCView's File card + Linked Projects): copy the text, reveal / open the path
-    Copy(String), Reveal(String), Open(String), Range(RangeOverride), Transfer(TransferOverride), Routing(RoutingMode), Origin(String), Par(Par), Rotation(Option<u16>) }
+    Copy(String), Reveal(String), Open(String), Range(RangeOverride), Transfer(TransferOverride), /// a remote sequence's View (row 625)
+    SourceView(qcv_project::SourceView), Routing(RoutingMode), Origin(String), Par(Par), Rotation(Option<u16>) }
 
 /// What the Inspector shows for a live item (the shell gathers it from the feed and its audio reader).
 pub struct LiveInfo { pub url: String, pub name: String, pub host: &'static str, pub width: u32, pub height: u32, pub fps: Option<f64>,
@@ -59,7 +60,8 @@ pub struct InspectorPanel {
     /// results keyed by the path they describe — kept until the panel is on that path (they land before the first layout at startup)
     pending_v: Option<(String, VideoMetadata)>, pending_a: Option<(String, AdobeMetadata)>,
     peaks: [f32; 16], channels: usize,
-    range: RangeOverride, transfer: TransferOverride, routing: RoutingMode, origin: Option<String>,
+    range: RangeOverride, transfer: TransferOverride, /// a remote sequence's View, and - where its provider offers a display rendering - (shown as that now, held at Linear by colour management)
+    source_view: qcv_project::SourceView, source_state: Option<(bool, bool)>, routing: RoutingMode, origin: Option<String>,
     /// the presenter's geometry choices + the dims it fits with (the Display row tracks what the viewport shows)
     geometry: Geometry, display_dims: (u32, u32),
     /// the stored dims (the DAR ↔ PAR conversion needs them)
@@ -132,7 +134,7 @@ impl InspectorPanel {
     pub fn new() -> InspectorPanel {
         let g = |title| Group { section: Section::new(tr(title), true), items: vec![], rects: vec![], shown: true };
         InspectorPanel { groups: vec![g("File"), g("Video"), g("Geometry"), g("Color"), g("Audio"), g("Timecode"), g("Linked Projects"), g("Image Sequence")], seq_shape: None, seq_fill: (-1, -1), seq_layers: Default::default(), layer_thumbs: Default::default(), layer_raw: Default::default(), layer_rx: None, tooltips: min_ui::Tooltips::default(), hero_key: String::new(), live_key: String::new(), hero_raw: None, hero_gen: u64::MAX, hero: None, hero_rx: None, path: String::new(), size_bytes: None, vmeta: None, ameta: None, pending_v: None, pending_a: None, peaks: [0.0; 16], channels: 0,
-            range: RangeOverride::Auto, transfer: TransferOverride::Auto, routing: RoutingMode::Auto, origin: None, geometry: Geometry::default(), display_dims: (0, 0), storage: (0, 0), height: 0.0, dirty_model: true }
+            range: RangeOverride::Auto, transfer: TransferOverride::Auto, source_view: Default::default(), source_state: None, routing: RoutingMode::Auto, origin: None, geometry: Geometry::default(), display_dims: (0, 0), storage: (0, 0), height: 0.0, dirty_model: true }
     }
     /// The extractor's result for `path` (the service delivers it after the open).
     pub fn set_video_meta(&mut self, path: &str, m: VideoMetadata) { self.pending_v = Some((path.to_string(), m)); self.dirty_model = true; }
@@ -141,6 +143,8 @@ impl InspectorPanel {
     pub fn set_geometry(&mut self, g: Geometry, display_dims: (u32, u32)) { if g != self.geometry || display_dims != self.display_dims { self.geometry = g; self.display_dims = display_dims; self.dirty_model = true; } }
     /// Refill from the Transport when something it shows changed; the meters read every frame.
     /// The loaded clip's Transfer override (engine-level; the shell sets it from the project item and from the chips).
+    /// The loaded remote sequence's View and its state (None: not such a clip, or its provider offers one encoding).
+    pub fn set_source_view(&mut self, v: qcv_project::SourceView, state: Option<(bool, bool)>) { if v != self.source_view || state != self.source_state { self.source_view = v; self.source_state = state; self.dirty_model = true; } }
     pub fn set_transfer(&mut self, t: TransferOverride) { if t != self.transfer { self.transfer = t; self.dirty_model = true; } }
     /// The loaded sequence's EXR layers (empty = not an EXR sequence), the current layer and the first frame's path; a new
     /// first frame starts the tiles' thumbnails.
@@ -339,8 +343,10 @@ impl InspectorPanel {
         let mut color = vec![];
         if let Some(m) = v {
             if !m.colorspace.is_empty() { color.push(row("Colorspace", m.colorspace.clone(), false)); }
-            if !m.color_primaries.is_empty() { color.push(row("Primaries", m.color_primaries.clone(), false)); }
-            if !m.color_transfer.is_empty() { color.push(row("Transfer", m.color_transfer.clone(), false)); }
+            // (a remote sequence shown as its provider's display rendering arrives as Rec.709 values ready to show)
+            let shown = p.decoder().as_remote().is_some_and(|r| r.display());
+            if !m.color_primaries.is_empty() { color.push(row("Primaries", if shown { "bt709".into() } else { m.color_primaries.clone() }, false)); }
+            if !m.color_transfer.is_empty() { color.push(row("Transfer", if shown { "display".into() } else { m.color_transfer.clone() }, false)); }
             if m.max_cll > 0 || m.mastering_max_nits > 0.0 {
                 let mut parts = vec![]; if m.max_cll > 0 { parts.push(tf(tr("MaxCLL %1"), &[&m.max_cll])); } if m.max_fall > 0 { parts.push(tf(tr("MaxFALL %1"), &[&m.max_fall])); } if m.mastering_max_nits > 0.0 { parts.push(tf(tr("mastering %1 nits"), &[&(m.mastering_max_nits.round() as i64)])); }
                 color.push(row("HDR metadata", parts.join(", "), true));
@@ -364,8 +370,15 @@ impl InspectorPanel {
             else if t.contains("arib") || t.contains("hlg") { "Auto (HLG)" }
             else if t == "linear" { "Auto (Linear)" }   // ours: a source that states linear light (a remote sequence, canon row 624)
             else if t.is_empty() || t == "unknown" || t == "unspecified" { "Auto (SDR, untagged)" } else { "Auto (SDR)" } }).unwrap_or("Auto");
-        color.push(chips("Transfer", &[("auto", detected_t), ("sdr", "SDR 709"), ("pq2020", "PQ 2020"), ("pqp3", "PQ P3"), ("hlg", "HLG"), ("linear", "Linear")],
-            match self.transfer { TransferOverride::Auto => "auto", TransferOverride::SdrRec709 => "sdr", TransferOverride::Pq2020 => "pq2020", TransferOverride::PqP3D65 => "pqp3", TransferOverride::Hlg => "hlg", TransferOverride::Linear => "linear" }));
+        // a remote sequence (row 625): its provider states what it sends, so there is nothing to override; where the
+        // provider offers a display rendering the clip has a View - Auto (by the window's screen) / Video / Linear -
+        // for as long as colour management is off. With it on the clip is scene-linear, the chain's to render.
+        if let Some((shown, held)) = self.source_state.filter(|_| p.decoder().as_remote().is_some()) {
+            if held { color.push(row_n("View", tr("Linear").to_string(), tr("Color management is on").to_string(), false)); }
+            else { color.push(chips("View", &[("auto", if shown { "Auto (Video)" } else { "Auto (Linear)" }), ("video", "Video"), ("linear", "Linear")], match self.source_view { qcv_project::SourceView::Auto => "auto", qcv_project::SourceView::Video => "video", qcv_project::SourceView::Linear => "linear" })); }
+        }
+        if p.decoder().as_remote().is_none() { color.push(chips("Transfer", &[("auto", detected_t), ("sdr", "SDR 709"), ("pq2020", "PQ 2020"), ("pqp3", "PQ P3"), ("hlg", "HLG"), ("linear", "Linear")],
+            match self.transfer { TransferOverride::Auto => "auto", TransferOverride::SdrRec709 => "sdr", TransferOverride::Pq2020 => "pq2020", TransferOverride::PqP3D65 => "pqp3", TransferOverride::Hlg => "hlg", TransferOverride::Linear => "linear" })); }
         // ---- Audio ----
         let mut audio = vec![];
         let has_audio = p.audio.has_audio() || v.is_some_and(|m| !m.audio_codec.is_empty());
@@ -546,6 +559,7 @@ impl InspectorPanel {
                         "Cache stride" => { if let Ok(s) = key.parse::<i32>() { cmds.push(Cmd::Stride(s)); } }
                         "Range" => cmds.push(Cmd::Range(match key { "full" => RangeOverride::Full, "limited" => RangeOverride::Limited, _ => RangeOverride::Auto })),
                         "Transfer" => { let t = match key { "sdr" => TransferOverride::SdrRec709, "pq2020" => TransferOverride::Pq2020, "pqp3" => TransferOverride::PqP3D65, "hlg" => TransferOverride::Hlg, "linear" => TransferOverride::Linear, _ => TransferOverride::Auto }; self.transfer = t; cmds.push(Cmd::Transfer(t)); }
+                        "View" => { let v = match key { "video" => qcv_project::SourceView::Video, "linear" => qcv_project::SourceView::Linear, _ => qcv_project::SourceView::Auto }; self.source_view = v; cmds.push(Cmd::SourceView(v)); }
                         "Mix" => cmds.push(Cmd::Routing(match key { "5.1" => RoutingMode::Downmix5_1, "7-8" => RoutingMode::Stereo7_8, _ => RoutingMode::Auto })),
                         "Origin" => { self.origin = Some(key.to_string()); cmds.push(Cmd::Origin(key.to_string())); }
                         "Aspect" => cmds.push(Cmd::Par(match key { "detected" => Par::Detected, "custom" => match self.geometry.par { Par::Custom(n, d) => Par::Custom(n, d), _ => Par::Custom(1, 1) }, _ => Par::Square })),

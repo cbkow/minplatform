@@ -44,8 +44,8 @@ other with nothing between. The host creates it and maps it; the provider maps i
 ## A frame in a slot
 
 RGBA, four 16-bit half floats a pixel, little endian. Rows are packed (`width * 8` bytes a row, no padding), the top
-row first, starting at the slot's first byte. The values are **scene-linear** in the gamut the clip's answer names;
-alpha is 1. `width` and `height` are stated in the `frame-done`.
+row first, starting at the slot's first byte. The values are **scene-linear** in the gamut the clip's answer names,
+unless the clip was opened with the encoding `display` (below); alpha is 1. `width` and `height` are stated in the `frame-done`.
 
 ## Sound in a slot
 
@@ -57,7 +57,7 @@ a sample frame. `sound-done` states how many sample frames were written, fewer t
 | `t` | Fields | Answer |
 |---|---|---|
 | `hello` | `version` (1), `host` (a name, for the log) | `hello` |
-| `open` | `id`, `path`, `gamut` (optional; `rec2020` when left out) | `clip`, or `error` |
+| `open` | `id`, `path`, `gamut` (optional; `rec2020` when left out), `encoding` (optional; `scene-linear` when left out) | `clip`, or `error` |
 | `attach` | `id`, `block` (the host's number for it), `name`, `slots`, `slot_bytes`, `use` (`frames` or `sound`) | `attached`, or `error` |
 | `detach` | `id`, `block` | `detached`, after every request naming the block has been answered |
 | `frame` | `id`, `clip`, `frame` (from 0), `scale` (1, 2, 4 or 8), `generation`, `block`, `slot` | `frame-done` |
@@ -83,9 +83,16 @@ a sample frame. `sound-done` states how many sample frames were written, fewer t
 | `settings-changed` | `clip`. Not an answer: the user changed the clip's settings in the provider |
 | `error` | `id` (when it answers a request), `message`, `fatal` |
 
-`picture` in a `clip` answer: `format` (`rgba16f`), `encoding` (`scene-linear`), `gamut` (the one this clip was opened
-with), `gamuts` (those an `open` may ask for: `rec2020`, `rec709`, `p3-d65`, `aces-ap0`, `aces-ap1`, `camera`), and
-`sizes`: for each `scale` its `width`, `height` and the `bytes` a slot must have.
+`picture` in a `clip` answer: `format` (`rgba16f`), `encoding` (the one this clip was opened with), `gamut` (the one
+this clip was opened with), `gamuts` (those an `open` may ask for: `rec2020`, `rec709`, `p3-d65`, `aces-ap0`,
+`aces-ap1`, `camera`), `encodings` (those an `open` may ask for; `scene-linear` alone when left out), and `sizes`: for
+each `scale` its `width`, `height` and the `bytes` a slot must have.
+
+**The encoding `display`** is the provider's own rendering of the clip for a standard screen: Rec.709 primaries,
+values between 0 and 1 that are shown as they are, with no further curve. An `open` that asks for it names no gamut
+(one that is named is not used), and the `clip` answer says `gamut` `rec709`. A host shows such frames without a
+colour stage of its own; for one, it opens the clip `scene-linear`. A provider that does not list `display` answers
+an `open` asking for it with `error`.
 
 ## A source's settings
 

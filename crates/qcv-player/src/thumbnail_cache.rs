@@ -275,8 +275,10 @@ impl VideoThumbLoader {
 /// The loader for a file of moving pictures by its key: a remote sequence's comes from its provider (canon row 624),
 /// any other from FFmpeg, with the key's Range override.
 pub fn video_loader(key: &str) -> Option<Box<dyn ThumbLoader>> {
+    // (a remote sequence shown as its provider's display rendering says so in its key: `?view=display`)
+    let (key, display) = match key.strip_suffix(VIEW_DISPLAY) { Some(k) => (k, true), None => (key, false) };
     let (path, r) = split_range_key(key);
-    if crate::remote_decoder::reads(path) { return crate::remote_decoder::RemoteThumbLoader::open(path).map(|l| Box::new(l) as Box<dyn ThumbLoader>) }
+    if crate::remote_decoder::reads(path) { return crate::remote_decoder::RemoteThumbLoader::open(path, display).map(|l| Box::new(l) as Box<dyn ThumbLoader>) }
     VideoThumbLoader::open_with(path, r).map(|l| Box::new(l) as Box<dyn ThumbLoader>)
 }
 /// A video's cache key with its Range override (`?range=full` / `?range=limited`; Auto = the bare path), so thumbnails
@@ -284,6 +286,7 @@ pub fn video_loader(key: &str) -> Option<Box<dyn ThumbLoader>> {
 pub fn range_key(path: &str, r: crate::rgb_range::RangeOverride) -> String {
     match r { crate::rgb_range::RangeOverride::Full => format!("{path}?range=full"), crate::rgb_range::RangeOverride::Limited => format!("{path}?range=limited"), _ => path.to_string() }
 }
+pub const VIEW_DISPLAY: &str = "?view=display";
 pub fn split_range_key(key: &str) -> (&str, crate::rgb_range::RangeOverride) {
     match key.rsplit_once("?range=") { Some((p, "full")) => (p, crate::rgb_range::RangeOverride::Full), Some((p, "limited")) => (p, crate::rgb_range::RangeOverride::Limited), _ => (key, crate::rgb_range::RangeOverride::Auto) }
 }

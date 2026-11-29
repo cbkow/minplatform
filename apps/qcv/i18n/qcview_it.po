@@ -4685,3 +4685,18 @@ msgstr "Auto (Lineare)"
 msgctxt "qcv::WindowManager"
 msgid "The program that reads this clip stopped. Open the clip again to start it anew."
 msgstr "Il programma che legge questa clip si è arrestato. Apri di nuovo la clip per riavviarlo."
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "View"
+msgstr "View"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Auto (Video)"
+msgstr "Auto (Video)"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Color management is on"
+msgstr "La gestione del colore è attiva"

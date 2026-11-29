@@ -4677,3 +4677,18 @@ msgstr "자동 (선형)"
 msgctxt "qcv::WindowManager"
 msgid "The program that reads this clip stopped. Open the clip again to start it anew."
 msgstr "이 클립을 읽는 프로그램이 중지되었습니다. 클립을 다시 열면 다시 시작됩니다."
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "View"
+msgstr "뷰"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Auto (Video)"
+msgstr "자동 (비디오)"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Color management is on"
+msgstr "색상 관리가 켜져 있습니다"

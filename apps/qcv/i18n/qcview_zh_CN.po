@@ -4677,3 +4677,18 @@ msgstr "自动 (线性)"
 msgctxt "qcv::WindowManager"
 msgid "The program that reads this clip stopped. Open the clip again to start it anew."
 msgstr "读取此片段的程序已停止。重新打开片段即可再次启动。"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "View"
+msgstr "视图"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Auto (Video)"
+msgstr "自动 (视频)"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Color management is on"
+msgstr "色彩管理已开启"

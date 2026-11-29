@@ -39,6 +39,8 @@ impl HoverThumbs {
     }
     /// Dual view: hold this side's media (on hover only — no strip precache beside two playing decoders).
     pub fn follow(&mut self, path: &str) { if path != self.path { self.cache.clear(); self.images.borrow_mut().clear(); self.shown = None; self.path = path.to_string(); } }
+    /// The key the thumbnails were made for (a clip shown another way has another).
+    pub fn key(&self) -> &str { &self.path }
     pub fn on_open(&mut self, p: &Transport) { self.cache.clear(); self.images.borrow_mut().clear(); self.shown = None; let path = p.thumb_key(); self.path = path.clone(); if !path.is_empty() && p.decoder().as_sequence().is_none() { self.cache.precache_strip(&path, p.frame_count(), p.current_frame()); } }
     #[allow(dead_code)]
     pub fn clear(&mut self) { self.pending_frame = None; if self.shown.is_some() { self.shown = None; } }

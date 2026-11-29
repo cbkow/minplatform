@@ -12,6 +12,11 @@ impl MediaType {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TransferOverride { #[default] Auto = 0, SdrRec709 = 1, Pq2020 = 2, PqP3D65 = 3, Hlg = 4, Linear = 5 }
+/// How a remote sequence is shown while colour management is off (canon row 625): as its provider's display
+/// rendering, as scene-linear light, or - Auto - whichever suits the window's screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SourceView { #[default] Auto = 0, Video = 1, Linear = 2 }
+impl SourceView { pub fn from_i64(t: i64) -> SourceView { match t { 1 => Self::Video, 2 => Self::Linear, _ => Self::Auto } } }
 impl TransferOverride { pub fn from_i64(t: i64) -> TransferOverride { match t { 1 => Self::SdrRec709, 2 => Self::Pq2020, 3 => Self::PqP3D65, 4 => Self::Hlg, 5 => Self::Linear, _ => Self::Auto } } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum VideoRange { #[default] Auto = 0, Full = 1, Limited = 2 }
@@ -44,7 +49,7 @@ impl Default for DualPairData { fn default() -> Self { DualPairData { media_id_a
 pub struct MediaItem {
     pub id: String, pub name: String, pub path: String, pub media_type: MediaType, pub duration: f64, pub has_audio: bool, pub thumbnail_path: String,
     pub range: InOutRange, pub image_seq: ImageSequenceData, pub playlist: PlaylistData, pub video: VideoMetadata, pub adobe: AdobeMetadata,
-    pub video_range_override: VideoRange, pub transfer_override: TransferOverride, pub pixel_aspect_mode: PixelAspectMode, pub custom_par_num: i32, pub custom_par_den: i32,
+    pub video_range_override: VideoRange, pub transfer_override: TransferOverride, pub source_view: SourceView, pub pixel_aspect_mode: PixelAspectMode, pub custom_par_num: i32, pub custom_par_den: i32,
     /// −1 = Auto (follow the detected display matrix)
     pub rotation_override: i32, pub audio_routing_mode: AudioRoutingMode,
     /// the colour pins (opaque maps, carried as saved)
@@ -54,7 +59,7 @@ pub struct MediaItem {
     pub load_failed: bool,
 }
 impl Default for MediaItem {
-    fn default() -> Self { MediaItem { id: String::new(), name: String::new(), path: String::new(), media_type: MediaType::Video, duration: 0.0, has_audio: false, thumbnail_path: String::new(), range: InOutRange::default(), image_seq: ImageSequenceData::default(), playlist: PlaylistData::default(), video: VideoMetadata::default(), adobe: AdobeMetadata::default(), video_range_override: VideoRange::Auto, transfer_override: TransferOverride::Auto, pixel_aspect_mode: PixelAspectMode::Square, custom_par_num: 1, custom_par_den: 1, rotation_override: -1, audio_routing_mode: AudioRoutingMode::Auto, ocio_clip: Default::default(), min_color_clip: Default::default(), dual_pair: DualPairData::default(), load_failed: false } }
+    fn default() -> Self { MediaItem { id: String::new(), name: String::new(), path: String::new(), media_type: MediaType::Video, duration: 0.0, has_audio: false, thumbnail_path: String::new(), range: InOutRange::default(), image_seq: ImageSequenceData::default(), playlist: PlaylistData::default(), video: VideoMetadata::default(), adobe: AdobeMetadata::default(), video_range_override: VideoRange::Auto, transfer_override: TransferOverride::Auto, source_view: SourceView::Auto, pixel_aspect_mode: PixelAspectMode::Square, custom_par_num: 1, custom_par_den: 1, rotation_override: -1, audio_routing_mode: AudioRoutingMode::Auto, ocio_clip: Default::default(), min_color_clip: Default::default(), dual_pair: DualPairData::default(), load_failed: false } }
 }
 
 /// QCView `ProjectBin`: a fixed shell that accepts one type; items are referenced by id.

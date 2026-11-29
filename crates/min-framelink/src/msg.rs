@@ -19,7 +19,9 @@ pub enum ToProvider {
     /// The first message. Answered by the provider's `hello`.
     Hello { version: u32, #[serde(default)] host: String },
     /// Answered by `clip`, or by `error`.
-    Open { id: u64, path: String, #[serde(default, skip_serializing_if = "Option::is_none")] gamut: Option<String> },
+    Open { id: u64, path: String, #[serde(default, skip_serializing_if = "Option::is_none")] gamut: Option<String>,
+        /// `scene-linear` when left out; `display` where the clip's provider offers it (`picture.encodings`).
+        #[serde(default, skip_serializing_if = "Option::is_none")] encoding: Option<String> },
     /// A block the host made: `slots` slots of `slot_bytes` each, one after the other. Answered by `attached`.
     Attach { id: u64, block: u32, name: String, slots: u32, slot_bytes: u64, #[serde(rename = "use")] purpose: Purpose },
     /// Answered by `detached`, after every request naming the block has been answered.
@@ -52,7 +54,9 @@ pub struct SoundFacts { pub bits: u32, pub channels: u32, pub rate: u32, pub sam
 pub struct Size { pub scale: u32, pub width: u32, pub height: u32, /** what a slot must hold for it */ pub bytes: u64 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct Picture { pub format: String, pub encoding: String, pub gamut: String, pub gamuts: Vec<String>, pub sizes: Vec<Size> }
+pub struct Picture { pub format: String, pub encoding: String, pub gamut: String, pub gamuts: Vec<String>,
+    /// The encodings an `open` may ask for; `scene-linear` alone when left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub encodings: Vec<String>, pub sizes: Vec<Size> }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ClipFacts {

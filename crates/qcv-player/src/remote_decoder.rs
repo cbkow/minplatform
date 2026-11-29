@@ -57,12 +57,20 @@ pub fn facts(path: &str) -> Option<(String, ClipFacts)> {
     if let Some(k) = KNOWN.lock().unwrap().iter().find(|k| k.0 == path) { return Some((k.1.clone(), k.2.clone())) }
     let described = provider_for(path)?;
     let hub = Hub::of(described).ok()?;
-    let Some(ToHost::Clip(c)) = hub.call(|id| ToProvider::Open { id, path: path.to_string(), gamut: Some("rec2020".into()) }, PATIENCE) else { return None };
+    let Some(ToHost::Clip(c)) = ask_open(&hub, path, false) else { return None };
     let clip = c.clip;
     hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {}));
     remember(path, &described.name, &c);
     Some((described.name.clone(), c))
 }
+/// A clip opened: scene-linear in Rec.2020, or - `display` - as its provider's own rendering for a standard screen.
+fn ask_open(hub: &Hub, path: &str, display: bool) -> Option<ToHost> {
+    hub.call(|id| ToProvider::Open { id, path: path.to_string(), gamut: (!display).then(|| "rec2020".into()), encoding: display.then(|| "display".into()) }, PATIENCE)
+}
+/// Whether the next clip is opened as its provider's display rendering, where the provider offers one (the viewer's
+/// word before an open, so that a clip's first frame is not made twice; `set_display` afterwards).
+pub fn open_as_display(display: bool) { NEXT_DISPLAY.store(display, Release) }
+static NEXT_DISPLAY: AtomicBool = AtomicBool::new(false);
 static KNOWN: Mutex<Vec<(String, String, ClipFacts)>> = Mutex::new(Vec::new());
 fn remember(path: &str, provider: &str, c: &ClipFacts) { let mut k = KNOWN.lock().unwrap(); k.retain(|e| e.0 != path); k.push((path.to_string(), provider.to_string(), c.clone())); }
 
@@ -149,6 +157,8 @@ struct Window {
     failed: Vec<i32>,
     block: Option<Arc<Block>>,
     pins: Vec<Arc<()>>,
+    /// the frames in `made` are the provider's display rendering
+    display: bool,
 }
 struct Shared { window: Mutex<Window>, wake: Mutex<Sender<Ev>>, stop: AtomicBool, dead: AtomicBool, why: Mutex<String>,
     /// the picture's width on screen in pixels, as the viewer said last (0: not said)
@@ -156,7 +166,9 @@ struct Shared { window: Mutex<Window>, wake: Mutex<Sender<Ev>>, stop: AtomicBool
     /// the frames were thrown away (another size): the one on screen is to be handed out again
     redo: AtomicBool,
     /// the size frames are asked at now, as (width, height)
-    size: Mutex<(u32, u32)> }
+    size: Mutex<(u32, u32)>,
+    /// the display rendering is wanted / is what the frames are now
+    want_display: AtomicBool, display: AtomicBool }
 
 pub struct RemoteDecoder {
     pub info: SessionInfo, index: Arc<FrameIndex>, fps: f64, frames: i32,
@@ -171,10 +183,12 @@ pub struct RemoteDecoder {
     pub provider: String, pub facts: ClipFacts,
 }
 #[derive(Clone)]
-struct FrameParts { f: i32, bytes: Arc<SlotBytes>, w: u32, h: u32 }
+struct FrameParts { f: i32, bytes: Arc<SlotBytes>, w: u32, h: u32, display: bool }
 
-fn meta() -> ColorMeta {
-    ColorMeta { matrix: Matrix::Identity, range: Range::Full, transfer: Transfer::Linear, primaries: Primaries::Bt2020, bit_depth: 16, chroma: Chroma::Rgb, range_forced: false, rotation: 0, sar: (1, 1), mastering: None, raw: None }
+/// Scene-linear Rec.2020, or the display rendering: Rec.709 values shown as they are (tagged sRGB, which the presenter
+/// shows as stored).
+fn meta(display: bool) -> ColorMeta {
+    ColorMeta { matrix: Matrix::Identity, range: Range::Full, transfer: if display { Transfer::Srgb } else { Transfer::Linear }, primaries: if display { Primaries::Bt709 } else { Primaries::Bt2020 }, bit_depth: 16, chroma: Chroma::Rgb, range_forced: false, rotation: 0, sar: (1, 1), mastering: None, raw: None }
 }
 
 impl RemoteDecoder {
@@ -182,8 +196,11 @@ impl RemoteDecoder {
     pub fn open(path: &str, ahead: i32, behind: i32) -> Result<RemoteDecoder, Error> {
         let described = provider_for(path).ok_or_else(|| Error::Open("no provider for this kind of file is installed".into()))?;
         let hub = Hub::of(described)?;
-        let facts = match hub.call(|id| ToProvider::Open { id, path: path.to_string(), gamut: Some("rec2020".into()) }, PATIENCE) {
-            Some(ToHost::Clip(c)) => c, Some(ToHost::Error { message, .. }) => return Err(Error::Open(message)), _ => return Err(Error::Open(format!("{} did not answer", described.name))) };
+        // as the display rendering when the viewer said so and the provider offers one (it refuses, or answers scene-linear, when not)
+        let first = if NEXT_DISPLAY.load(Acquire) { match ask_open(&hub, path, true) { Some(ToHost::Clip(c)) if c.picture.encoding == "display" => Some(c), Some(ToHost::Clip(c)) => { let clip = c.clip; hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {})); None } _ => None } } else { None };
+        let facts = match first { Some(c) => c, None => match ask_open(&hub, path, false) {
+            Some(ToHost::Clip(c)) => c, Some(ToHost::Error { message, .. }) => return Err(Error::Open(message)), _ => return Err(Error::Open(format!("{} did not answer", described.name))) } };
+        let display = facts.picture.encoding == "display";
         if facts.frames == 0 || facts.picture.sizes.is_empty() { return Err(Error::Open("the clip has no frames".into())) }
         remember(path, &described.name, &facts);
         // the smallest size that still covers a full-HD picture, until a viewer says what it shows (`set_view`)
@@ -194,12 +211,12 @@ impl RemoteDecoder {
         let (frames, rate) = (facts.frames.min(i32::MAX as u64) as i32, (facts.rate.0.max(1) as i32, facts.rate.1.max(1) as i32));
         let fps = rate.0 as f64 / rate.1 as f64;
         let info = SessionInfo { width: facts.width, height: facts.height, frame_count: frames, codec_name: described.name.clone(), codec_short: "remote".into(), pix_fmt: "rgbaf16le".into(), hw_accel: String::new(),
-            source_timecode: (!facts.timecode.is_empty()).then(|| facts.timecode.clone()), drop_frame: facts.drop_frame, time_base: (rate.1, rate.0), frame_rate: rate, intra_only: true, meta: meta(), duration_secs: frames as f64 / fps, tags: Default::default() };
+            source_timecode: (!facts.timecode.is_empty()).then(|| facts.timecode.clone()), drop_frame: facts.drop_frame, time_base: (rate.1, rate.0), frame_rate: rate, intra_only: true, meta: meta(display), duration_secs: frames as f64 / fps, tags: Default::default() };
         let index = Arc::new(FrameIndex::new(rate.1, rate.0, rate.0, rate.1, frames, true));
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared { window: Mutex::new(Window { block: Some(block.clone()), pins: (0..slots).map(|_| Arc::new(())).collect(), ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)) });
+        let shared = Arc::new(Shared { window: Mutex::new(Window { block: Some(block.clone()), pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display) });
         let job = Worker { hub, clip: facts.clip, block: number, scale: size.scale, frames, slots, behind: behind.clamp(0, slots as i32 / 4), shared: shared.clone(), tx, rx, flying: HashMap::new(), free: (0..slots).rev().collect(),
-            sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, turning: None, who: described.name.clone() };
+            sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, turning: None, who: described.name.clone(), path: path.to_string(), display };
         let worker = std::thread::Builder::new().name("qcv-remote".into()).spawn(move || job.run()).map_err(|e| Error::Open(e.to_string()))?;
         Ok(RemoteDecoder { info, index, fps, frames, shared, worker: Some(worker), playing: AtomicBool::new(false), seeks: AtomicU32::new(0), published: AtomicU64::new(0), current: AtomicI32::new(-1),
             want: Mutex::new(Some(0)), last: AtomicI32::new(-1), shown: Mutex::new(None), provider: described.name.clone(), facts })
@@ -224,6 +241,13 @@ impl RemoteDecoder {
     /// The picture is `width` pixels wide on screen: frames are asked at the smallest size that covers it. A change is
     /// taken up once it has held for a moment (a window being dragged to a new size asks for nothing on the way).
     pub fn set_view(&self, width: u32) { self.shared.view.store(width, Release) }
+    /// Whether the provider offers its own rendering for a standard screen beside scene-linear light.
+    pub fn offers_display(&self) -> bool { self.facts.picture.encodings.iter().any(|e| e == "display") }
+    /// Frames as the provider's display rendering (Rec.709, shown as they are) or as scene-linear Rec.2020: the clip is
+    /// opened anew in the other encoding, the picture on screen holds until its frame has come again.
+    pub fn set_display(&self, display: bool) { if self.offers_display() && self.shared.want_display.swap(display, AcqRel) != display { let _ = self.shared.wake.lock().unwrap().send(Ev::Wake); } }
+    /// What the frames are now.
+    pub fn display(&self) -> bool { self.shared.display.load(Acquire) }
     /// The size frames are asked at now.
     pub fn decode_size(&self) -> (u32, u32) { *self.shared.size.lock().unwrap() }
 
@@ -245,7 +269,7 @@ impl RemoteDecoder {
         let w = self.shared.window.lock().unwrap();
         let &(slot, width, height) = w.made.get(&f)?;
         let block = w.block.clone()?;
-        Some(FrameParts { f, bytes: Arc::new(SlotBytes { block, slot, len: width as usize * height as usize * 8, _pin: w.pins[slot as usize].clone() }), w: width, h: height })
+        Some(FrameParts { f, bytes: Arc::new(SlotBytes { block, slot, len: width as usize * height as usize * 8, _pin: w.pins[slot as usize].clone() }), w: width, h: height, display: w.display })
     }
     fn handle(&self, p: &FrameParts) -> FrameHandle {
         // rows of a multiple of 256 bytes are read in place; any other width is copied once into padded rows
@@ -256,7 +280,7 @@ impl RemoteDecoder {
             for y in 0..p.h as usize { padded[y * pitch..y * pitch + row].copy_from_slice(&src[y * row..(y + 1) * row]) }
             Plane::owned(padded, p.w, p.h, pitch as u32)
         };
-        let frame = Frame { width: p.w, height: p.h, pixels: Pixels::Planar { planes: vec![plane], layout: PlanarLayout::RgbaF16 { premultiplied: true } }, meta: meta() };
+        let frame = Frame { width: p.w, height: p.h, pixels: Pixels::Planar { planes: vec![plane], layout: PlanarLayout::RgbaF16 { premultiplied: true } }, meta: meta(p.display) };
         FrameHandle { frame, pts: p.f as i64, pts_us: if self.fps > 0.0 { (p.f as f64 / self.fps * 1e6) as i64 } else { 0 }, frame_no: p.f, keyframe: true, decode_ms: 0.0 }
     }
     fn landed(&self, p: FrameParts) -> Option<FrameHandle> {
@@ -299,7 +323,8 @@ struct Worker { hub: Arc<Hub>, clip: u32, block: u32, scale: u32, frames: i32, s
     sizes: Vec<Size>, /// the read-ahead setting's (ahead, behind)
     window: (i32, i32), /// counts the blocks this clip has had: an answer for an earlier one is not ours any more
     generation: u32, /// a size the viewer asks for, and since when
-    turning: Option<(u32, Instant)>, who: String }
+    turning: Option<(u32, Instant)>, who: String, path: String, /// the clip is open as its display rendering
+    display: bool }
 /// How long a new size on screen has to hold before frames are asked at it.
 const SETTLE: Duration = Duration::from_millis(400);
 impl Worker {
@@ -332,13 +357,26 @@ impl Worker {
     /// place of this one. The frames made so far go with the old block, which lives on for as long as the frame on
     /// screen reads it and the provider has not said it is done with it.
     fn follow_view(&mut self) {
-        let want = size_for(&self.sizes, self.shared.view.load(Acquire));
-        if self.shared.view.load(Acquire) == 0 || want.scale == self.scale { self.turning = None; return }
-        match self.turning { Some((scale, since)) if scale == want.scale => if since.elapsed() < SETTLE { return }, _ => { self.turning = Some((want.scale, Instant::now())); return } }
+        let (view, display) = (self.shared.view.load(Acquire), self.shared.want_display.load(Acquire));
+        let Some(want) = (if view == 0 { self.sizes.iter().find(|s| s.scale == self.scale).cloned() } else { Some(size_for(&self.sizes, view)) }) else { return };
+        if display == self.display {
+            if want.scale == self.scale { self.turning = None; return }
+            match self.turning { Some((scale, since)) if scale == want.scale => if since.elapsed() < SETTLE { return }, _ => { self.turning = Some((want.scale, Instant::now())); return } }
+        }
         self.turning = None;
+        // another encoding (taken up at once): the clip is opened anew in it, and the frames of the old one go with the old block
+        let mut clip = self.clip;
+        if display != self.display { match ask_open(&self.hub, &self.path, display) {
+            Some(ToHost::Clip(c)) if (c.picture.encoding == "display") == display => clip = c.clip,
+            other => { if let Some(ToHost::Clip(c)) = other { let clip = c.clip; self.hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {})); } log::warn!("remote sequence: the clip did not open in the other encoding"); self.shared.want_display.store(self.display, Release); return }
+        } }
         let slots = slots_for(&want, self.window.0, self.window.1);
-        let (block, number) = match attach(&self.hub, &want, slots, &self.who) { Ok(b) => b, Err(e) => { log::warn!("remote sequence: no block at {} x {}: {e}", want.width, want.height); self.shared.view.store(0, Release); return } };
-        let old = { let mut w = self.shared.window.lock().unwrap(); w.made.clear(); w.pins = (0..slots).map(|_| Arc::new(())).collect(); w.block.replace(block) };
+        let (block, number) = match attach(&self.hub, &want, slots, &self.who) { Ok(b) => b, Err(e) => {
+            log::warn!("remote sequence: no block at {} x {}: {e}", want.width, want.height); self.shared.view.store(0, Release); self.shared.want_display.store(self.display, Release);
+            if clip != self.clip { self.hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {})); }
+            return } };
+        let old = { let mut w = self.shared.window.lock().unwrap(); w.made.clear(); w.failed.clear(); w.pins = (0..slots).map(|_| Arc::new(())).collect(); w.display = display; w.block.replace(block) };
+        if clip != self.clip { let gone = std::mem::replace(&mut self.clip, clip); self.hub.ask(|id| ToProvider::Close { id, clip: gone }, Box::new(|_| {})); self.display = display; self.shared.display.store(display, Release); }
         let was = std::mem::replace(&mut self.block, number);
         (self.scale, self.slots, self.behind, self.generation) = (want.scale, slots, self.window.1.clamp(0, slots as i32 / 4), self.generation + 1);
         self.free = (0..slots).rev().collect(); self.flying.clear();
@@ -385,17 +423,19 @@ impl Worker {
 
 /// A remote sequence's thumbnails: its provider makes the frame at a small size into one slot of its own, and the
 /// samples go on as the linear light they are (the colour stage reads them as it reads the clip's picture).
-pub struct RemoteThumbLoader { hub: Arc<Hub>, clip: u32, block: Arc<Block>, number: u32, scale: u32, frames: u64 }
+pub struct RemoteThumbLoader { hub: Arc<Hub>, clip: u32, block: Arc<Block>, number: u32, scale: u32, frames: u64, display: bool }
 unsafe impl Send for RemoteThumbLoader {}
 impl RemoteThumbLoader {
-    pub fn open(path: &str) -> Option<RemoteThumbLoader> {
+    /// `display`: the provider's display rendering (as the viewer shows the clip then), handed on as code values.
+    pub fn open(path: &str, display: bool) -> Option<RemoteThumbLoader> {
         let described = provider_for(path)?;
         let hub = Hub::of(described).ok()?;
-        let Some(ToHost::Clip(c)) = hub.call(|id| ToProvider::Open { id, path: path.to_string(), gamut: Some("rec2020".into()) }, PATIENCE) else { return None };
+        let Some(ToHost::Clip(c)) = ask_open(&hub, path, display) else { return None };
+        let display = c.picture.encoding == "display";
         if c.frames == 0 || c.picture.sizes.is_empty() { return None }
         let size = size_for(&c.picture.sizes, 480);
         match attach(&hub, &size, 1, &described.name) {
-            Ok((block, number)) => Some(RemoteThumbLoader { hub, clip: c.clip, block, number, scale: size.scale, frames: c.frames }),
+            Ok((block, number)) => Some(RemoteThumbLoader { hub, clip: c.clip, block, number, scale: size.scale, frames: c.frames, display }),
             Err(_) => { let clip = c.clip; hub.ask(|id| ToProvider::Close { id, clip }, Box::new(|_| {})); None }
         }
     }
@@ -412,8 +452,12 @@ impl crate::thumbnail_cache::ThumbLoader for RemoteThumbLoader {
         let k = if max_size == 0 { 1.0 } else { (max_size as f64 / w.max(h) as f64).min(1.0) };
         let (tw, th) = (((w as f64 * k).round() as usize).max(1), ((h as f64 * k).round() as usize).max(1));
         let mut out = Vec::with_capacity(tw * th * 3);
-        for y in 0..th { let sy = (y * h / th).min(h - 1); for x in 0..tw { let i = (sy * w + (x * w / tw).min(w - 1)) * 8; for c in 0..3 { out.push(u16::from_le_bytes([src[i + c * 2], src[i + c * 2 + 1]])) } } }
-        Some(crate::thumbnail_cache::ThumbPixels { width: tw as u32, height: th as u32, samples: crate::thumbnail_cache::ThumbSamples::Half(out) })
+        for y in 0..th { let sy = (y * h / th).min(h - 1); for x in 0..tw { let i = (sy * w + (x * w / tw).min(w - 1)) * 8; for c in 0..3 {
+            let bits = u16::from_le_bytes([src[i + c * 2], src[i + c * 2 + 1]]);
+            out.push(if self.display { let v = half::f16::from_bits(bits).to_f32(); ((if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }) * 65535.0 + 0.5) as u16 } else { bits })
+        } } }
+        let samples = if self.display { crate::thumbnail_cache::ThumbSamples::Code16(out) } else { crate::thumbnail_cache::ThumbSamples::Half(out) };
+        Some(crate::thumbnail_cache::ThumbPixels { width: tw as u32, height: th as u32, samples })
     }
 }
 impl Drop for RemoteThumbLoader {
@@ -444,7 +488,7 @@ mod tests {
         assert!(facts(&clip).is_some(), "the facts are remembered");
 
         let t = Instant::now();
-        let mut thumbs = RemoteThumbLoader::open(&clip).expect("a thumbnail loader");
+        let mut thumbs = RemoteThumbLoader::open(&clip, false).expect("a thumbnail loader");
         let px = thumbs.load_thumbnail((c.frames / 2) as i32, 320).expect("a thumbnail");
         eprintln!("thumbnail {} x {} ({:.0} ms with the open)", px.width, px.height, t.elapsed().as_secs_f64() * 1e3);
         assert!(px.width.max(px.height) == 320);
@@ -469,6 +513,18 @@ mod tests {
             assert!(wait(20, || d.decode_size() == first && d.fetch_due(i32::MAX).0.is_some()), "and back");
         }
         drop(thumbs);
+        if d.offers_display() {
+            let t = Instant::now();
+            d.set_display(true);
+            assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some_and(|h| h.frame.meta.transfer == Transfer::Srgb)), "the frame on screen comes again as the display rendering");
+            eprintln!("scene-linear -> display: the frame again after {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+            assert!(d.display());
+            let mut shown = RemoteThumbLoader::open(&clip, true).expect("a thumbnail loader for the display rendering");
+            assert!(matches!(shown.load_thumbnail(0, 320).expect("a thumbnail").samples, ThumbSamples::Code16(_)));
+            drop(shown);
+            d.set_display(false);
+            assert!(wait(20, || d.fetch_due(i32::MAX).0.is_some_and(|h| h.frame.meta.transfer == Transfer::Linear)), "and back");
+        }
         d.play();
         /* frame 0 was handed out above, and each frame is handed out once */ for f in 1..(c.frames.min(12) as i32) { assert!(wait(20, || d.fetch_due(f).0.is_some()), "frame {f} plays") }
         let (behind, ahead) = d.buffered();

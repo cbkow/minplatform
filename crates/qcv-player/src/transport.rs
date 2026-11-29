@@ -338,7 +338,10 @@ impl Transport {
     }
     pub fn range_override(&self) -> crate::RangeOverride { self.range_override }
     /// The thumbnail cache's key for the open video (its Range override included).
-    pub fn thumb_key(&self) -> String { crate::thumbnail_cache::range_key(self.path(), self.range_override) }
+    pub fn thumb_key(&self) -> String {
+        let key = crate::thumbnail_cache::range_key(self.path(), self.range_override);
+        if self.decoder().as_remote().is_some_and(|r| r.display()) { key + crate::thumbnail_cache::VIEW_DISPLAY } else { key }
+    }
     pub fn in_point(&self) -> i32 { self.in_point }
     pub fn out_point(&self) -> i32 { self.out_point }
     pub fn has_in_out_range(&self) -> bool { self.in_point >= 0 && self.out_point > self.in_point }

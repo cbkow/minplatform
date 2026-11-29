@@ -4693,3 +4693,18 @@ msgstr "Auto (Liniowy)"
 msgctxt "qcv::WindowManager"
 msgid "The program that reads this clip stopped. Open the clip again to start it anew."
 msgstr "Program odczytujący ten klip przestał działać. Otwórz klip ponownie, aby uruchomić go od nowa."
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "View"
+msgstr "Widok"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Auto (Video)"
+msgstr "Auto (Wideo)"
+
+#. drafted 2026-11-28, unreviewed
+msgctxt "InspectorPanel"
+msgid "Color management is on"
+msgstr "Zarządzanie kolorem jest włączone"

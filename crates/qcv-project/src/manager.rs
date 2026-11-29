@@ -309,6 +309,7 @@ impl ProjectManager {
     pub fn set_color_clip(&mut self, id: &str, ocio: serde_json::Map<String, serde_json::Value>, min_color: serde_json::Map<String, serde_json::Value>) -> bool {
         self.edit(id, |m| if m.ocio_clip != ocio || m.min_color_clip != min_color { m.ocio_clip = ocio.clone(); m.min_color_clip = min_color.clone(); true } else { false })
     }
+    pub fn set_source_view(&mut self, id: &str, v: SourceView) -> bool { self.edit(id, |m| if m.source_view != v { m.source_view = v; true } else { false }) }
     pub fn set_transfer_override(&mut self, id: &str, t: TransferOverride) -> bool { self.edit(id, |m| if m.transfer_override != t { m.transfer_override = t; true } else { false }) }
     /// QCView `setPixelAspect(item, mode, num, den)`: Custom keeps the given ratio; the others keep the stored custom ratio.
     pub fn set_pixel_aspect(&mut self, id: &str, mode: PixelAspectMode, num: i32, den: i32) -> bool { self.edit(id, |m| { let (n, d) = if mode == PixelAspectMode::Custom && num > 0 && den > 0 { (num, den) } else { (m.custom_par_num, m.custom_par_den) }; if m.pixel_aspect_mode != mode || m.custom_par_num != n || m.custom_par_den != d { m.pixel_aspect_mode = mode; m.custom_par_num = n; m.custom_par_den = d; true } else { false } }) }
