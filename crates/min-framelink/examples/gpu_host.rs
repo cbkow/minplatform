@@ -54,7 +54,17 @@ fn main() {
     let mut mover = Mover::new(&card.device).expect("a way to read the block");
     let on_gpu = mover.read(&block, block.offset(0), slot_bytes).expect("the slot read back");
     let differ: usize = (0..h as usize).map(|y| on_gpu[y * pitch..y * pitch + row].iter().zip(&in_memory[y * row..(y + 1) * row]).filter(|(a, b)| a != b).count()).sum();
-    println!("frame {frame} on the GPU against the same frame in memory: {differ} of {} bytes differ  -> {}", row * h as usize, if differ == 0 { "THE SAME" } else { "DIFFERENT" });
+    // (a provider may make the two with different machinery - a GPU for one, the CPU for the other - whose results agree
+    // without being equal: the values are compared too, colour only, each difference against the larger of the pair)
+    let half = |b: &[u8]| -> f32 { let v = u16::from_le_bytes([b[0], b[1]]); let (s, e, m) = (if v & 0x8000 != 0 { -1.0f32 } else { 1.0 }, ((v >> 10) & 31) as i32, (v & 1023) as f32); s * if e == 0 { m * 2f32.powi(-24) } else if e == 31 { f32::MAX } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) } };
+    let (mut far, mut worst, mut values) = (0usize, 0f32, 0usize);
+    for y in 0..h as usize { for x in 0..w as usize { for c in 0..3 {
+        let (a, b) = (half(&on_gpu[y * pitch + x * 8 + c * 2..]), half(&in_memory[y * row + x * 8 + c * 2..]));
+        let d = (a - b).abs() / a.abs().max(b.abs()).max(0.01);
+        values += 1; if d > 0.01 { far += 1 } worst = worst.max(d);
+    } } }
+    println!("frame {frame} on the GPU against the same frame in memory: {differ} of {} bytes differ; {far} of {values} colour values are more than 1 % apart (the worst {:.2} %)  -> {}", row * h as usize, worst * 100.0,
+        if differ == 0 { "THE SAME" } else if (far as f64) < values as f64 * 0.001 { "AGREE (99.9 % of values within 1 %)" } else { "DIFFERENT" });
 
     // frames a second, four under way, each way
     let run = |which: u32| -> f64 {
@@ -68,14 +78,12 @@ fn main() {
     let (gpu_rate, mem_rate) = (run(2), run(1));
     println!("240 frames, four under way: {gpu_rate:.0} a second into the block on the GPU, {mem_rate:.0} into memory");
 
-    // a block the provider cannot have: it says so, and goes on
-    let other = GpuBlock::create(&card.device, &format!("/gpuhost-x-{pid}"), 1, slot_bytes).expect("a block");
-    p.send(&ToProvider::Attach { id: p.id(), block: 3, name: format!("/gpuhost-x-{pid}"), slots: 1, slot_bytes, purpose: Purpose::GpuFrames, gpu: Some(GpuPlace { api: "d3d12".into(), adapter: "00000000deadbeef".into() }) }).unwrap();
-    match next() { ToHost::Error { message, .. } => println!("a block on an adapter that is not there is refused (\"{message}\")"), other => panic!("a block that cannot be had was answered with {other:?}") }
+    // a block the provider cannot have (nothing was made under that name): it says so, and goes on
+    p.send(&ToProvider::Attach { id: p.id(), block: 3, name: format!("/gpuhost-nothing-{pid}"), slots: 1, slot_bytes, purpose: Purpose::GpuFrames, gpu: Some(GpuPlace { api: "d3d12".into(), adapter: card.adapter.clone() }) }).unwrap();
+    match next() { ToHost::Error { message, .. } => println!("a block that is not there is refused (\"{message}\")"), other => panic!("a block that cannot be had was answered with {other:?}") }
     ask(1, 0, frame);
     assert!(matches!(next(), ToHost::FrameDone { result: FrameResult::Made, .. }), "the provider goes on after a refusal");
     println!("and the provider goes on: a frame into memory after the refusal");
-    drop(other);
     for b in [2, 1] { p.send(&ToProvider::Detach { id: p.id(), block: b }).unwrap(); assert!(matches!(next(), ToHost::Detached { .. })); }
     p.send(&ToProvider::Bye).unwrap();
 }
