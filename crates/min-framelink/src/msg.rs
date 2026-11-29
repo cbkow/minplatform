@@ -10,7 +10,18 @@ pub const GAMUTS: [&str; 6] = ["rec2020", "rec709", "p3-d65", "aces-ap0", "aces-
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-pub enum Purpose { Frames, Sound }
+pub enum Purpose { Frames, Sound,
+    /// Frames in a block that is on the GPU and never in host memory (canon row 633): see [`GpuPlace`].
+    GpuFrames }
+
+/// Where a block on the GPU is: the system's GPU interface it was made with (`d3d12`), and the adapter it is on (on
+/// Windows the adapter's LUID as sixteen hexadecimal digits, high part first).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct GpuPlace { pub api: String, pub adapter: String }
+
+/// The bytes of one row of a frame `width` pixels wide in a block on the GPU: `width * 8` rounded up to a multiple of
+/// 256 (in a memory block rows are packed).
+pub fn gpu_row_bytes(width: u32) -> u64 { (width as u64 * 8).div_ceil(256) * 256 }
 
 /// Host to provider. Every message with an `id` is answered exactly once by a message carrying that `id`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -23,7 +34,9 @@ pub enum ToProvider {
         /// `scene-linear` when left out; `display` where the clip's provider offers it (`picture.encodings`).
         #[serde(default, skip_serializing_if = "Option::is_none")] encoding: Option<String> },
     /// A block the host made: `slots` slots of `slot_bytes` each, one after the other. Answered by `attached`.
-    Attach { id: u64, block: u32, name: String, slots: u32, slot_bytes: u64, #[serde(rename = "use")] purpose: Purpose },
+    Attach { id: u64, block: u32, name: String, slots: u32, slot_bytes: u64, #[serde(rename = "use")] purpose: Purpose,
+        /// Stated with `gpu-frames`, and only then.
+        #[serde(default, skip_serializing_if = "Option::is_none")] gpu: Option<GpuPlace> },
     /// Answered by `detached`, after every request naming the block has been answered.
     Detach { id: u64, block: u32 },
     /// `scale` is 1, 2, 4 or 8. Answered by `frame-done`, always, whatever became of it.
@@ -98,7 +111,9 @@ pub struct ControlFacts {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "t", rename_all = "kebab-case")]
 pub enum ToHost {
-    Hello { version: u32, provider: String, decoders: Vec<String>, /** slots of a frames block are whole multiples of it */ page: u64 },
+    Hello { version: u32, provider: String, decoders: Vec<String>, /** slots of a frames block are whole multiples of it */ page: u64,
+        /// The kinds of block on the GPU this provider can write (`d3d12`); none when left out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] gpu: Vec<String> },
     Clip(ClipFacts),
     Attached { id: u64, block: u32 },
     Detached { id: u64, block: u32 },

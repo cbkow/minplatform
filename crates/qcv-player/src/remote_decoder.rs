@@ -70,7 +70,7 @@ fn attach(hub: &Hub, size: &Size, slots: u32, who: &str) -> Result<(Arc<Block>, 
     let name = format!("/qcv-{}-{number}", std::process::id());
     let bytes = (size.bytes.div_ceil(hub.page.max(1)) * hub.page.max(1)) as usize;
     let block = Arc::new(Block::create(&name, slots, bytes).map_err(|e| Error::Open(format!("{slots} frames of shared memory: {e}")))?);
-    let attached = hub.call(|id| ToProvider::Attach { id, block: number, name: name.clone(), slots, slot_bytes: bytes as u64, purpose: Purpose::Frames }, PATIENCE);
+    let attached = hub.call(|id| ToProvider::Attach { id, block: number, name: name.clone(), slots, slot_bytes: bytes as u64, purpose: Purpose::Frames, gpu: None }, PATIENCE);
     block.unlink();
     if !matches!(attached, Some(ToHost::Attached { .. })) { return Err(Error::Open(match attached { Some(ToHost::Error { message, .. }) => message, _ => format!("{who} did not take the shared memory") })) }
     Ok((block, number))

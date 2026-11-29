@@ -2,6 +2,9 @@
 //! frames at 24 a second, without sound. It is the link's other end in about a hundred lines - something to read
 //! beside `PROTOCOL.md`, and what a host is tried against where no real provider is at hand (canon row 630).
 //!
+//! On Windows it also writes blocks on the GPU (canon row 633), with Direct3D itself - from memory, since its frames
+//! are made there: the kind of block is not tied to how a provider decodes.
+//!
 //! `pattern_provider describe <file>` writes its description (it "opens" the extension `pattern`); with no argument
 //! it speaks the link on its standard input and output.
 use min_framelink::msg::*;
@@ -22,13 +25,14 @@ fn half(v: f32) -> u16 {
 }
 /// A ramp from left to right in red, from top to bottom in green, and a bright bar that crosses the picture once
 /// over the clip (above 1 where the clip is scene-linear: a host that shows more than standard white shows it).
-fn draw(to: &mut [u8], w: u32, h: u32, frame: u64, display: bool) {
+/// (`pitch`: the bytes from one row's start to the next.)
+fn draw(to: &mut [u8], w: u32, h: u32, pitch: usize, frame: u64, display: bool) {
     let bar = (frame as f32 + 0.5) / FRAMES as f32;
     for y in 0..h { for x in 0..w {
         let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
         let lit = (u - bar).abs() < 0.01;
         let px = if lit { [if display { 1.0 } else { 4.0 }; 3] } else { [u * 0.8, v * 0.8, 0.18] };
-        let at = (y * w + x) as usize * 8;
+        let at = y as usize * pitch + x as usize * 8;
         for (c, value) in px.into_iter().chain([1.0]).enumerate() { to[at + c * 2..at + c * 2 + 2].copy_from_slice(&half(value).to_le_bytes()) }
     } }
 }
@@ -43,12 +47,14 @@ fn main() -> std::io::Result<()> {
     let (input, output) = (std::io::stdin(), std::io::stdout());
     let say = |m: &ToHost| -> std::io::Result<()> { let mut o = output.lock(); serde_json::to_writer(&mut o, m)?; o.write_all(b"\n")?; o.flush() };
     let (mut blocks, mut clips, mut next): (HashMap<u32, Block>, HashMap<u32, bool>, u32) = (HashMap::new(), HashMap::new(), 1);
+    #[cfg(windows)]
+    let mut on_gpu: HashMap<u32, (min_framelink::d3d12::GpuBlock, min_framelink::d3d12::Mover)> = HashMap::new();
     for line in input.lock().lines() {
         let line = line?;
         let m: ToProvider = match serde_json::from_str(&line) { Ok(m) => m, Err(e) => { say(&ToHost::Error { id: None, message: e.to_string(), fatal: false })?; continue } };
         let refuse = |id: u64, why: &str| say(&ToHost::Error { id: Some(id), message: why.into(), fatal: false });
         match m {
-            ToProvider::Hello { version, .. } if version == VERSION => say(&ToHost::Hello { version: VERSION, provider: "pattern".into(), decoders: vec!["pattern".into()], page: PAGE })?,
+            ToProvider::Hello { version, .. } if version == VERSION => say(&ToHost::Hello { version: VERSION, provider: "pattern".into(), decoders: vec!["pattern".into()], page: PAGE, gpu: if cfg!(windows) { vec!["d3d12".into()] } else { vec![] } })?,
             ToProvider::Hello { version, .. } => { say(&ToHost::Error { id: None, message: format!("version {version} is not spoken here"), fatal: true })?; break }
             ToProvider::Open { id, encoding, gamut, .. } => {
                 let display = match encoding.as_deref() { None | Some(ENCODING) => false, Some("display") => true, Some(e) => { refuse(id, &format!("no encoding named {e}"))?; continue } };
@@ -58,12 +64,29 @@ fn main() -> std::io::Result<()> {
                 say(&ToHost::Clip(ClipFacts { id, clip, width: W, height: H, rate: (24, 1), frames: FRAMES, timecode: "01:00:00:00".into(), timecode_base_frame: 24, drop_frame: false, sound: None, camera: String::new(), metadata: vec![("Pattern".into(), "a ramp and a bar".into())],
                     picture: Picture { format: FORMAT.into(), encoding: if display { "display" } else { ENCODING }.into(), gamut, gamuts: GAMUTS.iter().map(|g| g.to_string()).collect(), encodings: vec![ENCODING.into(), "display".into()], sizes } }))?
             }
+            // a block on the GPU: opened by its name on the adapter the host says it is on
+            #[cfg(windows)]
+            ToProvider::Attach { id, block, name, slots, slot_bytes, purpose: Purpose::GpuFrames, gpu } => {
+                let opened = match gpu { Some(g) if g.api == "d3d12" => min_framelink::d3d12::card(Some(&g.adapter)).and_then(|c| Ok((min_framelink::d3d12::GpuBlock::open(&c.device, &name, slots, slot_bytes)?, min_framelink::d3d12::Mover::new(&c.device)?))), _ => Err(std::io::Error::other("a block on the GPU of a kind not written here")) };
+                match opened { Ok(b) => { on_gpu.insert(block, b); say(&ToHost::Attached { id, block })? } Err(e) => refuse(id, &e.to_string())? }
+            }
+            #[cfg(not(windows))]
+            ToProvider::Attach { id, purpose: Purpose::GpuFrames, .. } => refuse(id, "no blocks on the GPU on this system")?,
             ToProvider::Attach { id, block, name, slots, slot_bytes, .. } => match Block::open(&name, slots, slot_bytes as usize) { Ok(b) => { blocks.insert(block, b); say(&ToHost::Attached { id, block })? } Err(e) => refuse(id, &e.to_string())? },
-            ToProvider::Detach { id, block } => { blocks.remove(&block); say(&ToHost::Detached { id, block })? }
+            ToProvider::Detach { id, block } => { blocks.remove(&block); #[cfg(windows)] on_gpu.remove(&block); say(&ToHost::Detached { id, block })? }
             ToProvider::Frame { id, clip, frame, scale, block, slot, .. } => {
                 let (w, h) = (W.div_ceil(scale.max(1)), H.div_ceil(scale.max(1)));
+                #[cfg(windows)]
+                if let (Some(&display), Some((b, mover))) = (clips.get(&clip), on_gpu.get_mut(&block)) {
+                    let pitch = gpu_row_bytes(w) as usize;
+                    let fits = slot < b.slots() && b.slot_bytes() >= (pitch * h as usize) as u64 && frame < FRAMES && [1, 2, 4, 8].contains(&scale);
+                    let mut rows = vec![0u8; pitch * h as usize];
+                    let made = fits && { draw(&mut rows, w, h, pitch, frame, display); mover.write(b, b.offset(slot), &rows).is_ok() };
+                    say(&if made { ToHost::FrameDone { id, result: FrameResult::Made, width: w, height: h, message: String::new() } } else { ToHost::FrameDone { id, result: FrameResult::Failed, width: 0, height: 0, message: "no such slot, frame or size in that block".into() } })?;
+                    continue
+                }
                 let made = match (clips.get(&clip), blocks.get(&block)) {
-                    (Some(&display), Some(b)) if slot < b.slots() && b.slot_bytes() >= (w * h * 8) as usize && frame < FRAMES && [1, 2, 4, 8].contains(&scale) => { draw(unsafe { std::slice::from_raw_parts_mut(b.slot(slot), (w * h * 8) as usize) }, w, h, frame, display); true }
+                    (Some(&display), Some(b)) if slot < b.slots() && b.slot_bytes() >= (w * h * 8) as usize && frame < FRAMES && [1, 2, 4, 8].contains(&scale) => { draw(unsafe { std::slice::from_raw_parts_mut(b.slot(slot), (w * h * 8) as usize) }, w, h, (w * 8) as usize, frame, display); true }
                     _ => false,
                 };
                 say(&if made { ToHost::FrameDone { id, result: FrameResult::Made, width: w, height: h, message: String::new() } } else { ToHost::FrameDone { id, result: FrameResult::Failed, width: 0, height: 0, message: "no such clip, block, slot, frame or size".into() } })?

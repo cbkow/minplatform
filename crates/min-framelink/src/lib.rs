@@ -12,3 +12,5 @@ pub mod described;
 pub mod host;
 pub mod msg;
 pub mod shm;
+#[cfg(windows)]
+pub mod d3d12;
