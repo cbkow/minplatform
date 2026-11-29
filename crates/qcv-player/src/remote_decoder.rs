@@ -490,7 +490,7 @@ impl crate::thumbnail_cache::ThumbLoader for RemoteThumbLoader {
             out.push(if self.display { let v = half::f16::from_bits(bits).to_f32(); ((if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }) * 65535.0 + 0.5) as u16 } else { bits })
         } } }
         let samples = if self.display { crate::thumbnail_cache::ThumbSamples::Code16(out) } else { crate::thumbnail_cache::ThumbSamples::Half(out) };
-        Some(crate::thumbnail_cache::ThumbPixels { width: tw as u32, height: th as u32, samples })
+        Some(crate::thumbnail_cache::ThumbPixels { width: tw as u32, height: th as u32, samples, wide: !self.display })
     }
 }
 impl Drop for RemoteThumbLoader {

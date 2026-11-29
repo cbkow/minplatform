@@ -20,7 +20,13 @@ impl Provider {
     /// no message of the link ends the reading as if the provider had gone: a host cannot go on with one that
     /// speaks something else. Its standard error is left where the host's goes.
     pub fn start(executable: &Path, args: &[String], host: &str) -> std::io::Result<(Provider, Answers)> {
-        let mut child = Command::new(executable).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut command = Command::new(executable);
+        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped());
+        // (Windows: a provider is a console program, and a host with a window would have a console window opened for
+        // it - in front of the host's own. It gets none; a window the provider itself shows is not affected.)
+        #[cfg(windows)]
+        { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000 /* CREATE_NO_WINDOW */); }
+        let mut child = command.spawn()?;
         let (to, out) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
         let (tx, answers) = channel();
         std::thread::Builder::new().name("framelink-in".into()).spawn(move || {

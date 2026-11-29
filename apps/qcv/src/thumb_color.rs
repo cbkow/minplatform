@@ -119,7 +119,7 @@ mod tests {
         let mut tc = ThumbColor { engine: Some(en), meta: Some(min_present::ColorMeta { transfer: min_present::Transfer::Linear, ..Default::default() }), ..Default::default() };
         // a linear ramp, deep shadows included (8-bit linear would have flattened them)
         let v: Vec<u16> = (0..32 * 18).flat_map(|i| { let x = (i % 32) as f32 / 31.0; let l = x * x * x; [half::f16::from_f32(l).to_bits(), half::f16::from_f32(l * 0.5).to_bits(), half::f16::from_f32(0.18).to_bits()] }).collect();
-        let px = ThumbPixels { width: 32, height: 18, samples: ThumbSamples::Half(v) };
+        let px = ThumbPixels { width: 32, height: 18, samples: ThumbSamples::Half(v), wide: false };
         let img = tc.convert(&px).unwrap();
         let (out, want) = (img.image.data.data(), px.rgba8());
         let worst = want.iter().zip(out.iter()).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (a, b))| (*a as i32 - *b as i32).abs()).max().unwrap();

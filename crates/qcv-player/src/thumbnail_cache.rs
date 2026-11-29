@@ -55,17 +55,26 @@ pub enum ThumbSamples {
     Half(Vec<u16>),
 }
 #[derive(Clone, Debug, PartialEq)]
-pub struct ThumbPixels { pub width: u32, pub height: u32, pub samples: ThumbSamples }
+pub struct ThumbPixels { pub width: u32, pub height: u32, pub samples: ThumbSamples,
+    /// Linear samples in Rec.2020 primaries (a remote sequence's, canon row 624): shown without a look stage they are
+    /// brought to the screen's Rec.709 first, as the viewer does with such a frame. The look stage reads them as they are.
+    pub wide: bool }
 impl ThumbPixels {
     /// 8-bit code values as RGBA (opaque) — 8-bit sources exactly.
     pub fn from_rgba8(width: u32, height: u32, rgba: &[u8]) -> ThumbPixels {
-        ThumbPixels { width, height, samples: ThumbSamples::Code16(rgba.chunks(4).flat_map(|c| [c[0] as u16 * 257, c[1] as u16 * 257, c[2] as u16 * 257]).collect()) }
+        ThumbPixels { width, height, samples: ThumbSamples::Code16(rgba.chunks(4).flat_map(|c| [c[0] as u16 * 257, c[1] as u16 * 257, c[2] as u16 * 257]).collect()), wide: false }
     }
     /// The picture without the look stage: code values as stored; half floats through the sRGB curve (the old rule, so a
     /// fallback reads like the viewport's bypass).
     pub fn rgba8(&self) -> Vec<u8> {
         match &self.samples {
             ThumbSamples::Code16(v) => v.chunks(3).flat_map(|c| [(c[0] >> 8) as u8, (c[1] >> 8) as u8, (c[2] >> 8) as u8, 255]).collect(),
+            ThumbSamples::Half(v) if self.wide => v.chunks(3).flat_map(|c| {
+                let [r, g, b] = [0, 1, 2].map(|i| { let v = half::f16::from_bits(c[i]).to_f32(); if v.is_nan() { 0.0 } else { v } });
+                // Rec.2020 to Rec.709, linear light
+                let m = [1.6605 * r - 0.5876 * g - 0.0728 * b, -0.1246 * r + 1.1329 * g - 0.0083 * b, -0.0182 * r - 0.1006 * g + 1.1187 * b];
+                let e = |v: f32| { let v = v.clamp(0.0, 1.0); ((if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as u8 };
+                [e(m[0]), e(m[1]), e(m[2]), 255] }).collect(),
             ThumbSamples::Half(v) => v.chunks(3).flat_map(|c| { let e = |b: u16| { let v = half::f16::from_bits(b).to_f32(); let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }; ((if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as u8 }; [e(c[0]), e(c[1]), e(c[2]), 255] }).collect(),
         }
     }
@@ -402,9 +411,9 @@ impl VideoThumbLoaderSws {
         // being per-channel scalings, up to the clip.)
         if let Some(raw) = crate::ffmpeg::raw_color(&*fr) {
             let half: Vec<u16> = rgb.chunks_exact(3).flat_map(|c| { let b = [raw.balance(c[0] as f32 / 65535.0, 0), raw.balance(c[1] as f32 / 65535.0, 1), raw.balance(c[2] as f32 / 65535.0, 2)]; raw.matrix(b).map(|v| half::f16::from_f32(v).to_bits()) }).collect();
-            return Some(ThumbPixels { width: ow as u32, height: oh as u32, samples: ThumbSamples::Half(half) })
+            return Some(ThumbPixels { width: ow as u32, height: oh as u32, samples: ThumbSamples::Half(half), wide: false })
         }
-        Some(ThumbPixels { width: ow as u32, height: oh as u32, samples: ThumbSamples::Code16(rgb) })
+        Some(ThumbPixels { width: ow as u32, height: oh as u32, samples: ThumbSamples::Code16(rgb), wide: false })
     } }
 }
 
@@ -430,7 +439,7 @@ pub fn image_thumb(img: &min_image::Image, max_size: u32) -> Option<ThumbPixels>
     };
     let mut v = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h { for x in 0..w { let (sx, sy) = (x * skip, y * skip); v.extend_from_slice(&[read(2, sx, sy), read(0, sx, sy), read(1, sx, sy)]); } }
-    Some(ThumbPixels { width: w, height: h, samples: if img.sample == min_image::Sample::F16 { ThumbSamples::Half(v) } else { ThumbSamples::Code16(v) } })
+    Some(ThumbPixels { width: w, height: h, samples: if img.sample == min_image::Sample::F16 { ThumbSamples::Half(v) } else { ThumbSamples::Code16(v) }, wide: false })
 }
 
 #[cfg(test)]
