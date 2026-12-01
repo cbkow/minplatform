@@ -4752,3 +4752,28 @@ msgstr "四分之一"
 msgctxt "InspectorPanel"
 msgid "Eighth"
 msgstr "八分之一"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "RAW"
+msgstr "RAW"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "As shot"
+msgstr "拍摄时的设置"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Nothing is changed"
+msgstr "没有更改"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Off"
+msgstr "关"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "On"
+msgstr "开"

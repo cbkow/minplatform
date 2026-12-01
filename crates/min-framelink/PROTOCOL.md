@@ -97,6 +97,7 @@ a sample frame. `sound-done` states how many sample frames were written, fewer t
 | `jump` | `clip`, `generation` | none of its own |
 | `sound` | `id`, `clip`, `first` (sample frame, from 0), `count`, `block`, `slot` | `sound-done`, or `error` |
 | `controls` | `id`, `clip` | `controls` |
+| `set` | `id`, `clip`, `setting` (optional: a control's `id`), `value` (optional) | `controls`, or `error`. Only to a provider whose `hello` says `sets` |
 | `show-settings` | `id`, `clip` | `settings-shown`, or `error` where the provider has no screen |
 | `close` | `id`, `clip` | `closed`, after every request for the clip has been answered |
 | `bye` | | the provider ends |
@@ -105,7 +106,7 @@ a sample frame. `sound-done` states how many sample frames were written, fewer t
 
 | `t` | Fields |
 |---|---|
-| `hello` | `version`, `provider`, `decoders` (names, for the log), `page` |
+| `hello` | `version`, `provider`, `decoders` (names, for the log), `page`, `gpu` (optional), `sets` (optional: true where the provider takes `set`) |
 | `clip` | `id`, `clip` (the number to name it by), `width`, `height`, `rate` (`[numerator, denominator]`), `frames`, `timecode` (of frame 0), `timecode_base_frame`, `drop_frame`, `sound` (`bits`, `channels`, `rate`, `samples`; or null), `camera`, `metadata` (a list of `[key, value]`), `pixel_aspect` (optional, `[numerator, denominator]`), `picture` |
 | `attached`, `detached` | `id`, `block` |
 | `frame-done` | `id`, `result` (`made`, `dropped`, `failed`), `width`, `height`, `message` (when failed) |
@@ -113,7 +114,7 @@ a sample frame. `sound-done` states how many sample frames were written, fewer t
 | `closed` | `id`, `clip` |
 | `controls` | `id`, `clip`, `controls` (a list, see below) |
 | `settings-shown` | `id`, `clip` |
-| `settings-changed` | `clip`. Not an answer: the user changed the clip's settings in the provider |
+| `settings-changed` | `clip`. Not an answer: the clip's settings changed, in the provider or because a host asked |
 | `error` | `id` (when it answers a request), `message`, `fatal` |
 
 `picture` in a `clip` answer: `format` (`rgba16f`), `encoding` (the one this clip was opened with), `gamut` (the one
@@ -134,14 +135,19 @@ an `open` asking for it with `error`.
 
 ## A source's settings
 
-**The settings are the provider's.** A host never sets one: it can read them, ask the provider to show its panel, and
-is told when the user has changed something there. What the user sets is kept by the provider for the clip, and a clip
+**The settings are the provider's.** A host keeps none: it can read them, ask the provider to change one, ask it to
+show its panel, and is told when something has changed. What is set is kept by the provider for the clip, and a clip
 opened later - by any host, or in the provider's own window - is decoded with it.
 
 - `controls` answers with a list. Each entry: `id`, `label` (English), `kind`, `as_shot` (the clip's own value) and
   `value` (what frames are decoded with now). `kind` is `choice` (with `options`: a list of `[value, text]`), `range`
   (with `min`, `max`, `step`) or `switch` (0 or 1). Which controls a clip has depends on its maker and camera; a host
   shows what it is given and assumes none.
+- `set` asks for a change, where the provider's `hello` says `sets`: one control by its `id` to a `value`; without
+  `value` that control back to `as_shot`; without `setting` every control back. The provider decides: it may round
+  the value to a step, clamp it to the range or refuse it with `error`. Its answer is `controls`, the list as it
+  stands after the change, and that is what a host shows - never the value it asked for. `settings-changed` comes
+  with it (before or after) for every open clip the change touches, the asking one too.
 - `show-settings` brings up the provider's panel for the clip, a small window of the provider's own.
 - `settings-changed` arrives at every change. **Frames made from then on carry the new settings; frames already in
   the host's slots do not.** The host counts its generation up and asks again for what it shows, as after a jump.

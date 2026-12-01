@@ -4752,3 +4752,28 @@ msgstr "1/4"
 msgctxt "InspectorPanel"
 msgid "Eighth"
 msgstr "1/8"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "RAW"
+msgstr "RAW"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "As shot"
+msgstr "촬영 시 설정"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Nothing is changed"
+msgstr "변경된 항목 없음"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Off"
+msgstr "끔"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "On"
+msgstr "켬"

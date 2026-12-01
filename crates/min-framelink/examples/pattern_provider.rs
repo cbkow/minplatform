@@ -26,12 +26,23 @@ fn half(v: f32) -> u16 {
 /// A ramp from left to right in red, from top to bottom in green, and a bright bar that crosses the picture once
 /// over the clip (above 1 where the clip is scene-linear: a host that shows more than standard white shows it).
 /// (`pitch`: the bytes from one row's start to the next.)
-fn draw(to: &mut [u8], w: u32, h: u32, pitch: usize, frame: u64, display: bool) {
+/// The pattern's settings (one of each kind, so that a host's controls can be tried): `gain` multiplies the ramp,
+/// `tint` warms or cools it, `bar` switches the bright bar. One set for the whole provider.
+#[derive(Clone, Copy)]
+struct Look { gain: f64, tint: f64, bar: f64 }
+const AS_SHOT: Look = Look { gain: 1.0, tint: 0.0, bar: 1.0 };
+fn controls(l: Look) -> Vec<ControlFacts> {
+    let c = |id: &str, label: &str, kind: &str, as_shot: f64, value: f64| ControlFacts { id: id.into(), label: label.into(), kind: kind.into(), options: vec![], min: 0.0, max: 0.0, step: 0.0, as_shot, value };
+    vec![ControlFacts { min: 0.25, max: 4.0, step: 0.05, ..c("gain", "Gain", "range", AS_SHOT.gain, l.gain) },
+        ControlFacts { options: vec![(0.0, "Neutral".into()), (1.0, "Warm".into()), (2.0, "Cool".into())], ..c("tint", "Tint", "choice", AS_SHOT.tint, l.tint) },
+        c("bar", "Bar", "switch", AS_SHOT.bar, l.bar)]
+}
+fn draw(to: &mut [u8], w: u32, h: u32, pitch: usize, frame: u64, display: bool, look: Look) {
     let bar = (frame as f32 + 0.5) / FRAMES as f32;
     for y in 0..h { for x in 0..w {
         let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
-        let lit = (u - bar).abs() < 0.01;
-        let px = if lit { [if display { 1.0 } else { 4.0 }; 3] } else { [u * 0.8, v * 0.8, 0.18] };
+        let lit = look.bar != 0.0 && (u - bar).abs() < 0.01;
+        let px = if lit { [if display { 1.0 } else { 4.0 }; 3] } else { let (g, t) = (look.gain as f32, [[1.0, 1.0, 1.0], [1.15, 1.0, 0.8], [0.8, 1.0, 1.15]][(look.tint as usize).min(2)]); [u * 0.8 * g * t[0], v * 0.8 * g * t[1], 0.18 * g * t[2]] };
         let at = y as usize * pitch + x as usize * 8;
         for (c, value) in px.into_iter().chain([1.0]).enumerate() { to[at + c * 2..at + c * 2 + 2].copy_from_slice(&half(value).to_le_bytes()) }
     } }
@@ -49,12 +60,13 @@ fn main() -> std::io::Result<()> {
     let (mut blocks, mut clips, mut next): (HashMap<u32, Block>, HashMap<u32, bool>, u32) = (HashMap::new(), HashMap::new(), 1);
     #[cfg(windows)]
     let mut on_gpu: HashMap<u32, (min_framelink::d3d12::GpuBlock, min_framelink::d3d12::Mover)> = HashMap::new();
+    let mut look = AS_SHOT;
     for line in input.lock().lines() {
         let line = line?;
         let m: ToProvider = match serde_json::from_str(&line) { Ok(m) => m, Err(e) => { say(&ToHost::Error { id: None, message: e.to_string(), fatal: false })?; continue } };
         let refuse = |id: u64, why: &str| say(&ToHost::Error { id: Some(id), message: why.into(), fatal: false });
         match m {
-            ToProvider::Hello { version, .. } if version == VERSION => say(&ToHost::Hello { version: VERSION, provider: "pattern".into(), decoders: vec!["pattern".into()], page: PAGE, gpu: if cfg!(windows) { vec!["d3d12".into()] } else { vec![] } })?,
+            ToProvider::Hello { version, .. } if version == VERSION => say(&ToHost::Hello { version: VERSION, provider: "pattern".into(), decoders: vec!["pattern".into()], page: PAGE, gpu: if cfg!(windows) { vec!["d3d12".into()] } else { vec![] }, sets: true })?,
             ToProvider::Hello { version, .. } => { say(&ToHost::Error { id: None, message: format!("version {version} is not spoken here"), fatal: true })?; break }
             ToProvider::Open { id, encoding, gamut, .. } => {
                 let display = match encoding.as_deref() { None | Some(ENCODING) => false, Some("display") => true, Some(e) => { refuse(id, &format!("no encoding named {e}"))?; continue } };
@@ -83,19 +95,32 @@ fn main() -> std::io::Result<()> {
                     let pitch = gpu_row_bytes(w) as usize;
                     let fits = slot < b.slots() && b.slot_bytes() >= (pitch * h as usize) as u64 && frame < FRAMES && [1, 2, 4, 8].contains(&scale);
                     let mut rows = vec![0u8; pitch * h as usize];
-                    let made = fits && { draw(&mut rows, w, h, pitch, frame, display); mover.write(b, b.offset(slot), &rows).is_ok() };
+                    let made = fits && { draw(&mut rows, w, h, pitch, frame, display, look); mover.write(b, b.offset(slot), &rows).is_ok() };
                     say(&if made { ToHost::FrameDone { id, result: FrameResult::Made, width: w, height: h, message: String::new() } } else { ToHost::FrameDone { id, result: FrameResult::Failed, width: 0, height: 0, message: "no such slot, frame or size in that block".into() } })?;
                     continue
                 }
                 let made = match (clips.get(&clip), blocks.get(&block)) {
-                    (Some(&display), Some(b)) if slot < b.slots() && b.slot_bytes() >= (w * h * 8) as usize && frame < FRAMES && [1, 2, 4, 8].contains(&scale) => { draw(unsafe { std::slice::from_raw_parts_mut(b.slot(slot), (w * h * 8) as usize) }, w, h, (w * 8) as usize, frame, display); true }
+                    (Some(&display), Some(b)) if slot < b.slots() && b.slot_bytes() >= (w * h * 8) as usize && frame < FRAMES && [1, 2, 4, 8].contains(&scale) => { draw(unsafe { std::slice::from_raw_parts_mut(b.slot(slot), (w * h * 8) as usize) }, w, h, (w * 8) as usize, frame, display, look); true }
                     _ => false,
                 };
                 say(&if made { ToHost::FrameDone { id, result: FrameResult::Made, width: w, height: h, message: String::new() } } else { ToHost::FrameDone { id, result: FrameResult::Failed, width: 0, height: 0, message: "no such clip, block, slot, frame or size".into() } })?
             }
             ToProvider::Jump { .. } => {}   // (every frame is made as it is asked: nothing waits to be dropped)
             ToProvider::Sound { id, .. } => refuse(id, "the pattern has no sound")?,
-            ToProvider::Controls { id, clip } => say(&ToHost::Controls { id, clip, controls: vec![] })?,
+            ToProvider::Controls { id, clip } => say(&ToHost::Controls { id, clip, controls: controls(look) })?,
+            ToProvider::Set { id, clip, setting, value } => {
+                if !clips.contains_key(&clip) { refuse(id, &format!("no clip {clip}"))?; continue }
+                match (setting.as_deref(), value) {
+                    (None, _) => look = AS_SHOT,
+                    (Some("gain"), v) => look.gain = v.map(|v| ((v / 0.05).round() * 0.05).clamp(0.25, 4.0)).unwrap_or(AS_SHOT.gain),
+                    (Some("tint"), v) => match v { None => look.tint = AS_SHOT.tint, Some(v) if [0.0, 1.0, 2.0].contains(&v) => look.tint = v, Some(v) => { refuse(id, &format!("tint has no choice {v}"))?; continue } },
+                    (Some("bar"), v) => look.bar = v.map(|v| if v != 0.0 { 1.0 } else { 0.0 }).unwrap_or(AS_SHOT.bar),
+                    (Some(other), _) => { refuse(id, &format!("no setting named {other}"))?; continue }
+                }
+                say(&ToHost::Controls { id, clip, controls: controls(look) })?;
+                let mut all: Vec<u32> = clips.keys().copied().collect(); all.sort();
+                for clip in all { say(&ToHost::SettingsChanged { clip })? }
+            }
             ToProvider::ShowSettings { id, .. } => refuse(id, "the pattern has no settings to show")?,
             ToProvider::Close { id, clip } => { clips.remove(&clip); say(&ToHost::Closed { id, clip })? }
             ToProvider::Bye => break,

@@ -4760,3 +4760,28 @@ msgstr "Um quarto"
 msgctxt "InspectorPanel"
 msgid "Eighth"
 msgstr "Um oitavo"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "RAW"
+msgstr "RAW"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "As shot"
+msgstr "Como gravado"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Nothing is changed"
+msgstr "Nada foi alterado"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Off"
+msgstr "Não"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "On"
+msgstr "Sim"

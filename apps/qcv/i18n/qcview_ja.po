@@ -4752,3 +4752,28 @@ msgstr "1/4"
 msgctxt "InspectorPanel"
 msgid "Eighth"
 msgstr "1/8"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "RAW"
+msgstr "RAW"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "As shot"
+msgstr "撮影時の設定"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Nothing is changed"
+msgstr "変更はありません"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Off"
+msgstr "オフ"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "On"
+msgstr "オン"

@@ -9,7 +9,7 @@
 //! (written in the Owed list). Linked Projects / Playlist Contents arrive with the project crate.
 use kurbo::Rect;
 use min_theme::tokens as t;
-use min_ui::{paint, ActionButton, ActionGroup, Event, Family, FieldResponse, Fonts, ImeEvent, KeyEvent, Response, Section, TextField};
+use min_ui::{paint, ActionButton, ActionGroup, Event, Family, FieldResponse, Fonts, ImeEvent, KeyEvent, Picker, Response, Section, Slider, TextField};
 use qcv_meta::{AdobeMetadata, VideoMetadata};
 use min_present::engine::{Geometry, Par};
 use qcv_player::{audio::RoutingMode, RangeOverride, Transport};
@@ -25,7 +25,8 @@ pub enum Cmd { /// the image-sequence card's chips (QCView `ImageSequenceInspect
     Copy(String), Reveal(String), Open(String), Range(RangeOverride), Transfer(TransferOverride), /// a remote sequence's View (row 625)
     SourceView(qcv_project::SourceView), /// a remote sequence's decode size: a scale its provider offers, 0 = automatic
     DecodeSize(u32), /// the provider's own panel of the clip's settings
-    SourceSettings, Routing(RoutingMode), Origin(String), Par(Par), Rotation(Option<u16>) }
+    SourceSettings, /// ask the provider to change a setting of the clip (row 636): its id and the value; no value = as shot, no id = all as shot
+    Setting(Option<String>, Option<f64>), Routing(RoutingMode), Origin(String), Par(Par), Rotation(Option<u16>) }
 
 /// What the Inspector shows for a live item (the shell gathers it from the feed and its audio reader).
 pub struct LiveInfo { pub url: String, pub name: String, pub host: &'static str, pub width: u32, pub height: u32, pub fps: Option<f64>,
@@ -40,13 +41,28 @@ struct Chips { /// the English label: what a click dispatches on, whatever the l
 /// QCView's Custom aspect fields: Pixel aspect (a scalar, clamped 0.05–20, rationalised at 1e4) and Display aspect (a single
 /// decimal ": 1"; PAR = DAR × storageH / storageW, rationalised at 1e3) — either round-trips to the same ratio.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FieldKind { Par, Dar }
-struct Field { label: String, kind: FieldKind, field: TextField, suffix: String, rect: Rect }
+enum FieldKind { Par, Dar, /** a setting of a remote sequence's source, by its place in the provider's list (row 636) */ Setting(usize) }
+struct Field { label: String, kind: FieldKind, field: TextField, suffix: String, rect: Rect, /** a setting with a range: a slider beside the field */ knob: Option<Knob> }
+/// The slider of a setting with a range: its place is the value between `min` and `max` (by ratio where the range
+/// spans more than a decade above zero), kept to the provider's `step`.
+struct Knob { min: f64, max: f64, step: f64, log: bool, slider: Slider }
+impl Knob {
+    fn place(&self, v: f64) -> f32 { let v = v.clamp(self.min, self.max); (if self.max <= self.min { 0.0 } else if self.log { (v / self.min).ln() / (self.max / self.min).ln() } else { (v - self.min) / (self.max - self.min) }) as f32 }
+    fn value(&self, place: f32) -> f64 { let p = place.clamp(0.0, 1.0) as f64; let v = if self.log { self.min * (self.max / self.min).powf(p) } else { self.min + (self.max - self.min) * p }; snap(v, self.min, self.max, self.step) }
+}
+fn snap(v: f64, min: f64, max: f64, step: f64) -> f64 { let v = v.clamp(min, max); if step > 0.0 { (min + ((v - min) / step).round() * step).clamp(min, max) } else { v } }
+/// A value as its field shows it: as many decimals as the step has (three at most).
+fn shown(v: f64, step: f64) -> String { let d = if step <= 0.0 { 2 } else if step >= 1.0 { 0 } else { (-step.log10()).ceil().clamp(1.0, 3.0) as usize }; format!("{v:.d$}") }
+/// A setting with a few fixed choices: a drop-down (its values beside the texts the provider gave).
+struct Pick { id: String, label: String, picker: Picker, values: Vec<f64>, rect: Rect }
+/// What a setting's field needs of the provider's list to take a typed value.
+#[derive(Clone)]
+struct RawFact { id: String, min: f64, max: f64, step: f64 }
 /// QCView's EXR layer grid: a tile per layer (the first frame at that layer + the name), two columns.
 struct Layers { names: Vec<String>, current: String, tiles: Vec<Rect>, aspect: f64, hover: Option<usize> }
 /// A row of quiet action buttons (QCView's FlatButtons under a path), each with what it does.
 struct Actions { buttons: Vec<(ActionButton, Cmd)> }
-enum Item { Row(Row), Chips(Chips), Field(Field), Meters, Layers(Layers), Actions(Actions), /// QCView's hero thumbnail (the type glyph)
+enum Item { Row(Row), Chips(Chips), Field(Field), Pick(Pick), Meters, Layers(Layers), Actions(Actions), /// QCView's hero thumbnail (the type glyph)
     Hero(&'static str), /// a small subdued caption (a link's app)
     Caption(String), /// a full-width mono path, elided in the middle
     PathLine(String) }
@@ -69,6 +85,8 @@ pub struct InspectorPanel {
     /// the stored dims (the DAR ↔ PAR conversion needs them)
     storage: (u32, u32),
     height: f64, dirty_model: bool,
+    /// a remote sequence's settings as its provider listed them (row 636): what the fields need, and the counts they were read at
+    raw: Vec<RawFact>, raw_key: (u32, u32), scale: f64, bounds: std::cell::Cell<Rect>,
     /// the loaded sequence's live state: (stride, rate) rebuild the card; (ahead, behind) update its rows in place
     seq_shape: Option<(i32, f64)>, seq_fill: (i32, i32),
     /// the loaded EXR sequence's layers (the project item's), the current one, its first frame — and the tiles' thumbnails,
@@ -135,8 +153,8 @@ impl InspectorPanel {
     pub fn relabel(&mut self) { let f = Self::new(); for (g, n) in self.groups.iter_mut().zip(f.groups) { g.section.title = n.section.title; } self.dirty_model = true; }
     pub fn new() -> InspectorPanel {
         let g = |title| Group { section: Section::new(tr(title), true), items: vec![], rects: vec![], shown: true };
-        InspectorPanel { groups: vec![g("File"), g("Video"), g("Geometry"), g("Color"), g("Audio"), g("Timecode"), g("Linked Projects"), g("Image Sequence"), g("Source")], seq_shape: None, seq_fill: (-1, -1), seq_layers: Default::default(), layer_thumbs: Default::default(), layer_raw: Default::default(), layer_rx: None, tooltips: min_ui::Tooltips::default(), hero_key: String::new(), live_key: String::new(), hero_raw: None, hero_gen: u64::MAX, hero: None, hero_rx: None, path: String::new(), size_bytes: None, vmeta: None, ameta: None, pending_v: None, pending_a: None, peaks: [0.0; 16], channels: 0,
-            range: RangeOverride::Auto, transfer: TransferOverride::Auto, source_view: Default::default(), source_state: None, decode_pick: 0, routing: RoutingMode::Auto, origin: None, geometry: Geometry::default(), display_dims: (0, 0), storage: (0, 0), height: 0.0, dirty_model: true }
+        InspectorPanel { groups: vec![g("File"), g("Video"), g("Geometry"), g("Color"), g("Audio"), g("Timecode"), g("Linked Projects"), g("Image Sequence"), g("Source"), g("RAW")], seq_shape: None, seq_fill: (-1, -1), seq_layers: Default::default(), layer_thumbs: Default::default(), layer_raw: Default::default(), layer_rx: None, tooltips: min_ui::Tooltips::default(), hero_key: String::new(), live_key: String::new(), hero_raw: None, hero_gen: u64::MAX, hero: None, hero_rx: None, path: String::new(), size_bytes: None, vmeta: None, ameta: None, pending_v: None, pending_a: None, peaks: [0.0; 16], channels: 0,
+            range: RangeOverride::Auto, transfer: TransferOverride::Auto, source_view: Default::default(), source_state: None, decode_pick: 0, routing: RoutingMode::Auto, origin: None, geometry: Geometry::default(), display_dims: (0, 0), storage: (0, 0), height: 0.0, dirty_model: true, raw: vec![], raw_key: (u32::MAX, u32::MAX), scale: 1.0, bounds: std::cell::Cell::new(Rect::ZERO) }
     }
     /// The extractor's result for `path` (the service delivers it after the open).
     pub fn set_video_meta(&mut self, path: &str, m: VideoMetadata) { self.pending_v = Some((path.to_string(), m)); self.dirty_model = true; }
@@ -270,9 +288,16 @@ impl InspectorPanel {
         }
         if self.pending_v.as_ref().is_some_and(|(k, _)| *k == self.path) { self.vmeta = self.pending_v.take().map(|(_, m)| m); self.dirty_model = true; }
         if self.pending_a.as_ref().is_some_and(|(k, _)| *k == self.path) { self.ameta = self.pending_a.take().map(|(_, m)| m); self.dirty_model = true; }
-        if self.dirty_model { self.rebuild(p); self.dirty_model = false; dirty = true; }
+        // a remote sequence's settings: read again when its provider's answer has come or they changed there
+        if let Some(r) = p.decoder().as_remote() { let key = (r.controls_came(), r.settings_changes()); if key != self.raw_key { self.raw_key = key; self.dirty_model = true; } }
+        // (a slider held or a menu open belongs to the model that is there: it is built anew when they are let go)
+        if self.dirty_model && !self.holding() { self.rebuild(p); self.dirty_model = false; dirty = true; }
         dirty
     }
+    fn holding(&self) -> bool { self.groups.iter().flat_map(|g| g.items.iter()).any(|it| match it { Item::Field(f) => f.knob.as_ref().is_some_and(|k| k.slider.dragging()), Item::Pick(p) => p.picker.is_open(), _ => false }) }
+    pub fn menu_open(&self) -> bool { self.groups.iter().flat_map(|g| g.items.iter()).any(|it| matches!(it, Item::Pick(p) if p.picker.is_open())) }
+    /// The wheel over an open menu (true: it was the menu's).
+    pub fn menu_wheel(&mut self, dy: f64) -> bool { self.groups.iter_mut().flat_map(|g| g.items.iter_mut()).any(|it| match it { Item::Pick(p) => p.picker.wheel(dy), _ => false }) }
     fn rebuild(&mut self, p: &Transport) {
         let i = p.info(); let v = self.vmeta.as_ref(); let a = self.ameta.as_ref();
         let row = |label: &str, value: String, mono: bool| Item::Row(Row { label: tr(label).into(), value, note: String::new(), mono, warn: false });
@@ -333,7 +358,7 @@ impl InspectorPanel {
         let mut geometry = vec![chips("Aspect", &[("square", "Square"), ("detected", detected_label.as_str()), ("custom", "Custom")], match self.geometry.par { Par::Square => "square", Par::Detected => "detected", Par::Custom(..) => "custom" })];
         if let Par::Custom(n, d) = self.geometry.par {
             let par = if d > 0 { n as f64 / d as f64 } else { 1.0 }; let dar = if h > 0 && d > 0 { (w as f64 * n as f64) / (h as f64 * d as f64) } else { 0.0 };
-            let mk = |label: &str, kind, text: String, suffix: &str| { let mut f = TextField::new(Family::Mono, t::CODE_SIZE_S); f.set_text(&text); Item::Field(Field { label: label.into(), kind, field: f, suffix: suffix.into(), rect: Rect::ZERO }) };
+            let mk = |label: &str, kind, text: String, suffix: &str| { let mut f = TextField::new(Family::Mono, t::CODE_SIZE_S); f.set_text(&text); Item::Field(Field { label: label.into(), kind, field: f, suffix: suffix.into(), rect: Rect::ZERO, knob: None }) };
             geometry.push(mk("Pixel aspect", FieldKind::Par, format!("{par:.4}"), ""));
             geometry.push(mk("Display aspect", FieldKind::Dar, if dar > 0.0 { format!("{dar:.4}") } else { String::new() }, ": 1"));
         }
@@ -481,11 +506,40 @@ impl InspectorPanel {
             source.push(actions(vec![("sliders-horizontal", "Source settings…", true, "", Cmd::SourceSettings)]));
         }
         let is_remote = !source.is_empty();
-        for (gi, g) in self.groups.iter_mut().enumerate() { g.shown = match gi { 0 => true, 6 => !linked.is_empty(), 7 => is_seq, 8 => is_remote, 1..=3 | 5 => !is_seq && !p.is_audio_only(), _ => !is_seq }; }   // an audio file has no Video / Geometry / Color / Timecode card (QCView hides Video at width 0)
-        for (g, items) in self.groups.iter_mut().zip([file, video, geometry, color, audio, tc, linked, sq, source]) { g.items = items; }
+        // ---- RAW (row 636): the settings the clip's provider lists, where it changes one when asked. What each is, its
+        // range or choices and its name are the provider's; nothing here knows a maker's control. ----
+        let mut raw = vec![]; self.raw.clear();
+        if let Some(r) = p.decoder().as_remote().filter(|r| r.sets()) {
+            let list = r.controls();
+            for (n, c) in list.iter().enumerate() {
+                self.raw.push(RawFact { id: c.id.clone(), min: c.min, max: c.max, step: c.step });
+                match c.kind.as_str() {
+                    "choice" if !c.options.is_empty() => {
+                        let at = c.options.iter().enumerate().min_by(|a, b| (a.1.0 - c.value).abs().total_cmp(&(b.1.0 - c.value).abs())).map(|(i, _)| i).unwrap_or(0);
+                        raw.push(Item::Pick(Pick { id: c.id.clone(), label: c.label.clone(), picker: Picker::new(c.options.iter().map(|(_, text)| text.clone()).collect(), at), values: c.options.iter().map(|(v, _)| *v).collect(), rect: Rect::ZERO }));
+                    }
+                    "range" if c.max > c.min => {
+                        let mut f = TextField::new(Family::Mono, t::CODE_SIZE_S); f.set_text(&shown(c.value, c.step));
+                        let mut knob = Knob { min: c.min, max: c.max, step: c.step, log: c.min > 0.0 && c.max / c.min > 10.0, slider: Slider::new(0.0) };
+                        knob.slider.value = knob.place(c.value);
+                        raw.push(Item::Field(Field { label: c.label.clone(), kind: FieldKind::Setting(n), field: f, suffix: String::new(), rect: Rect::ZERO, knob: Some(knob) }));
+                    }
+                    "switch" => {
+                        let buttons = ["Off", "On"].iter().map(|l| { let mut b = ActionButton::new("", tr(l)).size_s(); b.label = Some(tr(l).to_string()); b }).collect();
+                        raw.push(Item::Chips(Chips { id: format!("raw:{}", c.id), label: c.label.clone(), group: ActionGroup::new(buttons).compact(), keys: vec!["0".into(), "1".into()], selected: if c.value != 0.0 { 1 } else { 0 }, rect: Rect::ZERO, rows: vec![] }));
+                    }
+                    _ => {}
+                }
+            }
+            if !raw.is_empty() { raw.push(actions(vec![("arrow-counter-clockwise", "As shot", list.iter().any(|c| c.value != c.as_shot), "Nothing is changed", Cmd::Setting(None, None))])); }
+        }
+        let has_raw = !raw.is_empty();
+        for (gi, g) in self.groups.iter_mut().enumerate() { g.shown = match gi { 0 => true, 6 => !linked.is_empty(), 7 => is_seq, 8 => is_remote, 9 => has_raw, 1..=3 | 5 => !is_seq && !p.is_audio_only(), _ => !is_seq }; }   // an audio file has no Video / Geometry / Color / Timecode card (QCView hides Video at width 0)
+        for (g, items) in self.groups.iter_mut().zip([file, video, geometry, color, audio, tc, linked, sq, source, raw]) { g.items = items; }
         for g in self.groups.iter_mut() { for it in g.items.iter_mut() { if let Item::Chips(c) = it { let sel = c.selected; for (j, b) in c.group.buttons.iter_mut().enumerate() { b.selected = j == sel; } } } }
     }
     pub fn layout(&mut self, fonts: &mut Fonts, x0: f64, x1: f64, y: f64, scale: f64) -> f64 {
+        self.scale = scale;
         let hh = Section::height(scale); let pad = t::SPACING_100 as f64 * scale; let gap = t::RAIL_ROW_GAP as f64 * scale;
         let row_h = t::COMPONENT_HEIGHT_75 as f64 * scale;
         let mut cy = y;
@@ -499,7 +553,10 @@ impl InspectorPanel {
                 let h = match it {
                     Item::Row(_) | Item::PathLine(_) => row_h,
                     Item::Chips(c) => { let h = layout_chips(c, fonts, x0 + pad, x1 - pad, cy, scale); h + gap }
-                    Item::Field(f) => { let fw = 90.0 * scale; let fh = t::FIELD_HEIGHT_S as f64 * scale; let sw = if f.suffix.is_empty() { 0.0 } else { fonts.layout(&f.suffix, Family::Mono, t::CODE_SIZE_S * scale as f32, t::FONT_WEIGHT_REGULAR as f32, peniko::Color::WHITE).width() as f64 + t::SPACING_75 as f64 * scale }; let x1f = x1 - pad - sw; f.rect = Rect::new(x1f - fw, cy + (row_h - fh) / 2.0, x1f, cy + (row_h + fh) / 2.0); f.field.layout(fonts, f.rect, scale); row_h }
+                    Item::Field(f) => { let fw = 90.0 * scale; let fh = t::FIELD_HEIGHT_S as f64 * scale; let sw = if f.suffix.is_empty() { 0.0 } else { fonts.layout(&f.suffix, Family::Mono, t::CODE_SIZE_S * scale as f32, t::FONT_WEIGHT_REGULAR as f32, peniko::Color::WHITE).width() as f64 + t::SPACING_75 as f64 * scale }; let x1f = x1 - pad - sw; f.rect = Rect::new(x1f - fw, cy + (row_h - fh) / 2.0, x1f, cy + (row_h + fh) / 2.0); f.field.layout(fonts, f.rect, scale);
+                        if let Some(k) = f.knob.as_mut() { let lw = (fonts.layout(&f.label, Family::Sans, t::RAIL_LABEL_SIZE * scale as f32, t::FONT_WEIGHT_REGULAR as f32, peniko::Color::WHITE).width() as f64).max(LABEL_W * scale * 0.6) + t::SPACING_100 as f64 * scale; let g = t::SPACING_100 as f64 * scale; k.slider.rect = Rect::new((x0 + pad + lw).min(f.rect.x0 - g - 24.0 * scale), cy, f.rect.x0 - g, cy + row_h); }
+                        row_h }
+                    Item::Pick(k) => { let (pw, ph) = k.picker.measure(fonts, scale); let lw = (fonts.layout(&k.label, Family::Sans, t::RAIL_LABEL_SIZE * scale as f32, t::FONT_WEIGHT_REGULAR as f32, peniko::Color::WHITE).width() as f64).max(LABEL_W * scale * 0.6) + t::SPACING_100 as f64 * scale; let w = (pw + 28.0 * scale).max(120.0 * scale).min((x1 - x0 - 2.0 * pad - lw).max(48.0 * scale)); k.rect = Rect::new(x1 - pad - w, cy + (row_h - ph) / 2.0, x1 - pad, cy + (row_h + ph) / 2.0); k.picker.rect = k.rect; row_h.max(ph) }
                     Item::Meters => 6.0 * scale * self.channels.max(1) as f64 + gap,
                     Item::Actions(a) => {
                         let mut x = x0 + pad; let bh = t::ACTION_BUTTON_HEIGHT_S as f64 * scale;
@@ -525,7 +582,13 @@ impl InspectorPanel {
         self.height = cy - y;
         self.height
     }
-    fn commit_field(storage: (u32, u32), f: &mut Field) -> Option<Cmd> {
+    fn commit_field(storage: (u32, u32), raw: &[RawFact], f: &mut Field) -> Option<Cmd> {
+        // (a setting's field: the value within its range and on its step, the slider with it; the provider has the last word)
+        if let FieldKind::Setting(n) = f.kind {
+            let k = raw.get(n)?; let v = snap(f.field.text().trim().replace(',', ".").parse().ok()?, k.min, k.max, k.step);
+            f.field.set_text(&shown(v, k.step)); if let Some(knob) = f.knob.as_mut() { knob.slider.value = knob.place(v); }
+            return Some(Cmd::Setting(Some(k.id.clone()), Some(v)))
+        }
         let v: f64 = f.field.text().trim().parse().ok()?;
         if !(v > 0.0) { return None }
         let v = v.clamp(0.05, 20.0);
@@ -533,31 +596,47 @@ impl InspectorPanel {
         match f.kind {
             FieldKind::Par => Some(Cmd::Par(Par::Custom((v * 10000.0).round() as u32, 10000))),
             FieldKind::Dar => if w > 0 && h > 0 { Some(Cmd::Par(Par::Custom((v * h as f64 * 1000.0).round() as u32, w * 1000))) } else { None },
+            FieldKind::Setting(_) => None,
         }
     }
     pub fn has_focus(&self) -> bool { self.groups.iter().flat_map(|g| g.items.iter()).any(|it| matches!(it, Item::Field(f) if f.field.focused)) }
     /// Keys to the focused field; Enter commits, Escape reverts (the model rebuilds from the presenter's state).
     pub fn key(&mut self, k: &KeyEvent, fonts: &mut Fonts) -> Vec<Cmd> {
-        let storage = self.storage; let mut cmds = vec![];
+        let storage = self.storage; let raw = self.raw.clone(); let mut cmds = vec![];
         for g in &mut self.groups { for it in g.items.iter_mut() { if let Item::Field(f) = it { if f.field.focused {
-            match f.field.key(k, fonts) { FieldResponse::Accepted => { f.field.focused = false; if let Some(c) = Self::commit_field(storage, f) { cmds.push(c); } self.dirty_model = true; } FieldResponse::Cancelled => { f.field.focused = false; self.dirty_model = true; } _ => {} }
+            match f.field.key(k, fonts) { FieldResponse::Accepted => { f.field.focused = false; if let Some(c) = Self::commit_field(storage, &raw, f) { cmds.push(c); } self.dirty_model = true; } FieldResponse::Cancelled => { f.field.focused = false; self.dirty_model = true; } _ => {} }
         } } } }
         cmds
     }
     pub fn ime(&mut self, e: &ImeEvent, fonts: &mut Fonts) { for g in &mut self.groups { for it in g.items.iter_mut() { if let Item::Field(f) = it { if f.field.focused { f.field.ime(e, fonts); } } } } }
     /// Focus lost (a press elsewhere, the window): commit a typed value.
     pub fn blur(&mut self) -> Vec<Cmd> {
-        let storage = self.storage; let mut cmds = vec![];
-        for g in &mut self.groups { for it in g.items.iter_mut() { if let Item::Field(f) = it { if f.field.focused { f.field.focused = false; if let Some(c) = Self::commit_field(storage, f) { cmds.push(c); } self.dirty_model = true; } } } }
+        let storage = self.storage; let raw = self.raw.clone(); let mut cmds = vec![];
+        for g in &mut self.groups { for it in g.items.iter_mut() { if let Item::Field(f) = it { if f.field.focused { f.field.focused = false; if let Some(c) = Self::commit_field(storage, &raw, f) { cmds.push(c); } self.dirty_model = true; } } } }
         cmds
     }
     /// Returns (commands, redraw needed).
     pub fn event(&mut self, e: &Event, now: Instant, fonts: &mut Fonts) -> (Vec<Cmd>, bool) {
         let mut dirty = false; let mut cmds = vec![];
+        let (bounds, scale) = (self.bounds.get(), self.scale);
+        // an open menu lies over the rows: it has the event alone, and a press beside it closes it and goes no further
+        for g in &mut self.groups { for it in g.items.iter_mut() { if let Item::Pick(k) = it { if k.picker.is_open() {
+            let (pick, _, _) = k.picker.event(e, now, fonts, bounds, scale);
+            if let Some(i) = pick { cmds.push(Cmd::Setting(Some(k.id.clone()), k.values.get(i).copied())); }
+            return (cmds, true)
+        } } } }
+        for g in &mut self.groups { if g.shown && g.section.expanded { for it in g.items.iter_mut() { match it {
+            Item::Pick(k) => { let (pick, d, _) = k.picker.event(e, now, fonts, bounds, scale); dirty |= d; if let Some(i) = pick { cmds.push(Cmd::Setting(Some(k.id.clone()), k.values.get(i).copied())); } }
+            Item::Field(f) => if let (FieldKind::Setting(n), Some(k)) = (f.kind, f.knob.as_mut()) {
+                let (place, d) = k.slider.event(e, now, scale); dirty |= d;
+                if let (Some(place), Some(fact)) = (place, self.raw.get(n)) { let v = k.value(place); f.field.set_text(&shown(v, k.step)); f.field.layout(fonts, f.rect, scale); cmds.push(Cmd::Setting(Some(fact.id.clone()), Some(v))); }
+            },
+            _ => {}
+        } } } }
         // a press outside a focused field commits it
         if let Event::Down { x, y, .. } = *e { let on_field = self.groups.iter().flat_map(|g| g.items.iter()).any(|it| matches!(it, Item::Field(f) if f.field.hit(x, y))); if !on_field && self.has_focus() { cmds.extend(self.blur()); dirty = true; } }
         // a press on one field commits any other (focus moves field to field without Enter)
-        if let Event::Down { x, y, .. } = *e { let storage = self.storage; for g in &mut self.groups { for it in g.items.iter_mut() { if let Item::Field(f) = it { if f.field.focused && !f.field.hit(x, y) { f.field.focused = false; if let Some(c) = Self::commit_field(storage, f) { cmds.push(c); } self.dirty_model = true; dirty = true; } } } } }
+        if let Event::Down { x, y, .. } = *e { let storage = self.storage; let raw = self.raw.clone(); for g in &mut self.groups { for it in g.items.iter_mut() { if let Item::Field(f) = it { if f.field.focused && !f.field.hit(x, y) { f.field.focused = false; if let Some(c) = Self::commit_field(storage, &raw, f) { cmds.push(c); } self.dirty_model = true; dirty = true; } } } } }
         for g in &mut self.groups { if g.shown && g.section.expanded { for it in g.items.iter_mut() { if let Item::Field(f) = it { let was = f.field.focused; if f.field.pointer(e, fonts) { dirty = true; } if f.field.focused && !was { f.field.select_all(fonts); } } } } }
         for g in &mut self.groups {
             if !g.shown { continue }
@@ -589,6 +668,7 @@ impl InspectorPanel {
                         "Origin" => { self.origin = Some(key.to_string()); cmds.push(Cmd::Origin(key.to_string())); }
                         "Aspect" => cmds.push(Cmd::Par(match key { "detected" => Par::Detected, "custom" => match self.geometry.par { Par::Custom(n, d) => Par::Custom(n, d), _ => Par::Custom(1, 1) }, _ => Par::Square })),
                         "Rotation" => cmds.push(Cmd::Rotation(match key { "0" => Some(0), "90" => Some(90), "180" => Some(180), "270" => Some(270), _ => None })),
+                        id if id.starts_with("raw:") => cmds.push(Cmd::Setting(Some(id[4..].to_string()), key.parse().ok())),
                         _ => {}
                     }
                 } }
@@ -610,10 +690,14 @@ impl InspectorPanel {
         let b = side.map(|s| if s == qcv_player::Side::A { ("A".to_string(), min_theme::tokens::SIDE_A_COLOR) } else { ("B".to_string(), min_theme::tokens::SIDE_B_COLOR) });
         if self.groups[0].section.badge == b { return false } self.groups[0].section.badge = b; true
     }
-    pub fn paint_overlays(&self, scene: &mut Scene, fonts: &mut Fonts, scale: f64, bounds: Rect, now: Instant) { self.tooltips.paint(scene, fonts, scale, bounds, now); }
+    pub fn paint_overlays(&self, scene: &mut Scene, fonts: &mut Fonts, scale: f64, bounds: Rect, now: Instant) {
+        self.bounds.set(bounds);
+        for g in &self.groups { if g.shown && g.section.expanded { for it in &g.items { if let Item::Pick(k) = it { k.picker.paint_menu(scene, fonts, scale); } } } }
+        self.tooltips.paint(scene, fonts, scale, bounds, now);
+    }
     /// The harness: a chip's rect by its row label and index.
     pub fn chip_rect(&self, label: &str, i: usize) -> Option<Rect> { self.groups.iter().flat_map(|g| g.items.iter()).find_map(|it| match it { Item::Chips(c) if c.id == label => c.group.buttons.get(i).map(|b| b.rect), _ => None }) }
-    pub fn animating(&self, now: Instant) -> bool { self.groups.iter().any(|g| g.section.animating(now) || g.items.iter().any(|it| matches!(it, Item::Chips(c) if c.group.animating(now)))) }
+    pub fn animating(&self, now: Instant) -> bool { self.groups.iter().any(|g| g.section.animating(now) || g.items.iter().any(|it| match it { Item::Chips(c) => c.group.animating(now), Item::Pick(k) => k.picker.animating(now), Item::Field(f) => f.knob.as_ref().is_some_and(|k| k.slider.animating(now)), _ => false })) }
     pub fn paint(&mut self, scene: &mut Scene, fonts: &mut Fonts, scale: f64, now: Instant) {
         for (gi, g) in self.groups.iter().enumerate() {
             if !g.shown { continue }
@@ -652,8 +736,14 @@ impl InspectorPanel {
                     Item::Field(f) => {
                         let l = fonts.layout(&f.label, Family::Sans, t::RAIL_LABEL_SIZE * scale as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(t::RAIL_VALUE_COLOR));
                         min_ui::fonts::draw_layout(scene, &l, kurbo::Affine::translate((r.x0, r.y0 + (r.height() - l.height() as f64) / 2.0)));
+                        if let Some(k) = &f.knob { k.slider.paint(scene, scale, now); }
                         // the field paints its own well; the editor's `paint` wants &mut, so the panel's paint takes the item through a cell below
                         if !f.suffix.is_empty() { let sfx = fonts.layout(&f.suffix, Family::Mono, t::CODE_SIZE_S * scale as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(t::RAIL_VALUE_COLOR)); min_ui::fonts::draw_layout(scene, &sfx, kurbo::Affine::translate((f.rect.x1 + t::SPACING_75 as f64 * scale, r.y0 + (r.height() - sfx.height() as f64) / 2.0))); }
+                    }
+                    Item::Pick(k) => {
+                        let l = fonts.layout(&k.label, Family::Sans, t::RAIL_LABEL_SIZE * scale as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(t::RAIL_VALUE_COLOR));
+                        min_ui::fonts::draw_layout(scene, &l, kurbo::Affine::translate((r.x0, r.y0 + (r.height() - l.height() as f64) / 2.0)));
+                        k.picker.paint(scene, fonts, scale, now);
                     }
                     Item::Actions(a) => { for (b, _) in &a.buttons { b.paint(scene, fonts, scale, now); } }
                     Item::Hero(icon) => {

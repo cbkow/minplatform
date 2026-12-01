@@ -139,6 +139,8 @@ type Reply = Box<dyn FnOnce(ToHost) + Send>;
 struct Hub { provider: Provider, waiting: Mutex<HashMap<u64, Reply>>, alive: AtomicBool, page: u64, blocks: AtomicU32,
     /// the kinds of block on the GPU the provider said it writes
     gpu: Vec<String>,
+    /// the provider changes a setting when asked
+    sets: bool,
     /// who is told when the user changes a clip's settings in the provider, by the clip's number
     changed: Mutex<HashMap<u32, Box<dyn Fn() + Send>>> }
 
@@ -154,8 +156,8 @@ impl Hub {
         hubs.retain(|(_, h)| h.alive.load(Acquire));
         if let Some((_, h)) = hubs.iter().find(|(exe, _)| *exe == d.executable) { return Ok(h.clone()) }
         let (provider, answers) = Provider::start(&d.executable, &d.args, "QCView").map_err(|e| Error::Open(format!("{}: {e}", d.name)))?;
-        let (page, gpu) = match answers.recv_timeout(PATIENCE) { Ok((_, Some(ToHost::Hello { version: VERSION, page, gpu, .. }))) => (page, gpu), Ok((_, Some(ToHost::Error { message, .. }))) => return Err(Error::Open(format!("{}: {message}", d.name))), _ => return Err(Error::Open(format!("{} did not answer", d.name))) };
-        let hub = Arc::new(Hub { provider, waiting: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), page, gpu, blocks: AtomicU32::new(0), changed: Mutex::new(HashMap::new()) });
+        let (page, gpu, sets) = match answers.recv_timeout(PATIENCE) { Ok((_, Some(ToHost::Hello { version: VERSION, page, gpu, sets, .. }))) => (page, gpu, sets), Ok((_, Some(ToHost::Error { message, .. }))) => return Err(Error::Open(format!("{}: {message}", d.name))), _ => return Err(Error::Open(format!("{} did not answer", d.name))) };
+        let hub = Arc::new(Hub { provider, waiting: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), page, gpu, sets, blocks: AtomicU32::new(0), changed: Mutex::new(HashMap::new()) });
         let h = hub.clone();
         std::thread::Builder::new().name("qcv-remote-in".into()).spawn(move || {
             for (_, m) in answers {
@@ -221,7 +223,13 @@ struct Shared { window: Mutex<Window>, wake: Mutex<Sender<Ev>>, stop: AtomicBool
     /// the display rendering is wanted / is what the frames are now
     want_display: AtomicBool, display: AtomicBool,
     /// the clip's number at its provider now; its settings were changed there (the frames are to be made anew); how often
-    clip: AtomicU32, stale: AtomicBool, settings: AtomicU32 }
+    clip: AtomicU32, stale: AtomicBool, settings: AtomicU32,
+    /// the clip's settings as its provider listed them last, the count of `settings` they were asked at, and how
+    /// often a list has come
+    controls: Mutex<(Vec<ControlFacts>, Option<u32>)>, controls_came: AtomicU32,
+    /// a change is with the provider (one at a time), and the latest asked meanwhile for each setting (a slider being
+    /// drawn asks many: only the last of them is worth sending)
+    setting: Mutex<(bool, Vec<(Option<String>, Option<f64>)>)> }
 
 pub struct RemoteDecoder {
     pub info: SessionInfo, index: Arc<FrameIndex>, fps: f64, frames: i32,
@@ -272,7 +280,7 @@ impl RemoteDecoder {
             source_timecode: (!facts.timecode.is_empty()).then(|| facts.timecode.clone()), drop_frame: facts.drop_frame, time_base: (rate.1, rate.0), frame_rate: rate, intra_only: true, meta: meta(display, sar(&facts)), duration_secs: frames as f64 / fps, tags: Default::default() };
         let index = Arc::new(FrameIndex::new(rate.1, rate.0, rate.0, rate.1, frames, true));
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared { window: Mutex::new(Window { block, card, pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), pick: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display), clip: AtomicU32::new(facts.clip), stale: AtomicBool::new(false), settings: AtomicU32::new(0) });
+        let shared = Arc::new(Shared { window: Mutex::new(Window { block, card, pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), pick: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display), clip: AtomicU32::new(facts.clip), stale: AtomicBool::new(false), settings: AtomicU32::new(0), controls: Mutex::new((vec![], None)), controls_came: AtomicU32::new(0), setting: Mutex::new((false, vec![])) });
         let job = Worker { hub, clip: facts.clip, block: number, scale: size.scale, frames, slots, behind: behind.clamp(0, slots as i32 / 4), shared: shared.clone(), tx, rx, flying: HashMap::new(), free: (0..slots).rev().collect(),
             sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, turning: None, who: described.name.clone(), path: path.to_string(), display, up };
         job.listen();
@@ -313,6 +321,47 @@ impl RemoteDecoder {
     /// The provider shows its own panel of this clip's settings (they are the provider's: nothing here sets one). A
     /// change there comes back by itself: the frames are made anew and `settings_changes` counts up.
     pub fn show_settings(&self) { let clip = self.shared.clip.load(Acquire); self.hub.ask(|id| ToProvider::ShowSettings { id, clip }, Box::new(|m| if let ToHost::Error { message, .. } = m { log::warn!("remote sequence: the settings were not shown: {message}") })); }
+    /// Whether the provider changes a setting when asked (else its own panel is the only place).
+    pub fn sets(&self) -> bool { self.hub.sets }
+    /// The clip's settings as its provider lists them: what each is, what the clip was shot with, what frames are made
+    /// with now. The list is asked for at the first call and again after every change; until the answer is here the
+    /// one before stands (none at first) - `controls_came` counts the answers.
+    pub fn controls(&self) -> Vec<ControlFacts> {
+        let now = self.shared.settings.load(Acquire);
+        let mut c = self.shared.controls.lock().unwrap();
+        if c.1 != Some(now) { c.1 = Some(now); let clip = self.shared.clip.load(Acquire); self.hub.ask(|id| ToProvider::Controls { id, clip }, Self::take_controls(&self.shared)); }
+        c.0.clone()
+    }
+    pub fn controls_came(&self) -> u32 { self.shared.controls_came.load(Acquire) }
+    fn take_controls(shared: &Arc<Shared>) -> Reply {
+        let sh = shared.clone();
+        Box::new(move |m| match m {
+            ToHost::Controls { controls, .. } => { sh.controls.lock().unwrap().0 = controls; sh.controls_came.fetch_add(1, AcqRel); }
+            ToHost::Error { message, .. } => { log::warn!("remote sequence: a setting was not changed: {message}"); sh.controls_came.fetch_add(1, AcqRel); }
+            _ => {}
+        })
+    }
+    /// Ask the provider to change one setting of the clip (`value` None: back to what the clip was shot with;
+    /// `setting` None: all of them back). The settings stay the provider's: its answer is the list as it stands, and
+    /// the frames are made anew when it says the settings changed.
+    pub fn set_setting(&self, setting: Option<&str>, value: Option<f64>) {
+        if !self.hub.sets { return }
+        let setting = setting.map(str::to_string);
+        { let mut q = self.shared.setting.lock().unwrap();
+          if q.0 { if setting.is_none() { q.1.clear() } q.1.retain(|(s, _)| *s != setting); q.1.push((setting, value)); return }
+          q.0 = true; }
+        Self::send_setting(&self.hub, &self.shared, setting, value);
+    }
+    fn send_setting(hub: &Arc<Hub>, shared: &Arc<Shared>, setting: Option<String>, value: Option<f64>) {
+        let (clip, h, sh) = (shared.clip.load(Acquire), hub.clone(), shared.clone());
+        let took = Self::take_controls(shared);
+        let sent = hub.ask(|id| ToProvider::Set { id, clip, setting, value }, Box::new(move |m| {
+            took(m);
+            let next = { let mut q = sh.setting.lock().unwrap(); if q.1.is_empty() { q.0 = false; None } else { Some(q.1.remove(0)) } };
+            if let Some((setting, value)) = next { Self::send_setting(&h, &sh, setting, value) }
+        }));
+        if !sent { let mut q = shared.setting.lock().unwrap(); q.0 = false; q.1.clear(); }
+    }
     /// How often the clip's settings were changed in its provider since the open (thumbnails made before are stale).
     pub fn settings_changes(&self) -> u32 { self.shared.settings.load(Acquire) }
     /// One frame at the clip's full size, as the frames are now (encoding, settings), copied out - for a still. None
@@ -692,6 +741,31 @@ mod tests {
     /// Windows, with a provider that writes blocks on the GPU and `QCV_REMOTE_CARD` set beside `QCV_REMOTE_CLIP`: the
     /// clip's frames through a block on the presenter's card are the picture its frames through memory are, and they
     /// come as textures; frames are counted each way.
+    /// A provider that says it sets: its list is read, a change asked for comes back as the provider made it, and the
+    /// frames are made anew. (QCV_REMOTE_SETS: with a provider whose settings may be changed for the test.)
+    #[test]
+    fn a_setting_changed_through_the_link() {
+        let (Ok(clip), true) = (std::env::var("QCV_REMOTE_CLIP"), std::env::var_os("QCV_REMOTE_SETS").is_some()) else { eprintln!("QCV_REMOTE_CLIP and QCV_REMOTE_SETS not set: skipped"); return };
+        let d = RemoteDecoder::open(&clip, 24, 4, None).expect("the clip");
+        assert!(d.sets(), "the provider says it sets");
+        d.controls();
+        assert!(wait(10, || d.controls_came() >= 1), "the list comes");
+        let list = d.controls();
+        eprintln!("settings: {}", list.iter().map(|c| format!("{} ({}) {} [as shot {}]", c.id, c.kind, c.value, c.as_shot)).collect::<Vec<_>>().join(", "));
+        let Some(range) = list.iter().find(|c| c.kind == "range" && c.max > c.min) else { eprintln!("no range among them: nothing more to try"); return };
+        let (before, came) = (d.settings_changes(), d.controls_came());
+        let want = if range.value < (range.min + range.max) / 2.0 { range.max } else { range.min };
+        d.set_setting(Some(&range.id), Some(want + 1e9 * (want - range.value).signum()));   // (beyond the range: the provider clamps)
+        assert!(wait(10, || d.controls_came() > came && d.settings_changes() > before), "the answer and the change come");
+        let now = d.controls().into_iter().find(|c| c.id == range.id).unwrap();
+        assert!((now.value - want).abs() < 1e-6, "{} is {} after asking beyond {want}", now.id, now.value);
+        d.seek_to_frame(0);
+        assert!(wait(30, || d.fetch_front().is_some()), "a frame with the new setting");
+        let came = d.controls_came();
+        d.set_setting(None, None);
+        assert!(wait(10, || d.controls_came() > came), "the answer to all as shot");
+        assert!(wait(10, || d.controls().iter().all(|c| c.value == c.as_shot)), "everything is as shot again");
+    }
     #[cfg(windows)]
     #[test]
     fn frames_from_a_block_on_the_card() {

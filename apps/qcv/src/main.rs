@@ -130,7 +130,7 @@ struct App {
     /// macOS: the window's screen has the headroom for scene-linear light shown as it is (potential EDR headroom of 4 or more)
     screen_wide: bool,
     /// the loaded remote sequence's count of settings changes, as seen last (its thumbnails are made again at a new one)
-    remote_settings: u32,
+    remote_settings: u32, remote_controls: u32,
     last_tick: Instant,
     presents: Vec<f32>, last_present: Option<Instant>, show_ms: Vec<f32>, last_report: Instant, shown_in_window: u32,
     fetches: HashMap<AsyncRequestSerial, DropTarget>, /// the last OS-drag position over the window (physical px)
@@ -895,7 +895,7 @@ impl App {
         if self.o.autoplay { p.play(); }   // QCView opens PAUSED (the waveform probe and the thumbnail strip run before the first play); `--play` is the harness's flag
         println!("opened {label} — {}  (open took {:.0} ms)", describe(&p), t.elapsed().as_secs_f32() * 1000.0);
         let g = self.gpu.as_mut().unwrap();
-        self.remote_down.clear(); self.remote_settings = 0;
+        self.remote_down.clear(); self.remote_settings = 0; self.remote_controls = 0;
         self.source_label = label; self.source_path = path.to_string(); g.thumbs.on_open(&p); g.presenter.engine.set_geometry(Default::default()); if p.is_audio_only() { g.presenter.engine.clear_picture(); }   // the previous clip's last frame goes (QCView `clearSourceAState`)
         g.presenter.engine.set_transfer_override(Default::default()); g.inspector.set_transfer(Default::default());
         // QCView: both metadata requests at add; keyed by the media id when the file is in the project (the manager caches the result), else by path
@@ -1101,6 +1101,8 @@ impl App {
                 if p.decoder().as_remote().is_some() && g.thumbs.key() != p.thumb_key() { g.thumbs.on_open(p); }
                 // its settings changed in the provider's panel: the frames come anew by themselves, the thumbnails are made again
                 if let Some(n) = p.decoder().as_remote().map(|r| r.settings_changes()) && n != self.remote_settings { self.remote_settings = n; g.thumbs.on_open(p); g.inspector.redo_hero(); g.ui_dirty = true; }
+                // (the provider's list of the clip's settings has come: the Inspector reads it)
+                if let Some(n) = p.decoder().as_remote().map(|r| r.controls_came()) && n != self.remote_controls { self.remote_controls = n; g.ui_dirty = true; }
             }
             // its provider ended: said once, playback stops, the last picture holds
             if let Some(p) = self.player.as_mut() && p.decoder().as_remote().is_some() && p.decoder().state() == qcv_player::State::Errored && self.remote_down != p.path() {
@@ -1638,6 +1640,7 @@ impl App {
                     // QCView `setImageSeqCacheStride`: the live cache + the item's session value
                     inspector_panel::Cmd::Stride(s) => { if let Some(c) = self.player.as_ref().and_then(|p| p.decoder().as_sequence()) { c.cache().set_stride(s); } if !self.loaded_item.is_empty() { let id = self.loaded_item.clone(); self.project.set_image_seq_cache_stride(&id, s); } g.ui_dirty = true; }
                     inspector_panel::Cmd::Range(r) => { if let Some(p) = insp_transport(&mut self.dual, &mut self.player, slot) { p.set_range_override(r); if !p.is_playing() { let f = p.current_frame(); p.seek_to_frame(f); } } if !target_id.is_empty() { let id = target_id.clone(); self.project.set_video_range_override(&id, match r { qcv_player::RangeOverride::Full => qcv_project::VideoRange::Full, qcv_player::RangeOverride::Limited => qcv_project::VideoRange::Limited, _ => qcv_project::VideoRange::Auto }); } }   // QCView: "applies on the next seek or play" — paused, re-decode the frame on screen
+                    inspector_panel::Cmd::Setting(id, value) => { if let Some(r) = insp_transport(&mut self.dual, &mut self.player, slot).and_then(|p| p.decoder().as_remote()) { r.set_setting(id.as_deref(), value); } g.ui_dirty = true; }
                     inspector_panel::Cmd::SourceSettings => { if let Some(r) = insp_transport(&mut self.dual, &mut self.player, slot).and_then(|p| p.decoder().as_remote()) { r.show_settings(); } }
                     inspector_panel::Cmd::DecodeSize(s) => { if !target_id.is_empty() { let id = target_id.clone(); self.project.set_decode_scale(&id, s); } g.ui_dirty = true; }
                     inspector_panel::Cmd::SourceView(v) => { if !target_id.is_empty() { let id = target_id.clone(); self.project.set_source_view(&id, v); } g.ui_dirty = true; }
@@ -2759,6 +2762,8 @@ impl ApplicationHandler for App {
                     // the drawer: a sideways swipe or Shift + wheel scrolls its row of columns; else its lists / columns scroll
                     let dx = match delta { winit::event::MouseScrollDelta::LineDelta(x, _) => x as f64 * 120.0, winit::event::MouseScrollDelta::PixelDelta(p) => p.x * 2.0, _ => 0.0 };
                     let (hx, vy) = if self.mods.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
+                    // (an open menu of the Inspector's settings takes the wheel: its list scrolls, the rail under it stays)
+                    if !chromeless && g.inspector.menu_open() { if g.inspector.menu_wheel(-vy / 120.0 * 48.0 * scale) { g.ui_dirty = true; } return }
                     if !chromeless && hx.abs() > vy.abs() && g.drawer.hwheel(x, y, -hx / 120.0 * 48.0 * scale) { g.ui_dirty = true; return }
                     if !chromeless && g.drawer.wheel(x, y, -vy / 120.0 * 48.0 * scale) { g.ui_dirty = true; return }
                     if !chromeless && g.notes.wheel(x, y, -(if hx.abs() > vy.abs() { hx } else { vy }) / 120.0 * 48.0 * scale, vy.abs() >= hx.abs(), &mut g.fonts) { g.ui_dirty = true; return }
@@ -2857,7 +2862,7 @@ fn main() {
     let mut settings = settings;
     settings.set_bool(settings::k::COLOR_ENABLED, false);   // colour starts off at every launch; a project with assigned chains turns it on
     let colors = color_model::Library::load(settings.path());
-    let app = App { remote_down: String::new(), screen_wide: false, remote_settings: 0, os_open_rx, move_arm: None, updater_tried: false, thumb_color: Default::default(), capture_rx: vec![], export_rx: vec![], dual: None, active_dual_view: String::new(), dual_editor: None, annot: annotate::Annotations::new(), colors, ocio_configs: HashMap::new(), mincolor: [None, None], mincolor_ready: [None, None], color_bound: [None, None], ocio_rx: [None, None], ocio_error: [None, None], single_rx, #[cfg(target_os = "macos")] menu: None, alt_clean: false, menu_queue: vec![], shots: arg("--shots").and_then(|p| shots::Shots::load(&p, arg("--shots-out"))), unsupported_toast: None, pl_editor: None, drag_pos: None, hw_intra: None, last_tick: Instant::now(), scrub_last_req: None, o, gpu: None, player: None, hw: None, settings, meta: qcv_meta::MetadataService::new(2), project: qcv_project::ProjectManager::new(), loaded_item: String::new(), source_label: String::new(), source_path: String::new(), t0: None, t_open: None, first_presented: false, presents: vec![], last_present: None, show_ms: vec![], last_report: Instant::now(), shown_in_window: 0, fetches: HashMap::new(), mods: qcv_player::Mods::default(), finished: false, frames_presented: 0, edr_seen: 0.0, live: None, side_live: [None, None], blender: blender::BlenderInput::new(), outputs: outputs::OutputBus::new(), note_img: None, note_img_rx: vec![], annot_due: None, screen_hdr: None, snapped: false, verified: false };
+    let app = App { remote_down: String::new(), screen_wide: false, remote_settings: 0, remote_controls: 0, os_open_rx, move_arm: None, updater_tried: false, thumb_color: Default::default(), capture_rx: vec![], export_rx: vec![], dual: None, active_dual_view: String::new(), dual_editor: None, annot: annotate::Annotations::new(), colors, ocio_configs: HashMap::new(), mincolor: [None, None], mincolor_ready: [None, None], color_bound: [None, None], ocio_rx: [None, None], ocio_error: [None, None], single_rx, #[cfg(target_os = "macos")] menu: None, alt_clean: false, menu_queue: vec![], shots: arg("--shots").and_then(|p| shots::Shots::load(&p, arg("--shots-out"))), unsupported_toast: None, pl_editor: None, drag_pos: None, hw_intra: None, last_tick: Instant::now(), scrub_last_req: None, o, gpu: None, player: None, hw: None, settings, meta: qcv_meta::MetadataService::new(2), project: qcv_project::ProjectManager::new(), loaded_item: String::new(), source_label: String::new(), source_path: String::new(), t0: None, t_open: None, first_presented: false, presents: vec![], last_present: None, show_ms: vec![], last_report: Instant::now(), shown_in_window: 0, fetches: HashMap::new(), mods: qcv_player::Mods::default(), finished: false, frames_presented: 0, edr_seen: 0.0, live: None, side_live: [None, None], blender: blender::BlenderInput::new(), outputs: outputs::OutputBus::new(), note_img: None, note_img_rx: vec![], annot_due: None, screen_hdr: None, snapped: false, verified: false };
     el.run_app(app).unwrap();
     println!("main: event loop returned · wall {}", unix_ms());   // anything after this is the process's own exit (DLL detach, driver teardown)
 }

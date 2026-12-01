@@ -47,7 +47,12 @@ pub enum ToProvider {
     Sound { id: u64, clip: u32, first: u64, count: u32, block: u32, slot: u32 },
     /// The settings the clip's source offers and their present values. Answered by `controls`.
     Controls { id: u64, clip: u32 },
-    /// Have the provider show its settings panel for the clip. The settings are the provider's: a host never sets one.
+    /// Ask the provider to change one setting of the clip (`setting`: a control's `id`) to `value`; without `value`
+    /// back to what the clip was shot with; without `setting` all of them back. Only to a provider whose `hello` says
+    /// `sets`. The settings stay the provider's: it checks the value, keeps it for the clip and decodes with it.
+    /// Answered by `controls` (the list as it stands now), or by `error`; `settings-changed` comes with it as at any change.
+    Set { id: u64, clip: u32, #[serde(default, skip_serializing_if = "Option::is_none")] setting: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] value: Option<f64> },
+    /// Have the provider show its settings panel for the clip. The settings are kept by the provider, never by a host.
     /// Answered by `settings-shown`, or by `error` where the provider has no screen to show it on.
     ShowSettings { id: u64, clip: u32 },
     /// Answered by `closed`, after every request for the clip has been answered.
@@ -117,7 +122,9 @@ pub struct ControlFacts {
 pub enum ToHost {
     Hello { version: u32, provider: String, decoders: Vec<String>, /** slots of a frames block are whole multiples of it */ page: u64,
         /// The kinds of block on the GPU this provider can write (`d3d12`); none when left out.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")] gpu: Vec<String> },
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] gpu: Vec<String>,
+        /// Whether the provider changes a clip's setting when a host asks (`set`); not when left out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")] sets: bool },
     Clip(ClipFacts),
     Attached { id: u64, block: u32 },
     Detached { id: u64, block: u32 },
@@ -128,7 +135,7 @@ pub enum ToHost {
     Closed { id: u64, clip: u32 },
     Controls { id: u64, clip: u32, controls: Vec<ControlFacts> },
     SettingsShown { id: u64, clip: u32 },
-    /// The user changed the clip's settings in the provider. Frames made from now on carry them: a host asks again for
+    /// The clip's settings changed - by the user in the provider, or because a host asked. Frames made from now on carry them: a host asks again for
     /// those it shows, with a new generation. Not an answer to anything.
     SettingsChanged { clip: u32 },
     /// A request that could not be done (`id` says which), or a line that was not understood. After `fatal` the provider ends.
