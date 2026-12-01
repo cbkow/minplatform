@@ -4743,3 +4743,28 @@ msgstr "Zachowaj klatki z innych programów na GPU"
 msgctxt "LeftRail"
 msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
 msgstr "Klip odczytywany przez inny program pozostaje na karcie graficznej, gdy ten program dekoduje na niej: szybciej i bez zajmowania pamięci. Wyłącz, jeśli takie klipy sprawiają problemy. Działa od następnego wczytania pliku."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Decode size"
+msgstr "Rozmiar dekodowania"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Automatic"
+msgstr "Automatycznie"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Half"
+msgstr "Połowa"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Quarter"
+msgstr "Ćwierć"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Eighth"
+msgstr "Jedna ósma"

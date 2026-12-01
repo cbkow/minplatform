@@ -4743,3 +4743,28 @@ msgstr "Залишати кадри інших програм на GPU"
 msgctxt "LeftRail"
 msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
 msgstr "Кліп, який читається через іншу програму, залишається на відеокарті, якщо ця програма декодує на ній: швидше й без витрат пам’яті. Вимкніть, якщо такі кліпи працюють неправильно. Діє з наступного завантаження файлу."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Decode size"
+msgstr "Розмір декодування"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Automatic"
+msgstr "Автоматично"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Half"
+msgstr "Половина"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Quarter"
+msgstr "Чверть"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Eighth"
+msgstr "Одна восьма"

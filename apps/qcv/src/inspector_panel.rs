@@ -23,7 +23,8 @@ pub enum Cmd { /// the image-sequence card's chips (QCView `ImageSequenceInspect
     FrameRate(f64), Stride(i32), /// an EXR layer tile
     Layer(String), /// the path actions (QCView's File card + Linked Projects): copy the text, reveal / open the path
     Copy(String), Reveal(String), Open(String), Range(RangeOverride), Transfer(TransferOverride), /// a remote sequence's View (row 625)
-    SourceView(qcv_project::SourceView), /// the provider's own panel of the clip's settings
+    SourceView(qcv_project::SourceView), /// a remote sequence's decode size: a scale its provider offers, 0 = automatic
+    DecodeSize(u32), /// the provider's own panel of the clip's settings
     SourceSettings, Routing(RoutingMode), Origin(String), Par(Par), Rotation(Option<u16>) }
 
 /// What the Inspector shows for a live item (the shell gathers it from the feed and its audio reader).
@@ -62,7 +63,7 @@ pub struct InspectorPanel {
     pending_v: Option<(String, VideoMetadata)>, pending_a: Option<(String, AdobeMetadata)>,
     peaks: [f32; 16], channels: usize,
     range: RangeOverride, transfer: TransferOverride, /// a remote sequence's View, and - where its provider offers a display rendering - (shown as that now, held at Linear by colour management)
-    source_view: qcv_project::SourceView, source_state: Option<(bool, bool)>, routing: RoutingMode, origin: Option<String>,
+    source_view: qcv_project::SourceView, source_state: Option<(bool, bool)>, /** the loaded remote sequence's decode size as chosen (0: automatic) */ decode_pick: u32, routing: RoutingMode, origin: Option<String>,
     /// the presenter's geometry choices + the dims it fits with (the Display row tracks what the viewport shows)
     geometry: Geometry, display_dims: (u32, u32),
     /// the stored dims (the DAR ↔ PAR conversion needs them)
@@ -135,7 +136,7 @@ impl InspectorPanel {
     pub fn new() -> InspectorPanel {
         let g = |title| Group { section: Section::new(tr(title), true), items: vec![], rects: vec![], shown: true };
         InspectorPanel { groups: vec![g("File"), g("Video"), g("Geometry"), g("Color"), g("Audio"), g("Timecode"), g("Linked Projects"), g("Image Sequence"), g("Source")], seq_shape: None, seq_fill: (-1, -1), seq_layers: Default::default(), layer_thumbs: Default::default(), layer_raw: Default::default(), layer_rx: None, tooltips: min_ui::Tooltips::default(), hero_key: String::new(), live_key: String::new(), hero_raw: None, hero_gen: u64::MAX, hero: None, hero_rx: None, path: String::new(), size_bytes: None, vmeta: None, ameta: None, pending_v: None, pending_a: None, peaks: [0.0; 16], channels: 0,
-            range: RangeOverride::Auto, transfer: TransferOverride::Auto, source_view: Default::default(), source_state: None, routing: RoutingMode::Auto, origin: None, geometry: Geometry::default(), display_dims: (0, 0), storage: (0, 0), height: 0.0, dirty_model: true }
+            range: RangeOverride::Auto, transfer: TransferOverride::Auto, source_view: Default::default(), source_state: None, decode_pick: 0, routing: RoutingMode::Auto, origin: None, geometry: Geometry::default(), display_dims: (0, 0), storage: (0, 0), height: 0.0, dirty_model: true }
     }
     /// The extractor's result for `path` (the service delivers it after the open).
     pub fn set_video_meta(&mut self, path: &str, m: VideoMetadata) { self.pending_v = Some((path.to_string(), m)); self.dirty_model = true; }
@@ -145,6 +146,7 @@ impl InspectorPanel {
     /// Refill from the Transport when something it shows changed; the meters read every frame.
     /// The loaded clip's Transfer override (engine-level; the shell sets it from the project item and from the chips).
     /// The loaded remote sequence's View and its state (None: not such a clip, or its provider offers one encoding).
+    pub fn set_decode_pick(&mut self, scale: u32) { if scale != self.decode_pick { self.decode_pick = scale; self.dirty_model = true; } }
     pub fn set_source_view(&mut self, v: qcv_project::SourceView, state: Option<(bool, bool)>) { if v != self.source_view || state != self.source_state { self.source_view = v; self.source_state = state; self.dirty_model = true; } }
     /// The hero picture is made again (the clip's source settings changed).
     pub fn redo_hero(&mut self) { self.hero_key.clear(); }
@@ -466,6 +468,16 @@ impl InspectorPanel {
             source.push(row("Read by", r.provider.clone(), false));
             if !r.facts.camera.is_empty() { source.push(row("Camera", r.facts.camera.clone(), false)); }
             for (k, v) in &r.facts.metadata { if !v.is_empty() { source.push(Item::Row(Row { label: k.clone(), value: v.clone(), note: String::new(), mono: false, warn: false })); } }
+            // the size frames are decoded at: automatic (what the picture on screen needs), or one of the provider's
+            let scales = r.scales();
+            if scales.len() > 1 {
+                let name = |s: u32| match s { 1 => "Full".to_string(), 2 => "Half".to_string(), 4 => "Quarter".to_string(), 8 => "Eighth".to_string(), n => format!("1/{n}") };
+                let mut opts: Vec<(String, String)> = vec![("0".into(), "Automatic".into())];
+                opts.extend(scales.iter().map(|s| (s.to_string(), name(*s))));
+                let refs: Vec<(&str, &str)> = opts.iter().map(|(k, l)| (k.as_str(), l.as_str())).collect();
+                let key = if scales.contains(&self.decode_pick) { self.decode_pick.to_string() } else { "0".to_string() };
+                source.push(chips("Decode size", &refs, &key));
+            }
             source.push(actions(vec![("sliders-horizontal", "Source settings…", true, "", Cmd::SourceSettings)]));
         }
         let is_remote = !source.is_empty();
@@ -572,6 +584,7 @@ impl InspectorPanel {
                         "Range" => cmds.push(Cmd::Range(match key { "full" => RangeOverride::Full, "limited" => RangeOverride::Limited, _ => RangeOverride::Auto })),
                         "Transfer" => { let t = match key { "sdr" => TransferOverride::SdrRec709, "pq2020" => TransferOverride::Pq2020, "pqp3" => TransferOverride::PqP3D65, "hlg" => TransferOverride::Hlg, "linear" => TransferOverride::Linear, _ => TransferOverride::Auto }; self.transfer = t; cmds.push(Cmd::Transfer(t)); }
                         "View" => { let v = match key { "video" => qcv_project::SourceView::Video, "linear" => qcv_project::SourceView::Linear, _ => qcv_project::SourceView::Auto }; self.source_view = v; cmds.push(Cmd::SourceView(v)); }
+                        "Decode size" => { let s = key.parse::<u32>().unwrap_or(0); self.decode_pick = s; cmds.push(Cmd::DecodeSize(s)); }
                         "Mix" => cmds.push(Cmd::Routing(match key { "5.1" => RoutingMode::Downmix5_1, "7-8" => RoutingMode::Stereo7_8, _ => RoutingMode::Auto })),
                         "Origin" => { self.origin = Some(key.to_string()); cmds.push(Cmd::Origin(key.to_string())); }
                         "Aspect" => cmds.push(Cmd::Par(match key { "detected" => Par::Detected, "custom" => match self.geometry.par { Par::Custom(n, d) => Par::Custom(n, d), _ => Par::Custom(1, 1) }, _ => Par::Square })),

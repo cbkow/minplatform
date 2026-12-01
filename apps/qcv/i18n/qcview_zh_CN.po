@@ -4727,3 +4727,28 @@ msgstr "将其他程序的帧保留在 GPU 上"
 msgctxt "LeftRail"
 msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
 msgstr "通过其他程序读取的片段，在该程序使用显卡解码时会保留在显卡上：更快，且不占用内存。如果此类片段出现问题，请关闭。下次载入文件时生效。"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Decode size"
+msgstr "解码尺寸"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Automatic"
+msgstr "自动"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Half"
+msgstr "一半"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Quarter"
+msgstr "四分之一"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Eighth"
+msgstr "八分之一"

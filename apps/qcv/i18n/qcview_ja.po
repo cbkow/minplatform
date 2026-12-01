@@ -4727,3 +4727,28 @@ msgstr "他のプログラムのフレームをGPU上に保持"
 msgctxt "LeftRail"
 msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
 msgstr "他のプログラム経由で読み込むクリップは、そのプログラムがGPUでデコードする場合、グラフィックカード上に留まります。高速で、メモリを使いません。問題がある場合はオフにしてください。次回のファイル読み込みから適用されます。"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Decode size"
+msgstr "デコードサイズ"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Automatic"
+msgstr "自動"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Half"
+msgstr "1/2"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Quarter"
+msgstr "1/4"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Eighth"
+msgstr "1/8"

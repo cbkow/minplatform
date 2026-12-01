@@ -87,6 +87,10 @@ pub struct ClipFacts {
     pub sound: Option<SoundFacts>,
     pub camera: String,
     pub metadata: Vec<(String, String)>,
+    /// The width of a pixel over its height as recorded (an anamorphic squeeze), as a fraction. Left out when the
+    /// pixels are square or the source does not say. The frames are in recorded pixels whatever it says: a host
+    /// stretches the picture when it shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub pixel_aspect: Option<(u32, u32)>,
     pub picture: Picture,
 }
 

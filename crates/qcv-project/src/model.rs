@@ -50,6 +50,9 @@ pub struct MediaItem {
     pub id: String, pub name: String, pub path: String, pub media_type: MediaType, pub duration: f64, pub has_audio: bool, pub thumbnail_path: String,
     pub range: InOutRange, pub image_seq: ImageSequenceData, pub playlist: PlaylistData, pub video: VideoMetadata, pub adobe: AdobeMetadata,
     pub video_range_override: VideoRange, pub transfer_override: TransferOverride, pub source_view: SourceView, pub pixel_aspect_mode: PixelAspectMode, pub custom_par_num: i32, pub custom_par_den: i32,
+    /// A remote sequence's decode size as the user chose it: the scale (1 full, 2 half, 4 a quarter ...), 0 = automatic
+    /// (the smallest that covers the picture on screen).
+    pub decode_scale: u32,
     /// −1 = Auto (follow the detected display matrix)
     pub rotation_override: i32, pub audio_routing_mode: AudioRoutingMode,
     /// the colour pins (opaque maps, carried as saved)
@@ -59,7 +62,7 @@ pub struct MediaItem {
     pub load_failed: bool,
 }
 impl Default for MediaItem {
-    fn default() -> Self { MediaItem { id: String::new(), name: String::new(), path: String::new(), media_type: MediaType::Video, duration: 0.0, has_audio: false, thumbnail_path: String::new(), range: InOutRange::default(), image_seq: ImageSequenceData::default(), playlist: PlaylistData::default(), video: VideoMetadata::default(), adobe: AdobeMetadata::default(), video_range_override: VideoRange::Auto, transfer_override: TransferOverride::Auto, source_view: SourceView::Auto, pixel_aspect_mode: PixelAspectMode::Square, custom_par_num: 1, custom_par_den: 1, rotation_override: -1, audio_routing_mode: AudioRoutingMode::Auto, ocio_clip: Default::default(), min_color_clip: Default::default(), dual_pair: DualPairData::default(), load_failed: false } }
+    fn default() -> Self { MediaItem { id: String::new(), name: String::new(), path: String::new(), media_type: MediaType::Video, duration: 0.0, has_audio: false, thumbnail_path: String::new(), range: InOutRange::default(), image_seq: ImageSequenceData::default(), playlist: PlaylistData::default(), video: VideoMetadata::default(), adobe: AdobeMetadata::default(), video_range_override: VideoRange::Auto, transfer_override: TransferOverride::Auto, source_view: SourceView::Auto, pixel_aspect_mode: PixelAspectMode::Square, custom_par_num: 1, custom_par_den: 1, decode_scale: 0, rotation_override: -1, audio_routing_mode: AudioRoutingMode::Auto, ocio_clip: Default::default(), min_color_clip: Default::default(), dual_pair: DualPairData::default(), load_failed: false } }
 }
 
 /// QCView `ProjectBin`: a fixed shell that accepts one type; items are referenced by id.

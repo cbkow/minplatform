@@ -150,7 +150,9 @@ impl ProjectManager {
             return (Some(e.id.clone()), probes)
         }
         let t = match extensions::kind_for_path(&abs) { extensions::Kind::Audio => MediaType::Audio, extensions::Kind::Image => MediaType::Image, extensions::Kind::Remote => MediaType::RemoteSequence /* no probe: FFmpeg does not read it, its facts come with the open */, _ => MediaType::Video };
-        let item = MediaItem { id: new_uuid(), name: Path::new(&abs).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), path: abs.clone(), media_type: t, ..Default::default() };
+        let item = MediaItem { id: new_uuid(), name: Path::new(&abs).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), path: abs.clone(), media_type: t,
+            // (a provider may state its clip's pixel aspect - an anamorphic squeeze: such clips start as Detected)
+            pixel_aspect_mode: if t == MediaType::RemoteSequence { PixelAspectMode::Detected } else { PixelAspectMode::Square }, ..Default::default() };
         let id = item.id.clone();
         self.pool.push(item); self.route(&id, t); self.mark_dirty();
         let probes = if matches!(t, MediaType::Video | MediaType::Audio | MediaType::RemoteSequence /* its provider states what FFmpeg does not find */) { vec![Probe::FullVideo(id.clone(), abs.clone()), Probe::Adobe(id.clone(), abs)] } else { vec![] };
@@ -309,6 +311,7 @@ impl ProjectManager {
     pub fn set_color_clip(&mut self, id: &str, ocio: serde_json::Map<String, serde_json::Value>, min_color: serde_json::Map<String, serde_json::Value>) -> bool {
         self.edit(id, |m| if m.ocio_clip != ocio || m.min_color_clip != min_color { m.ocio_clip = ocio.clone(); m.min_color_clip = min_color.clone(); true } else { false })
     }
+    pub fn set_decode_scale(&mut self, id: &str, scale: u32) -> bool { self.edit(id, |m| if m.decode_scale != scale { m.decode_scale = scale; true } else { false }) }
     pub fn set_source_view(&mut self, id: &str, v: SourceView) -> bool { self.edit(id, |m| if m.source_view != v { m.source_view = v; true } else { false }) }
     pub fn set_transfer_override(&mut self, id: &str, t: TransferOverride) -> bool { self.edit(id, |m| if m.transfer_override != t { m.transfer_override = t; true } else { false }) }
     /// QCView `setPixelAspect(item, mode, num, den)`: Custom keeps the given ratio; the others keep the stored custom ratio.

@@ -106,7 +106,7 @@ a sample frame. `sound-done` states how many sample frames were written, fewer t
 | `t` | Fields |
 |---|---|
 | `hello` | `version`, `provider`, `decoders` (names, for the log), `page` |
-| `clip` | `id`, `clip` (the number to name it by), `width`, `height`, `rate` (`[numerator, denominator]`), `frames`, `timecode` (of frame 0), `timecode_base_frame`, `drop_frame`, `sound` (`bits`, `channels`, `rate`, `samples`; or null), `camera`, `metadata` (a list of `[key, value]`), `picture` |
+| `clip` | `id`, `clip` (the number to name it by), `width`, `height`, `rate` (`[numerator, denominator]`), `frames`, `timecode` (of frame 0), `timecode_base_frame`, `drop_frame`, `sound` (`bits`, `channels`, `rate`, `samples`; or null), `camera`, `metadata` (a list of `[key, value]`), `pixel_aspect` (optional, `[numerator, denominator]`), `picture` |
 | `attached`, `detached` | `id`, `block` |
 | `frame-done` | `id`, `result` (`made`, `dropped`, `failed`), `width`, `height`, `message` (when failed) |
 | `sound-done` | `id`, `samples` |
@@ -120,6 +120,11 @@ a sample frame. `sound-done` states how many sample frames were written, fewer t
 this clip was opened with), `gamuts` (those an `open` may ask for: `rec2020`, `rec709`, `p3-d65`, `aces-ap0`,
 `aces-ap1`, `camera`), `encodings` (those an `open` may ask for; `scene-linear` alone when left out), and `sizes`: for
 each `scale` its `width`, `height` and the `bytes` a slot must have.
+
+**`pixel_aspect`** in a `clip` answer is the width of a pixel over its height as the clip was recorded, for
+sources shot through an anamorphic lens: `[2, 1]` for a 2x squeeze. It is left out when the pixels are square or the
+source does not say. Frames are always in recorded pixels; a host that knows the field stretches the picture when it
+shows it, and one that does not shows it as it is.
 
 **The encoding `display`** is the provider's own rendering of the clip for a standard screen: Rec.709 primaries,
 values between 0 and 1 that are shown as they are, with no further curve. An `open` that asks for it names no gamut

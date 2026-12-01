@@ -1082,18 +1082,21 @@ impl App {
             let (cw, ch) = g.presenter.engine.content_rect().map(|(_, _, w, h)| (w, h)).unwrap_or((0, 0));
             let side_by_side = g.presenter.engine.dual().is_some_and(|d| d.mode == min_present::dual::CompareMode::SideBySide);
             let inspected = if self.dual.is_some() && g.dual_bars.target == qcv_player::Side::B { 1 } else { 0 };
-            let mut inspector_state = (qcv_project::SourceView::Auto, None);
+            let mut inspector_state = (qcv_project::SourceView::Auto, None); let mut inspector_pick = 0;
             for slot in 0..2 {
                 let p = match self.dual.as_ref() { Some(d) => d.side(if slot == 0 { qcv_player::Side::A } else { qcv_player::Side::B }), None if slot == 0 => self.player.as_ref(), None => None };
                 let Some((p, r)) = p.and_then(|p| p.decoder().as_remote().map(|r| (p, r))) else { continue };
                 let id = if slot == 0 { self.loaded_item.clone() } else { self.project.b_source_media_id().to_string() };
                 let view = self.project.item(&id).map(|m| m.source_view).unwrap_or_default();
+                let pick = self.project.item(&id).map(|m| m.decode_scale).unwrap_or(0);
+                r.set_scale_pick(pick);
+                if slot == inspected { inspector_pick = pick; }
                 let (i, cw) = (p.info(), if side_by_side { cw / 2 } else { cw });
                 if cw > 0 { r.set_view(if i.height > 0 { cw.min((ch as u64 * i.width as u64 / i.height as u64) as u32) } else { cw }); }
                 r.set_display(source_display(on, wide, view));
                 if slot == inspected { inspector_state = (view, r.offers_display().then(|| (r.display(), on))); }
             }
-            g.inspector.set_source_view(inspector_state.0, inspector_state.1);
+            g.inspector.set_source_view(inspector_state.0, inspector_state.1); g.inspector.set_decode_pick(inspector_pick);
             if let Some(p) = self.player.as_ref() {
                 if p.decoder().as_remote().is_some() && g.thumbs.key() != p.thumb_key() { g.thumbs.on_open(p); }
                 // its settings changed in the provider's panel: the frames come anew by themselves, the thumbnails are made again
@@ -1636,6 +1639,7 @@ impl App {
                     inspector_panel::Cmd::Stride(s) => { if let Some(c) = self.player.as_ref().and_then(|p| p.decoder().as_sequence()) { c.cache().set_stride(s); } if !self.loaded_item.is_empty() { let id = self.loaded_item.clone(); self.project.set_image_seq_cache_stride(&id, s); } g.ui_dirty = true; }
                     inspector_panel::Cmd::Range(r) => { if let Some(p) = insp_transport(&mut self.dual, &mut self.player, slot) { p.set_range_override(r); if !p.is_playing() { let f = p.current_frame(); p.seek_to_frame(f); } } if !target_id.is_empty() { let id = target_id.clone(); self.project.set_video_range_override(&id, match r { qcv_player::RangeOverride::Full => qcv_project::VideoRange::Full, qcv_player::RangeOverride::Limited => qcv_project::VideoRange::Limited, _ => qcv_project::VideoRange::Auto }); } }   // QCView: "applies on the next seek or play" — paused, re-decode the frame on screen
                     inspector_panel::Cmd::SourceSettings => { if let Some(r) = insp_transport(&mut self.dual, &mut self.player, slot).and_then(|p| p.decoder().as_remote()) { r.show_settings(); } }
+                    inspector_panel::Cmd::DecodeSize(s) => { if !target_id.is_empty() { let id = target_id.clone(); self.project.set_decode_scale(&id, s); } g.ui_dirty = true; }
                     inspector_panel::Cmd::SourceView(v) => { if !target_id.is_empty() { let id = target_id.clone(); self.project.set_source_view(&id, v); } g.ui_dirty = true; }
                     inspector_panel::Cmd::Transfer(t) => { if let Some(en) = color::slot_engine(g, slot, dual_on) { en.set_transfer_override(transfer_choice(t)); } g.content_set = None; if !target_id.is_empty() { let id = target_id.clone(); self.project.set_transfer_override(&id, t); } }
                     inspector_panel::Cmd::Routing(m) => { if let Some(au) = self.live.as_mut().and_then(|l| l.audio.as_mut()) { au.set_routing_mode(m); g.inspector.set_routing(m); } if dual_on { if let Some(au) = self.side_live[slot.min(1)].as_mut().and_then(|l| l.audio.as_mut()) { au.set_routing_mode(m); } } if let Some(p) = insp_transport(&mut self.dual, &mut self.player, slot) { p.audio.set_routing_mode(m); } if !target_id.is_empty() { let id = target_id.clone(); self.project.set_audio_routing_mode(&id, match m { qcv_player::RoutingMode::Downmix5_1 => qcv_project::AudioRoutingMode::Downmix5_1, qcv_player::RoutingMode::Stereo7_8 => qcv_project::AudioRoutingMode::Stereo7_8, _ => qcv_project::AudioRoutingMode::Auto }); } }

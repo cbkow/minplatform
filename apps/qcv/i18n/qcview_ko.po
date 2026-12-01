@@ -4727,3 +4727,28 @@ msgstr "다른 프로그램의 프레임을 GPU에 유지"
 msgctxt "LeftRail"
 msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
 msgstr "다른 프로그램을 통해 읽는 클립은 그 프로그램이 GPU에서 디코딩할 때 그래픽 카드에 그대로 남습니다. 더 빠르고 메모리를 쓰지 않습니다. 이런 클립에 문제가 있으면 끄십시오. 다음 파일을 불러올 때 적용됩니다."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Decode size"
+msgstr "디코딩 크기"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Automatic"
+msgstr "자동"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Half"
+msgstr "1/2"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Quarter"
+msgstr "1/4"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Eighth"
+msgstr "1/8"

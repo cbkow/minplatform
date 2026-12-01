@@ -4735,3 +4735,28 @@ msgstr "Mantieni sulla GPU i fotogrammi di altri programmi"
 msgctxt "LeftRail"
 msgid "A clip read through another program stays on the graphics card when that program decodes there: faster, and it takes no memory. Turn off if such clips misbehave. Applies on the next file load."
 msgstr "Una clip letta tramite un altro programma resta sulla scheda grafica quando quel programma decodifica lì: più veloce e senza occupare memoria. Disattiva se queste clip danno problemi. Si applica al prossimo caricamento di un file."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Decode size"
+msgstr "Dimensione di decodifica"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Automatic"
+msgstr "Automatico"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Half"
+msgstr "Metà"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Quarter"
+msgstr "Un quarto"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "InspectorPanel"
+msgid "Eighth"
+msgstr "Un ottavo"

@@ -62,6 +62,8 @@ fn main() -> std::io::Result<()> {
                 let (clip, gamut) = (next, if display { "rec709".to_string() } else { gamut.unwrap_or_else(|| "rec2020".into()) });
                 next += 1; clips.insert(clip, display);
                 say(&ToHost::Clip(ClipFacts { id, clip, width: W, height: H, rate: (24, 1), frames: FRAMES, timecode: "01:00:00:00".into(), timecode_base_frame: 24, drop_frame: false, sound: None, camera: String::new(), metadata: vec![("Pattern".into(), "a ramp and a bar".into())],
+                    // (PATTERN_PIXEL_ASPECT=2/1: a clip that says it was shot through an anamorphic lens)
+                    pixel_aspect: std::env::var("PATTERN_PIXEL_ASPECT").ok().and_then(|v| { let (n, d) = v.split_once('/')?; Some((n.trim().parse().ok()?, d.trim().parse().ok()?)) }),
                     picture: Picture { format: FORMAT.into(), encoding: if display { "display" } else { ENCODING }.into(), gamut, gamuts: GAMUTS.iter().map(|g| g.to_string()).collect(), encodings: vec![ENCODING.into(), "display".into()], sizes } }))?
             }
             // a block on the GPU: opened by its name on the adapter the host says it is on

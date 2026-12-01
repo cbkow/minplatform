@@ -212,6 +212,8 @@ struct Window {
 struct Shared { window: Mutex<Window>, wake: Mutex<Sender<Ev>>, stop: AtomicBool, dead: AtomicBool, why: Mutex<String>,
     /// the picture's width on screen in pixels, as the viewer said last (0: not said)
     view: AtomicU32,
+    /// the scale the user chose for this clip (0: none - the size follows the picture on screen)
+    pick: AtomicU32,
     /// the frames were thrown away (another size): the one on screen is to be handed out again
     redo: AtomicBool,
     /// the size frames are asked at now, as (width, height)
@@ -241,8 +243,10 @@ enum Px { Memory(Arc<SlotBytes>), Gpu(Arc<GpuPlanes>) }
 
 /// Scene-linear Rec.2020, or the display rendering: Rec.709 values shown as they are (tagged sRGB, which the presenter
 /// shows as stored).
-fn meta(display: bool) -> ColorMeta {
-    ColorMeta { matrix: Matrix::Identity, range: Range::Full, transfer: if display { Transfer::Srgb } else { Transfer::Linear }, primaries: if display { Primaries::Bt709 } else { Primaries::Bt2020 }, bit_depth: 16, chroma: Chroma::Rgb, range_forced: false, rotation: 0, sar: (1, 1), mastering: None, raw: None }
+/// The pixel aspect a provider states for the clip (an anamorphic squeeze); square when it says none, or nonsense.
+fn sar(facts: &ClipFacts) -> (u32, u32) { match facts.pixel_aspect { Some((n, d)) if n > 0 && d > 0 && n <= 8 * d && d <= 8 * n => (n, d), _ => (1, 1) } }
+fn meta(display: bool, sar: (u32, u32)) -> ColorMeta {
+    ColorMeta { matrix: Matrix::Identity, range: Range::Full, transfer: if display { Transfer::Srgb } else { Transfer::Linear }, primaries: if display { Primaries::Bt709 } else { Primaries::Bt2020 }, bit_depth: 16, chroma: Chroma::Rgb, range_forced: false, rotation: 0, sar: (sar.0 as _, sar.1 as _), mastering: None, raw: None }
 }
 
 impl RemoteDecoder {
@@ -265,10 +269,10 @@ impl RemoteDecoder {
         let (frames, rate) = (facts.frames.min(i32::MAX as u64) as i32, (facts.rate.0.max(1) as i32, facts.rate.1.max(1) as i32));
         let fps = rate.0 as f64 / rate.1 as f64;
         let info = SessionInfo { width: facts.width, height: facts.height, frame_count: frames, codec_name: described.name.clone(), codec_short: "remote".into(), pix_fmt: "rgbaf16le".into(), hw_accel: String::new(),
-            source_timecode: (!facts.timecode.is_empty()).then(|| facts.timecode.clone()), drop_frame: facts.drop_frame, time_base: (rate.1, rate.0), frame_rate: rate, intra_only: true, meta: meta(display), duration_secs: frames as f64 / fps, tags: Default::default() };
+            source_timecode: (!facts.timecode.is_empty()).then(|| facts.timecode.clone()), drop_frame: facts.drop_frame, time_base: (rate.1, rate.0), frame_rate: rate, intra_only: true, meta: meta(display, sar(&facts)), duration_secs: frames as f64 / fps, tags: Default::default() };
         let index = Arc::new(FrameIndex::new(rate.1, rate.0, rate.0, rate.1, frames, true));
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared { window: Mutex::new(Window { block, card, pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display), clip: AtomicU32::new(facts.clip), stale: AtomicBool::new(false), settings: AtomicU32::new(0) });
+        let shared = Arc::new(Shared { window: Mutex::new(Window { block, card, pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), pick: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display), clip: AtomicU32::new(facts.clip), stale: AtomicBool::new(false), settings: AtomicU32::new(0) });
         let job = Worker { hub, clip: facts.clip, block: number, scale: size.scale, frames, slots, behind: behind.clamp(0, slots as i32 / 4), shared: shared.clone(), tx, rx, flying: HashMap::new(), free: (0..slots).rev().collect(),
             sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, turning: None, who: described.name.clone(), path: path.to_string(), display, up };
         job.listen();
@@ -297,6 +301,10 @@ impl RemoteDecoder {
     /// The picture is `width` pixels wide on screen: frames are asked at the smallest size that covers it. A change is
     /// taken up once it has held for a moment (a window being dragged to a new size asks for nothing on the way).
     pub fn set_view(&self, width: u32) { self.shared.view.store(width, Release) }
+    /// The decode size the user chose for this clip: a scale the clip offers (see `scales`), or 0 for the automatic one.
+    pub fn set_scale_pick(&self, scale: u32) { if self.shared.pick.swap(scale, AcqRel) != scale { let _ = self.shared.wake.lock().unwrap().send(Ev::Wake); } }
+    /// The scales this clip can be decoded at, largest picture first.
+    pub fn scales(&self) -> Vec<u32> { let mut v: Vec<u32> = self.facts.picture.sizes.iter().map(|s| s.scale).collect(); v.sort_unstable(); v.dedup(); v }
     /// Whether the provider offers its own rendering for a standard screen beside scene-linear light.
     pub fn offers_display(&self) -> bool { self.facts.picture.encodings.iter().any(|e| e == "display") }
     /// Frames as the provider's display rendering (Rec.709, shown as they are) or as scene-linear Rec.2020: the clip is
@@ -320,7 +328,7 @@ impl RemoteDecoder {
             let (row, pitch) = (w * 8, (w * 8).div_ceil(256) * 256);
             let (src, mut rows) = (unsafe { std::slice::from_raw_parts(block.slot(0), row * h) }, vec![0u8; pitch * h]);
             for y in 0..h { rows[y * pitch..y * pitch + row].copy_from_slice(&src[y * row..(y + 1) * row]) }
-            Some(Frame { width, height, pixels: Pixels::Planar { planes: vec![Plane::owned(rows, width, height, pitch as u32)], layout: PlanarLayout::RgbaF16 { premultiplied: true } }, meta: meta(display) })
+            Some(Frame { width, height, pixels: Pixels::Planar { planes: vec![Plane::owned(rows, width, height, pitch as u32)], layout: PlanarLayout::RgbaF16 { premultiplied: true } }, meta: meta(display, sar(&self.facts)) })
         } else { None };
         // (no answer from a provider still running: the memory is kept rather than pulled from under it)
         if self.hub.call(|id| ToProvider::Detach { id, block: number }, Duration::from_secs(5)).is_none() && self.hub.alive.load(Acquire) { std::mem::forget(block) }
@@ -369,7 +377,7 @@ impl RemoteDecoder {
                 Pixels::Planar { planes: vec![plane], layout: PlanarLayout::RgbaF16 { premultiplied: true } }
             }
         };
-        let frame = Frame { width: p.w, height: p.h, pixels, meta: meta(p.display) };
+        let frame = Frame { width: p.w, height: p.h, pixels, meta: meta(p.display, sar(&self.facts)) };
         FrameHandle { frame, pts: p.f as i64, pts_us: if self.fps > 0.0 { (p.f as f64 / self.fps * 1e6) as i64 } else { 0 }, frame_no: p.f, keyframe: true, decode_ms: 0.0 }
     }
     fn landed(&self, p: FrameParts) -> Option<FrameHandle> {
@@ -453,7 +461,10 @@ impl Worker {
     /// screen reads it and the provider has not said it is done with it.
     fn follow_view(&mut self) {
         let (view, display) = (self.shared.view.load(Acquire), self.shared.want_display.load(Acquire));
-        let Some(want) = (if view == 0 { self.sizes.iter().find(|s| s.scale == self.scale).cloned() } else { Some(size_for(&self.sizes, view)) }) else { return };
+        let pick = self.shared.pick.load(Acquire);
+        // (a size the user chose stands, whatever the picture measures on screen; one the clip does not offer is no choice)
+        let chosen = if pick == 0 { None } else { self.sizes.iter().find(|s| s.scale == pick).cloned() };
+        let Some(want) = chosen.or_else(|| if view == 0 { self.sizes.iter().find(|s| s.scale == self.scale).cloned() } else { Some(size_for(&self.sizes, view)) }) else { return };
         // (its settings changed at the provider: the frames made so far are thrown away, at once)
         let stale = self.shared.stale.swap(false, AcqRel);
         if display == self.display && !stale {
