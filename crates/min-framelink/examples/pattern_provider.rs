@@ -76,7 +76,9 @@ fn main() -> std::io::Result<()> {
                 say(&ToHost::Clip(ClipFacts { id, clip, width: W, height: H, rate: (24, 1), frames: FRAMES, timecode: "01:00:00:00".into(), timecode_base_frame: 24, drop_frame: false, sound: None, camera: String::new(), metadata: vec![("Pattern".into(), "a ramp and a bar".into())],
                     // (PATTERN_PIXEL_ASPECT=2/1: a clip that says it was shot through an anamorphic lens)
                     pixel_aspect: std::env::var("PATTERN_PIXEL_ASPECT").ok().and_then(|v| { let (n, d) = v.split_once('/')?; Some((n.trim().parse().ok()?, d.trim().parse().ok()?)) }),
-                    picture: Picture { format: FORMAT.into(), encoding: if display { "display" } else { ENCODING }.into(), gamut, gamuts: GAMUTS.iter().map(|g| g.to_string()).collect(), encodings: vec![ENCODING.into(), "display".into()], sizes } }))?
+                    picture: Picture { format: FORMAT.into(), encoding: if display { "display" } else { ENCODING }.into(), gamut, gamuts: GAMUTS.iter().map(|g| g.to_string()).collect(), encodings: vec![ENCODING.into(), "display".into()], sizes,
+                        // (PATTERN_SUGGESTED_SCALE=4: a source that would rather be decoded small)
+                        suggested_scale: std::env::var("PATTERN_SUGGESTED_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0) } }))?
             }
             // a block on the GPU: opened by its name on the adapter the host says it is on
             #[cfg(windows)]

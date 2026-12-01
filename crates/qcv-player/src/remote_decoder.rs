@@ -311,6 +311,8 @@ impl RemoteDecoder {
     pub fn set_view(&self, width: u32) { self.shared.view.store(width, Release) }
     /// The decode size the user chose for this clip: a scale the clip offers (see `scales`), or 0 for the automatic one.
     pub fn set_scale_pick(&self, scale: u32) { if self.shared.pick.swap(scale, AcqRel) != scale { let _ = self.shared.wake.lock().unwrap().send(Ev::Wake); } }
+    /// The scale the provider would start this clip at (0: it names none, or one the clip does not offer).
+    pub fn suggested_scale(&self) -> u32 { let s = self.facts.picture.suggested_scale; if self.facts.picture.sizes.iter().any(|z| z.scale == s) { s } else { 0 } }
     /// The scales this clip can be decoded at, largest picture first.
     pub fn scales(&self) -> Vec<u32> { let mut v: Vec<u32> = self.facts.picture.sizes.iter().map(|s| s.scale).collect(); v.sort_unstable(); v.dedup(); v }
     /// Whether the provider offers its own rendering for a standard screen beside scene-linear light.

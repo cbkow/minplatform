@@ -45,6 +45,9 @@ pub struct DualPairData { pub media_id_a: String, pub media_id_b: String, pub ma
     pub clips_a: Vec<serde_json::Value>, pub clips_b: Vec<serde_json::Value>, pub in_point: i32, pub out_point: i32 }
 impl Default for DualPairData { fn default() -> Self { DualPairData { media_id_a: String::new(), media_id_b: String::new(), master_fps: 24.0, master_duration: 0.0, clips_a: vec![], clips_b: vec![], in_point: -1, out_point: -1 } } }
 
+/// `MediaItem::decode_scale` of a remote sequence nobody has chosen a size for: the one its provider suggests
+/// (automatic where it suggests none).
+pub const DECODE_SUGGESTED: u32 = u32::MAX;
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaItem {
     pub id: String, pub name: String, pub path: String, pub media_type: MediaType, pub duration: f64, pub has_audio: bool, pub thumbnail_path: String,
@@ -52,7 +55,7 @@ pub struct MediaItem {
     pub video_range_override: VideoRange, pub transfer_override: TransferOverride, pub source_view: SourceView, pub pixel_aspect_mode: PixelAspectMode, pub custom_par_num: i32, pub custom_par_den: i32,
     /// A remote sequence's decode size as the user chose it: the scale (1 full, 2 half, 4 a quarter ...), 0 = automatic
     /// (the smallest that covers the picture on screen).
-    pub decode_scale: u32,
+    pub decode_scale: u32,   // 0 automatic, a scale, or DECODE_SUGGESTED
     /// −1 = Auto (follow the detected display matrix)
     pub rotation_override: i32, pub audio_routing_mode: AudioRoutingMode,
     /// the colour pins (opaque maps, carried as saved)

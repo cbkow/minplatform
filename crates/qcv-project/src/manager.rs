@@ -152,7 +152,9 @@ impl ProjectManager {
         let t = match extensions::kind_for_path(&abs) { extensions::Kind::Audio => MediaType::Audio, extensions::Kind::Image => MediaType::Image, extensions::Kind::Remote => MediaType::RemoteSequence /* no probe: FFmpeg does not read it, its facts come with the open */, _ => MediaType::Video };
         let item = MediaItem { id: new_uuid(), name: Path::new(&abs).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), path: abs.clone(), media_type: t,
             // (a provider may state its clip's pixel aspect - an anamorphic squeeze: such clips start as Detected)
-            pixel_aspect_mode: if t == MediaType::RemoteSequence { PixelAspectMode::Detected } else { PixelAspectMode::Square }, ..Default::default() };
+            pixel_aspect_mode: if t == MediaType::RemoteSequence { PixelAspectMode::Detected } else { PixelAspectMode::Square },
+            // (a new remote sequence starts at the size its provider suggests, row 637)
+            decode_scale: if t == MediaType::RemoteSequence { crate::model::DECODE_SUGGESTED } else { 0 }, ..Default::default() };
         let id = item.id.clone();
         self.pool.push(item); self.route(&id, t); self.mark_dirty();
         let probes = if matches!(t, MediaType::Video | MediaType::Audio | MediaType::RemoteSequence /* its provider states what FFmpeg does not find */) { vec![Probe::FullVideo(id.clone(), abs.clone()), Probe::Adobe(id.clone(), abs)] } else { vec![] };

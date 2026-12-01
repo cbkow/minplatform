@@ -1088,7 +1088,7 @@ impl App {
                 let Some((p, r)) = p.and_then(|p| p.decoder().as_remote().map(|r| (p, r))) else { continue };
                 let id = if slot == 0 { self.loaded_item.clone() } else { self.project.b_source_media_id().to_string() };
                 let view = self.project.item(&id).map(|m| m.source_view).unwrap_or_default();
-                let pick = self.project.item(&id).map(|m| m.decode_scale).unwrap_or(0);
+                let pick = match self.project.item(&id).map(|m| m.decode_scale).unwrap_or(0) { qcv_project::DECODE_SUGGESTED => r.suggested_scale(), n => n };
                 r.set_scale_pick(pick);
                 if slot == inspected { inspector_pick = pick; }
                 let (i, cw) = (p.info(), if side_by_side { cw / 2 } else { cw });

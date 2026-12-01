@@ -74,7 +74,11 @@ pub struct Size { pub scale: u32, pub width: u32, pub height: u32, /** what a sl
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Picture { pub format: String, pub encoding: String, pub gamut: String, pub gamuts: Vec<String>,
     /// The encodings an `open` may ask for; `scene-linear` alone when left out.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub encodings: Vec<String>, pub sizes: Vec<Size> }
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub encodings: Vec<String>, pub sizes: Vec<Size>,
+    /// The scale the provider would start this clip at (one of `sizes`), where it has a view on that: a source that
+    /// is costly to decode names a small one. 0 or left out: none. A host may follow it until its user chooses.
+    #[serde(default, skip_serializing_if = "is_zero")] pub suggested_scale: u32 }
+fn is_zero(n: &u32) -> bool { *n == 0 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ClipFacts {

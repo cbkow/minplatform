@@ -120,7 +120,9 @@ a sample frame. `sound-done` states how many sample frames were written, fewer t
 `picture` in a `clip` answer: `format` (`rgba16f`), `encoding` (the one this clip was opened with), `gamut` (the one
 this clip was opened with), `gamuts` (those an `open` may ask for: `rec2020`, `rec709`, `p3-d65`, `aces-ap0`,
 `aces-ap1`, `camera`), `encodings` (those an `open` may ask for; `scene-linear` alone when left out), and `sizes`: for
-each `scale` its `width`, `height` and the `bytes` a slot must have.
+each `scale` its `width`, `height` and the `bytes` a slot must have. `suggested_scale` (optional) is the scale the
+provider would start the clip at, where its source is costly to decode at full size; a host may follow it until its
+user chooses a size.
 
 **`pixel_aspect`** in a `clip` answer is the width of a pixel over its height as the clip was recorded, for
 sources shot through an anamorphic lens: `[2, 1]` for a 2x squeeze. It is left out when the pixels are square or the
