@@ -733,7 +733,8 @@ mod tests {
         let full = card.facts.picture.sizes.iter().map(|s| s.width).max().unwrap();
         if full > size.0 {
             card.set_view(full);
-            assert!(wait(30, || card.decode_size().0 == full && card.fetch_due(i32::MAX).0.is_some()), "the clip at full size through the card");
+            let came = wait(30, || card.decode_size().0 == full && card.fetch_due(i32::MAX).0.is_some());
+            assert!(came, "the clip at full size through the card (decoding at {:?}, last error: {})", card.decode_size(), card.last_error());
             let full_rate = rate(&card);
             eprintln!("at full size ({} x {}): {full_rate:.0} frames a second through the card", card.decode_size().0, card.decode_size().1);
         }
