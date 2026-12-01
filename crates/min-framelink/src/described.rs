@@ -23,23 +23,38 @@ pub struct Described {
 }
 
 /// The folder: `MIN_FRAMELINK_DIR` when set, else `minplatform/frame-providers` in the user's application-support
-/// folder (macOS `~/Library/Application Support`, Windows `%APPDATA%`, else `$XDG_CONFIG_HOME` or `~/.config`).
+/// folder (macOS `~/Library/Application Support`, else `$XDG_CONFIG_HOME` or `~/.config`) - on Windows in the user's
+/// profile folder itself, `%USERPROFILE%\minplatform\frame-providers`: a program installed as a package has what it
+/// writes under `%APPDATA%` put into a store of its own, where a host does not see it.
 pub fn dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("MIN_FRAMELINK_DIR") { if !d.is_empty() { return Some(PathBuf::from(d)) } }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
     let base = if cfg!(target_os = "macos") { home.map(|h| h.join("Library").join("Application Support")) }
-        else if cfg!(windows) { std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| home.map(|h| h.join("AppData").join("Roaming"))) }
+        else if cfg!(windows) { std::env::var_os("USERPROFILE").map(PathBuf::from).or(home) }
         else { std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()).map(PathBuf::from).or_else(|| home.map(|h| h.join(".config"))) };
     base.map(|b| b.join("minplatform").join("frame-providers"))
+}
+/// Windows, where the folder was until the first packaged provider (`%APPDATA%\minplatform\frame-providers`): still
+/// read, after the folder of today, for providers that wrote their description there.
+fn dir_before() -> Option<PathBuf> {
+    if !cfg!(windows) || std::env::var_os("MIN_FRAMELINK_DIR").is_some_and(|d| !d.is_empty()) { return None }
+    std::env::var_os("APPDATA").map(PathBuf::from).map(|b| b.join("minplatform").join("frame-providers"))
 }
 
 /// Every provider described in the folder whose executable is there, by file name. A file that does not parse, is of
 /// another version, or names a program that is gone is passed over.
-pub fn installed() -> Vec<Described> { dir().map(|d| installed_in(&d)).unwrap_or_default() }
+pub fn installed() -> Vec<Described> {
+    let mut all = dir().map(|d| installed_in(&d)).unwrap_or_default();
+    for d in dir_before().map(|d| installed_in(&d)).unwrap_or_default() { if !all.iter().any(|a| a.name == d.name) { all.push(d) } }
+    all
+}
 pub fn installed_in(dir: &Path) -> Vec<Described> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
     files.sort();
-    files.iter().filter_map(|f| serde_json::from_slice::<Described>(&std::fs::read(f).ok()?).ok()).filter(|d| d.version == 1 && d.executable.is_file())
+    // (the program is there: a file, or - Windows - the alias a packaged program is started by, which is a link the
+    // plain question about a file may not follow)
+    let there = |p: &Path| p.is_file() || (cfg!(windows) && std::fs::symlink_metadata(p).is_ok());
+    files.iter().filter_map(|f| serde_json::from_slice::<Described>(&std::fs::read(f).ok()?).ok()).filter(|d| d.version == 1 && there(&d.executable))
         .map(|mut d| { d.extensions = d.extensions.iter().map(|e| e.trim_start_matches('.').to_ascii_lowercase()).filter(|e| !e.is_empty()).collect(); d }).collect()
 }
 
