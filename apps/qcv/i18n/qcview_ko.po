@@ -4777,3 +4777,18 @@ msgstr "끔"
 msgctxt "InspectorPanel"
 msgid "On"
 msgstr "켬"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 opens with %2, a separate program that isn’t installed."
+msgstr "%1은(는) 별도 프로그램인 %2(으)로 열리며, 이 프로그램이 설치되어 있지 않습니다."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 files open with %2, a separate program that isn’t installed."
+msgstr "파일 %1개는 별도 프로그램인 %2(으)로 열리며, 이 프로그램이 설치되어 있지 않습니다."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "Get %1"
+msgstr "%1 받기"

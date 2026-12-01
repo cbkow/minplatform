@@ -4777,3 +4777,18 @@ msgstr "オフ"
 msgctxt "InspectorPanel"
 msgid "On"
 msgstr "オン"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 opens with %2, a separate program that isn’t installed."
+msgstr "%1 は %2 で開きます。この別プログラムはインストールされていません。"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 files open with %2, a separate program that isn’t installed."
+msgstr "%1 個のファイルは %2 で開きます。この別プログラムはインストールされていません。"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "Get %1"
+msgstr "%1 を入手"

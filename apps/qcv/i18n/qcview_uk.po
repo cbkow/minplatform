@@ -4793,3 +4793,18 @@ msgstr "Вимк."
 msgctxt "InspectorPanel"
 msgid "On"
 msgstr "Увімк."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 opens with %2, a separate program that isn’t installed."
+msgstr "%1 відкривається в %2 — окремій програмі, яку не встановлено."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 files open with %2, a separate program that isn’t installed."
+msgstr "Файли (%1) відкриваються в %2 — окремій програмі, яку не встановлено."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "Get %1"
+msgstr "Отримати %1"

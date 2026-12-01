@@ -4785,3 +4785,18 @@ msgstr "Non"
 msgctxt "InspectorPanel"
 msgid "On"
 msgstr "Oui"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 opens with %2, a separate program that isn’t installed."
+msgstr "%1 s’ouvre avec %2, un programme distinct qui n’est pas installé."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 files open with %2, a separate program that isn’t installed."
+msgstr "%1 fichiers s’ouvrent avec %2, un programme distinct qui n’est pas installé."
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "Get %1"
+msgstr "Obtenir %1"

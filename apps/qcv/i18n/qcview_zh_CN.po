@@ -4777,3 +4777,18 @@ msgstr "关"
 msgctxt "InspectorPanel"
 msgid "On"
 msgstr "开"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 opens with %2, a separate program that isn’t installed."
+msgstr "%1 需要用 %2 打开，这是一个单独的程序，尚未安装。"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "%1 files open with %2, a separate program that isn’t installed."
+msgstr "%1 个文件需要用 %2 打开，这是一个单独的程序，尚未安装。"
+
+#. drafted 2026-12-01, unreviewed
+msgctxt "qcv::WindowManager"
+msgid "Get %1"
+msgstr "获取 %1"
