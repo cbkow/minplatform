@@ -51,6 +51,7 @@ mod compact_strip;
 mod project_panel;
 mod playlist;
 mod remote;
+mod known_providers;
 mod clip_bar;
 mod clip_popover;
 mod i18n;
@@ -288,6 +289,9 @@ impl App {
     fn toast_action(&mut self, text: &str, kind: min_ui::ToastKind, label: &str, id: &str) { if let Some(g) = self.gpu.as_mut() { g.toast.show_action(text, kind, label, id, Instant::now()); g.ui_dirty = true; } }
     /// QCView `invokeToastAction`.
     fn toast_action_invoked(&mut self, id: &str) {
+        if let Some(name) = id.strip_prefix("get-provider:") {
+            if let Some(k) = min_framelink::described::known().iter().find(|k| k.name == name) { if let Err(e) = os_actions::open_url(&k.page) { log::warn!("the provider's page: {e}"); } }
+        }
         if id == "undo-media-delete" {
             let names = self.project.restore_last_removed();
             match names.len() { 0 => self.toast(trw("Nothing to restore"), min_ui::ToastKind::Notice), 1 => self.toast(&fill(trw("Restored %1"), &[&names[0]]), min_ui::ToastKind::Positive), n => self.toast(&fill(trw("Restored %1 items"), &[&n]), min_ui::ToastKind::Positive) }
@@ -308,6 +312,13 @@ impl App {
         }
         if refused.is_empty() { return admitted }
         let name = |p: &str| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string());
+        // a file a provider QCView knows of would open, and none is installed: what it needs and where to get it (row 640)
+        let needs: Vec<&'static min_framelink::described::Known> = refused.iter().filter_map(|p| qcv_project::extensions::missing_provider(p)).collect();
+        if let Some(k) = needs.first().copied().filter(|k| needs.len() == refused.len() && needs.iter().all(|n| n.name == k.name)) {
+            let msg = if refused.len() == 1 { fill(trw("%1 opens with %2, a separate program that isn’t installed."), &[&name(&refused[0]), &k.name]) } else { fill(trw("%1 files open with %2, a separate program that isn’t installed."), &[&refused.len(), &k.name]) };
+            self.toast_action(&msg, min_ui::ToastKind::Notice, &fill(trw("Get %1"), &[&k.name]), &format!("get-provider:{}", k.name));
+            return admitted
+        }
         if refused.len() == 1 && paths.len() == 1 {
             let p = &refused[0];
             let msg = if dead_shortcut { fill(trw("%1 points to a file that isn’t there any more."), &[&name(p)]) } else if std::path::Path::new(p).is_dir() { fill(trw("%1 is a folder — drop a file, or any frame of an image sequence."), &[&name(p)]) } else { fill(trw("%1 isn’t a file type QCView opens."), &[&name(p)]) };
@@ -332,11 +343,15 @@ impl App {
         // a remote sequence with no provider for its kind of file on this machine (row 624, ruling 5): said as what it is
         let text = if item.media_type == qcv_project::MediaType::RemoteSequence && !qcv_player::remote_decoder::reads(&item.path) && std::path::Path::new(&item.path).exists() { fill(trw("%1 can’t be opened here: the program that reads this kind of file is not installed."), &[&name]) } else if named { let cam = if v.camera_model.is_empty() { "ARRIRAW".to_string() } else { format!("{} ARRIRAW", v.camera_model) }; fill(trw("%1 — %2 can’t be played here: un-debayered camera raw. Review the ProRes / dailies, or convert in DaVinci Resolve or the ARRI Reference Tool."), &[&cam, &name]) }
                    else { fill(trw("%1 can’t be played here: unsupported format."), &[&name]) };
+        if let Some(k) = Some(&item).filter(|i| i.media_type == qcv_project::MediaType::RemoteSequence).and_then(|i| qcv_project::extensions::missing_provider(&i.path)) {
+            self.toast_action(&fill(trw("%1 opens with %2, a separate program that isn’t installed."), &[&name, &k.name]), min_ui::ToastKind::Notice, &fill(trw("Get %1"), &[&k.name]), &format!("get-provider:{}", k.name));
+            return
+        }
         self.toast(&text, min_ui::ToastKind::Notice);
     }
     fn open_media_dialog(&mut self) {
         // what the installed providers open joins "All media" (canon row 624); with none installed the list is what it was
-        let all: Vec<&str> = qcv_project::extensions::VIDEO.iter().chain(qcv_project::extensions::AUDIO).chain(qcv_project::extensions::IMAGE).copied().chain(qcv_project::extensions::remote().iter().map(String::as_str)).collect();
+        let all: Vec<&str> = qcv_project::extensions::VIDEO.iter().chain(qcv_project::extensions::AUDIO).chain(qcv_project::extensions::IMAGE).copied().chain(qcv_project::extensions::remote().iter().map(String::as_str)).chain(qcv_project::extensions::wanted()).collect();
         let picked = rfd::FileDialog::new().set_title(trm("Open Media")).add_filter(trm("All media"), &all).add_filter(trm("Video files"), qcv_project::extensions::VIDEO).add_filter(trm("Audio files"), qcv_project::extensions::AUDIO).add_filter(trm("Image / sequence files"), qcv_project::extensions::IMAGE).pick_files();
         let Some(paths) = picked else { return };
         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
@@ -2827,6 +2842,8 @@ static TRACE_SCRUB: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std:
 fn trace_ms() -> f64 { static T0: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now); T0.elapsed().as_secs_f64() * 1000.0 }
 
 fn main() {
+    // before anything asks what is installed: the providers QCView knows of by itself (row 640)
+    min_framelink::described::host_knows(known_providers::list());
     #[cfg(windows)] unsafe { let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS); }   // a terminal launched us: its console takes the prints
     #[cfg(target_os = "macos")] menu::AppMenu::quiet_appkit_extras();   // before NSApp launches: AppKit reads these at launch
     let args: Vec<String> = std::env::args().skip(1).collect();

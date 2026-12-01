@@ -21,6 +21,7 @@ min-ui = { path = "../../crates/min-ui" }
 min-theme = { path = "../../crates/min-theme" }
 min-settings = { path = "../../crates/min-settings" }
 min-i18n = { path = "../../crates/min-i18n" }
+min-framelink = { path = "../../crates/min-framelink" }
 qcv-color = { path = "../../crates/qcv-color" }
 vello = { workspace = true }
 peniko = { workspace = true }

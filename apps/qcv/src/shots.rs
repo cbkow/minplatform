@@ -62,6 +62,8 @@ impl crate::App {
                 "wait" => { self.shots.as_mut().unwrap().wait_until = Some(now + Duration::from_secs_f64(num(0))); return }
                 "open" => { let _ = self.add_and_load(&tail, true); }
                 "add" => { let _ = self.add_and_load(&tail, false); }
+                // as a drop or the Open dialog brings a file in: through the file-type gate and its notices
+                "drop" => { for p in self.admit_media_paths(&[tail.clone()]) { let _ = self.add_and_load(&p, true); } }
                 "project" => self.open_project(&tail),
                 "bsource" => { if let Some(id) = self.add_and_load(&tail, false) { self.set_b_source(&id); } }
                 "dual" => self.set_compare_mode(match rest.first().copied() { Some("sbs") => min_present::dual::CompareMode::SideBySide, Some("split") => min_present::dual::CompareMode::Split, Some("diff") => min_present::dual::CompareMode::Difference, _ => min_present::dual::CompareMode::Single }),

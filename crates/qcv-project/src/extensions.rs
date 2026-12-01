@@ -21,6 +21,15 @@ pub fn remote() -> &'static [String] {
     })
 }
 
+/// A file no installed provider opens, of a kind a provider the host knows of would open (canon row 640): that
+/// provider, for the notice that says so.
+pub fn missing_provider(path: &str) -> Option<&'static min_framelink::described::Known> {
+    let s = suffix_lower(path); if s.is_empty() || remote().contains(&s) { return None }
+    min_framelink::described::known().iter().find(|k| k.extensions.iter().any(|e| *e == s))
+}
+/// The extensions of known providers that are not installed: shown in the Open dialog, so that the notice can be met.
+pub fn wanted() -> Vec<&'static str> { min_framelink::described::known().iter().flat_map(|k| k.extensions.iter().map(String::as_str)).filter(|e| !remote().iter().any(|r| r == e) && !VIDEO.contains(e) && !AUDIO.contains(e) && !IMAGE.contains(e)).collect() }
+
 pub fn kind_for_suffix(suffix_lower: &str) -> Kind {
     if remote().iter().any(|e| e == suffix_lower) { return Kind::Remote }
     if VIDEO.contains(&suffix_lower) { Kind::Video } else if AUDIO.contains(&suffix_lower) { Kind::Audio } else if IMAGE.contains(&suffix_lower) { Kind::Image } else { Kind::Unknown }

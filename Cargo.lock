@@ -4733,6 +4733,7 @@ dependencies = [
  "jiff",
  "kurbo 0.13.1",
  "log",
+ "min-framelink",
  "min-i18n",
  "min-image",
  "min-paths",
