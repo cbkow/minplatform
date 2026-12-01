@@ -503,7 +503,9 @@ impl InspectorPanel {
                 let key = if scales.contains(&self.decode_pick) { self.decode_pick.to_string() } else { "0".to_string() };
                 source.push(chips("Decode size", &refs, &key));
             }
-            source.push(actions(vec![("sliders-horizontal", "Source settings…", true, "", Cmd::SourceSettings)]));
+            // the provider's own panel: only where it does not change a setting when asked - where it does, the RAW
+            // group below holds the same settings (the owner 2026-12-01: "do we need a source settings link?")
+            if !r.sets() { source.push(actions(vec![("sliders-horizontal", "Source settings…", true, "", Cmd::SourceSettings)])); }
         }
         let is_remote = !source.is_empty();
         // ---- RAW (row 636): the settings the clip's provider lists, where it changes one when asked. What each is, its
