@@ -163,7 +163,9 @@ impl Hub {
             for (_, m) in answers {
                 let Some(m) = m else { break };
                 if let ToHost::SettingsChanged { clip } = &m { if let Some(tell) = h.changed.lock().unwrap().get(clip) { tell() } continue }
-                if let Some(id) = id_of(&m) && let Some(reply) = h.waiting.lock().unwrap().remove(&id) { reply(m) }
+                // (the list is let go before the answer is handed on: who takes an answer may ask the next thing)
+                let reply = id_of(&m).and_then(|id| h.waiting.lock().unwrap().remove(&id));
+                if let Some(reply) = reply { reply(m) }
             }
             // the provider is gone: nobody waits for an answer any more
             h.alive.store(false, Release);
@@ -282,7 +284,7 @@ impl RemoteDecoder {
         let (tx, rx) = channel();
         let shared = Arc::new(Shared { window: Mutex::new(Window { block, card, pins: (0..slots).map(|_| Arc::new(())).collect(), display, ..Default::default() }), wake: Mutex::new(tx.clone()), stop: AtomicBool::new(false), dead: AtomicBool::new(false), why: Mutex::new(String::new()), view: AtomicU32::new(0), pick: AtomicU32::new(0), redo: AtomicBool::new(false), size: Mutex::new((size.width, size.height)), want_display: AtomicBool::new(display), display: AtomicBool::new(display), clip: AtomicU32::new(facts.clip), stale: AtomicBool::new(false), settings: AtomicU32::new(0), controls: Mutex::new((vec![], None)), controls_came: AtomicU32::new(0), setting: Mutex::new((false, vec![])) });
         let job = Worker { hub, clip: facts.clip, block: number, scale: size.scale, frames, slots, behind: behind.clamp(0, slots as i32 / 4), shared: shared.clone(), tx, rx, flying: HashMap::new(), free: (0..slots).rev().collect(),
-            sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, turning: None, who: described.name.clone(), path: path.to_string(), display, up };
+            sizes: facts.picture.sizes.clone(), window: (ahead, behind), generation: 0, block_since: 0, fresh: true, changed_at: Instant::now(), turning: None, who: described.name.clone(), path: path.to_string(), display, up };
         job.listen();
         let hub = job.hub.clone();
         let worker = std::thread::Builder::new().name("qcv-remote".into()).spawn(move || job.run()).map_err(|e| Error::Open(e.to_string()))?;
@@ -323,6 +325,9 @@ impl RemoteDecoder {
     /// The provider shows its own panel of this clip's settings (they are the provider's: nothing here sets one). A
     /// change there comes back by itself: the frames are made anew and `settings_changes` counts up.
     pub fn show_settings(&self) { let clip = self.shared.clip.load(Acquire); self.hub.ask(|id| ToProvider::ShowSettings { id, clip }, Box::new(|m| if let ToHost::Error { message, .. } = m { log::warn!("remote sequence: the settings were not shown: {message}") })); }
+    /// How many blocks this clip's provider has been handed so far, by every clip of it (for tests: a change of
+    /// settings makes none).
+    pub fn blocks_handed(&self) -> u32 { self.hub.blocks.load(Acquire) }
     /// Whether the provider changes a setting when asked (else its own panel is the only place).
     pub fn sets(&self) -> bool { self.hub.sets }
     /// The clip's settings as its provider lists them: what each is, what the clip was shot with, what frames are made
@@ -349,20 +354,9 @@ impl RemoteDecoder {
     pub fn set_setting(&self, setting: Option<&str>, value: Option<f64>) {
         if !self.hub.sets { return }
         let setting = setting.map(str::to_string);
-        { let mut q = self.shared.setting.lock().unwrap();
-          if q.0 { if setting.is_none() { q.1.clear() } q.1.retain(|(s, _)| *s != setting); q.1.push((setting, value)); return }
-          q.0 = true; }
-        Self::send_setting(&self.hub, &self.shared, setting, value);
-    }
-    fn send_setting(hub: &Arc<Hub>, shared: &Arc<Shared>, setting: Option<String>, value: Option<f64>) {
-        let (clip, h, sh) = (shared.clip.load(Acquire), hub.clone(), shared.clone());
-        let took = Self::take_controls(shared);
-        let sent = hub.ask(|id| ToProvider::Set { id, clip, setting, value }, Box::new(move |m| {
-            took(m);
-            let next = { let mut q = sh.setting.lock().unwrap(); if q.1.is_empty() { q.0 = false; None } else { Some(q.1.remove(0)) } };
-            if let Some((setting, value)) = next { Self::send_setting(&h, &sh, setting, value) }
-        }));
-        if !sent { let mut q = shared.setting.lock().unwrap(); q.0 = false; q.1.clear(); }
+        // (the clip's worker sends them, one at a time and in step with the frames: see `Worker::next_setting`)
+        { let mut q = self.shared.setting.lock().unwrap(); if setting.is_none() { q.1.clear() } q.1.retain(|(s, _)| *s != setting); q.1.push((setting, value)); }
+        let _ = self.shared.wake.lock().unwrap().send(Ev::Wake);
     }
     /// How often the clip's settings were changed in its provider since the open (thumbnails made before are stale).
     pub fn settings_changes(&self) -> u32 { self.shared.settings.load(Acquire) }
@@ -470,7 +464,7 @@ impl Drop for RemoteDecoder {
 struct Worker { hub: Arc<Hub>, clip: u32, block: u32, scale: u32, frames: i32, slots: u32, behind: i32, shared: Arc<Shared>, tx: Sender<Ev>, rx: Receiver<Ev>, flying: HashMap<i32, u32>, free: Vec<u32>,
     sizes: Vec<Size>, /// the read-ahead setting's (ahead, behind)
     window: (i32, i32), /// counts the blocks this clip has had: an answer for an earlier one is not ours any more
-    generation: u32, /// a size the viewer asks for, and since when
+    generation: u32, /** the generation the block in use was made at */ block_since: u32, /** a frame has come since the settings last changed; when they did */ fresh: bool, changed_at: Instant, /// a size the viewer asks for, and since when
     turning: Option<(u32, Instant)>, who: String, path: String, /** the presenter's device, for blocks on its card */ up: Option<Uploader>, /// the clip is open as its display rendering
     display: bool }
 /// How long a new size on screen has to hold before frames are asked at it.
@@ -488,12 +482,14 @@ impl Worker {
             if !self.hub.alive.load(Acquire) { self.die("The provider ended."); break }
             self.follow_view();
             self.feed();
-            match self.rx.recv_timeout(Duration::from_millis(200)) {
+            let patience = if self.shared.setting.lock().unwrap().1.is_empty() { 200 } else { 30 };
+            match self.rx.recv_timeout(Duration::from_millis(patience)) {
                 Ok(Ev::Answer(m, frame, slot, generation)) => self.answered(m, frame, slot, generation),
                 Ok(Ev::Wake) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             while let Ok(e) = self.rx.try_recv() { if let Ev::Answer(m, frame, slot, generation) = e { self.answered(m, frame, slot, generation) } }
+            self.next_setting();
         }
         // The clip and the block are given back. A provider that is alive answers `detached` once nothing of ours is
         // under way; only then (or once it is gone) may the memory be let go - and it stays mapped for as long as a
@@ -518,6 +514,25 @@ impl Worker {
         let Some(want) = chosen.or_else(|| if view == 0 { self.sizes.iter().find(|s| s.scale == self.scale).cloned() } else { Some(size_for(&self.sizes, view)) }) else { return };
         // (its settings changed at the provider: the frames made so far are thrown away, at once)
         let stale = self.shared.stale.swap(false, AcqRel);
+        // Its settings changed, the size and the encoding did not: the block STAYS and the frames in it are made anew.
+        // (A new block for every change was hundreds of megabytes of the card made and freed at every step of a
+        // slider, many times a second - a card gave up under it, 2026-12-01.) The slots of the frames thrown away
+        // are free again, those the presenter still reads last; a frame still under way gives its slot back when
+        // its answer comes (`answered`), and is not shown.
+        if stale && display == self.display && want.scale == self.scale {
+            self.turning = None;
+            let mut w = self.shared.window.lock().unwrap();
+            let mut back: Vec<u32> = w.made.drain().map(|(_, (slot, ..))| slot).collect();
+            back.sort_by_key(|s| Arc::strong_count(&w.pins[*s as usize]) == 1);   // (read ones first: `free` is taken from its end)
+            w.failed.clear();
+            drop(w);
+            self.free.splice(0..0, back);
+            self.flying.clear();
+            self.generation += 1;
+            (self.fresh, self.changed_at) = (false, Instant::now());
+            self.shared.redo.store(true, Release);
+            return
+        }
         if display == self.display && !stale {
             if want.scale == self.scale { self.turning = None; return }
             match self.turning { Some((scale, since)) if scale == want.scale => if since.elapsed() < SETTLE { return }, _ => { self.turning = Some((want.scale, Instant::now())); return } }
@@ -540,17 +555,32 @@ impl Worker {
         }
         let was = std::mem::replace(&mut self.block, number);
         (self.scale, self.slots, self.behind, self.generation) = (want.scale, slots, self.window.1.clamp(0, slots as i32 / 4), self.generation + 1);
+        self.block_since = self.generation;
         self.free = (0..slots).rev().collect(); self.flying.clear();
         *self.shared.size.lock().unwrap() = (want.width, want.height);
         self.shared.redo.store(true, Release);
         self.hub.ask(|id| ToProvider::Detach { id, block: was }, Box::new(move |_| drop(old)));
     }
+    /// The next change of a setting the user asked for goes to the provider when the one before has been answered
+    /// AND a frame made with it has come (or a quarter of a second has passed): a slider being drawn asks for far
+    /// more changes than frames can follow, and each one throws the frames under way away - sent as they come, the
+    /// picture would stand still until the hand lets go.
+    fn next_setting(&mut self) {
+        if !self.fresh && self.changed_at.elapsed() < Duration::from_millis(250) { return }
+        let next = { let mut q = self.shared.setting.lock().unwrap(); if q.0 || q.1.is_empty() { return } q.0 = true; q.1.remove(0) };
+        let (clip, sh) = (self.clip, self.shared.clone());
+        let took = RemoteDecoder::take_controls(&self.shared);
+        let sent = self.hub.ask(|id| ToProvider::Set { id, clip, setting: next.0, value: next.1 }, Box::new(move |m| { took(m); sh.setting.lock().unwrap().0 = false; let _ = sh.wake.lock().unwrap().send(Ev::Wake); }));
+        if !sent { let mut q = self.shared.setting.lock().unwrap(); q.0 = false; q.1.clear(); }
+        (self.fresh, self.changed_at) = (false, Instant::now());
+    }
     fn answered(&mut self, m: ToHost, frame: i32, slot: u32, generation: u32) {
-        if generation != self.generation { return }
+        // (an answer of before: the frame is not wanted any more; its slot is free again where the block is still this one)
+        if generation != self.generation { if generation >= self.block_since { self.free.insert(0, slot) } return }
         self.flying.remove(&frame);
         let mut w = self.shared.window.lock().unwrap();
         match m {
-            ToHost::FrameDone { result: FrameResult::Made, width, height, .. } => { w.made.insert(frame, (slot, width, height)); }
+            ToHost::FrameDone { result: FrameResult::Made, width, height, .. } => { w.made.insert(frame, (slot, width, height)); self.fresh = true; }
             ToHost::FrameDone { result: FrameResult::Failed, message, .. } => { log::warn!("remote sequence: frame {frame}: {message}"); if !w.failed.contains(&frame) { w.failed.push(frame) } self.free.push(slot) }
             _ => self.free.push(slot),
         }
@@ -767,6 +797,40 @@ mod tests {
         d.set_setting(None, None);
         assert!(wait(10, || d.controls_came() > came), "the answer to all as shot");
         assert!(wait(10, || d.controls().iter().all(|c| c.value == c.as_shot)), "everything is as shot again");
+    }
+    /// A slider drawn while the clip plays: many changes a second. No block is made for them, the frames keep
+    /// coming, and at the end the picture is the last setting's. (QCV_REMOTE_CARD on Windows: through a block on
+    /// the card, where a new block for every change once brought a card down.)
+    #[test]
+    fn settings_changed_many_times_while_playing() {
+        let (Ok(clip), true) = (std::env::var("QCV_REMOTE_CLIP"), std::env::var_os("QCV_REMOTE_SETS").is_some()) else { eprintln!("QCV_REMOTE_CLIP and QCV_REMOTE_SETS not set: skipped"); return };
+        let on_card = cfg!(windows) && std::env::var_os("QCV_REMOTE_CARD").is_some();
+        let engine = on_card.then(|| min_present::engine::Engine::headless(wgpu::TextureFormat::Rgba16Float).expect("a headless engine"));
+        if on_card { gpu_blocks(true) }
+        let d = RemoteDecoder::open(&clip, 24, 4, engine.as_ref().map(|e| e.uploader())).expect("the clip");
+        d.controls();
+        assert!(wait(10, || d.controls_came() >= 1), "the list comes");
+        let Some(range) = d.controls().into_iter().find(|c| c.kind == "range" && c.max > c.min) else { eprintln!("no range among its settings: nothing to draw"); return };
+        d.seek_to_frame(0);
+        assert!(wait(30, || d.fetch_front().is_some()), "the first frame");
+        let (blocks, changes) = (d.blocks_handed(), d.settings_changes());
+        d.play();
+        let (t, mut shown, mut frame) = (Instant::now(), 0, 1);
+        for step in 0..120 {
+            let v = range.min + (range.max - range.min) * (0.2 + 0.6 * ((step % 20) as f64 / 19.0));
+            d.set_setting(Some(&range.id), Some(v));
+            let until = Instant::now() + Duration::from_millis(25);
+            while Instant::now() < until { if d.fetch_due(frame).0.is_some() { shown += 1; frame = (frame + 1) % d.frames; } std::thread::sleep(Duration::from_millis(2)); }
+        }
+        let secs = t.elapsed().as_secs_f64();
+        assert!(wait(10, || d.fetch_due(frame).0.is_some()), "frames still come after the last change");
+        eprintln!("120 changes asked in {secs:.1} s while playing{}: {} taken up by the provider, {shown} frames shown, {} blocks made for them", if on_card { " through the card" } else { "" }, d.settings_changes() - changes, d.blocks_handed() - blocks);
+        assert_eq!(d.blocks_handed(), blocks, "a change of settings makes no block");
+        assert!(d.settings_changes() > changes, "the provider took changes up");
+        assert!(d.last_error().is_empty(), "the clip is well: {}", d.last_error());
+        d.set_setting(None, None);
+        assert!(wait(10, || d.controls().iter().all(|c| c.value == c.as_shot)), "everything is as shot again");
+        if on_card { gpu_blocks(false) }
     }
     #[cfg(windows)]
     #[test]
