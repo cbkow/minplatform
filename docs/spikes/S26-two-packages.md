@@ -28,10 +28,16 @@ where the setting asks for it, and no provider process outlives QCView.
   between the two packages. The two pictures saved by the harness are the clips' pictures.
 - After QCView quit, no provider process was left.
 
-**Not asked here.** QCView ended by force (the family's kill test from inside a package); a provider that was
+**Not asked here.** A provider that was
 never started by its user (it has no description until its first start); two versions of a provider installed at
 once; a machine where the alias is switched off in the system's settings (a user can do that: the description
 then names a program that does not start, and the clip fails with the provider's name in the message).
+
+**Asked afterwards (2026-12-01): QCView ended by force.** The packaged QCView, playing a clip from a block on the
+GPU through the packaged provider, was ended with a forced stop, twice. Both times the provider's process was
+gone 0.3 s later and no QCView was left. (The harness's isolation variables reach a program started through its
+alias: the test wrote its log and settings into a folder of its own.) The same on macOS with a bundled provider:
+gone within 0.1 s, twice.
 
 **Verdict.** The plan holds as ruled: the folder outside AppData, the alias in the description. The spike's code
 is the real change and stays.

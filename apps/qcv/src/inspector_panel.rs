@@ -350,7 +350,9 @@ impl InspectorPanel {
         }
         video.push(row("Decode", if i.hw_accel.is_empty() { tr("software").to_string() } else { i.hw_accel.clone() }, false));   // ours: the decode path (not in QCView's panel)
         // ---- Geometry (the read-outs; the Aspect + Rotation pickers wait for their engine stages) ----
-        let (sn, sd, anam) = v.map(|m| (m.sar_num, m.sar_den, m.is_anamorphic)).unwrap_or((i.meta.sar.0 as i32, i.meta.sar.1 as i32, i.meta.sar != (1, 1)));
+        // the file's own probe when it found a pixel aspect; else what the frames carry (a clip from another program has no probe: its aspect comes with its frames, and that is what Detected applies)
+        let live = (i.meta.sar.0 as i32, i.meta.sar.1 as i32, i.meta.sar != (1, 1) && i.meta.sar.1 > 0);
+        let (sn, sd, anam) = match v { Some(m) if m.is_anamorphic || !live.2 => (m.sar_num, m.sar_den, m.is_anamorphic), _ => live };
         let rot = v.map(|m| m.rotation_deg).unwrap_or(i.meta.rotation as i32);
         // QCView's Aspect pill: Square (stored pixels untouched, the default) / Detected n:d / Custom (the custom fields wait)
         let detected_label = if anam && sd > 0 { tf(tr("Detected %1:%2"), &[&sn, &sd]) } else { tr("Detected").to_string() };
