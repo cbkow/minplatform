@@ -2850,7 +2850,8 @@ fn main() {
     let multi = std::env::var_os("QCV_MULTI_INSTANCE").is_some();
     let fwd: Vec<String> = o.files.iter().map(|a| if a.contains("://") { a.clone() } else { std::fs::canonicalize(a).map(|p| qcv_project::plain_path(&p.to_string_lossy())).unwrap_or_else(|_| a.clone()) }).collect();
     if !multi && single_instance::forward(&fwd) { println!("qcv: handed {} argument(s) to the running window", fwd.len()); return }
-    let _ = logging::install();
+    // (a harness flag given without its value falls through to here with the stderr logger set: a second logger would panic)
+    if !harness { let _ = logging::install(); }
     toolbox::publish();   // QCView: the suite's ffmpeg manifest for the QCBridge Blender add-on
     let single_rx = if multi { None } else { single_instance::listen() };
     let el = EventLoop::new().unwrap();
