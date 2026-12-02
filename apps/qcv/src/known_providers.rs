@@ -3,11 +3,16 @@
 //! opens it gets a notice with a button to that page; a provider found at one of its places is used although it has
 //! not described itself yet.
 //!
-//! The table is EMPTY until a provider is released. `QCV_KNOWN_PROVIDERS` names a JSON file with entries for tests:
+//! The table has one row since QCView 3.0.8 (row 642): QCRAW, a program of its own that plays camera RAW clips and
+//! is released beside QCView. `QCV_KNOWN_PROVIDERS` names a JSON file with more entries, for tests:
 //! `[{ "name": "...", "extensions": ["..."], "page": "https://...", "places": ["~/..."], "args": ["serve"] }]`.
 use min_framelink::described::Known;
 
-fn table() -> Vec<Known> { vec![] }
+fn table() -> Vec<Known> {
+    let places: &[&str] = if cfg!(target_os = "macos") { &["/Applications/QCRAW.app/Contents/MacOS/qcraw", "~/Applications/QCRAW.app/Contents/MacOS/qcraw"] }
+        else if cfg!(windows) { &["%LOCALAPPDATA%\\Microsoft\\WindowsApps\\qcraw.exe"] } else { &[] };
+    vec![Known { name: "QCRAW".into(), extensions: vec!["braw".into(), "r3d".into(), "nev".into()], page: "https://qcview.app/qcraw/".into(), places: places.iter().map(|p| p.to_string()).collect(), args: vec!["serve".into()] }]
+}
 
 pub fn list() -> Vec<Known> {
     let mut all = table();
