@@ -1,9 +1,11 @@
-# The frame link - version 1, DRAFT
+# The frame link - version 1
 
 For the author of a HOST (a viewer, a transcoder that wants frames, sound and facts of a clip it cannot read itself)
 or of a PROVIDER (a program that can read such clips and hands them over). `crates/min-framelink` holds the messages,
-the shared blocks and the host's side in Rust; this page is enough to write either end in any language. It is a
-draft: Windows is still to come, and names may change until a second host or provider uses it.
+the shared blocks and the host's side in Rust; this page is enough to write either end in any language. Version 1
+is in use on macOS and Windows since 2026-12-01 (a host and a provider that are released speak it). What is added
+to it is optional and announced in `hello`, so that an older end keeps working; a change that would break an end
+written from this page will be a version 2.
 
 How a host learns that a provider exists, and which files to hand it, is in `src/described.rs`: a small JSON file a
 provider in a per-user folder.
@@ -178,8 +180,6 @@ provider  {"t":"frame-done","id":3,"result":"made","width":3072,"height":1728}
 host      {"t":"bye"}
 ```
 
-## Not in this draft
+## Not in version 1
 
-A display
-rendering for a host that wants pictures ready to show; Windows (other calls for shared memory and for starting the
-child, the same messages).
+A display rendering for a host that wants pictures ready to show.
