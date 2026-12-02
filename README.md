@@ -120,7 +120,8 @@ lock file and `packaging/notices/components.json`; the texts are in `packaging/n
 
 ## Licence
 
-**GPL-3.0-or-later** (`LICENSE`), with the exceptions listed in [`LICENSE.md`](LICENSE.md): `crates/min-paths` and
-`crates/min-paths-ffi` are MIT OR Apache-2.0, and the ring contract under `vendor/qcbae` is MIT OR GPL-3.0.
+**GPL-3.0-or-later** (`LICENSE`), with the exceptions listed in [`LICENSE.md`](LICENSE.md): eight shared crates,
+among them `min-ui` and `min-present`, are MIT OR Apache-2.0, and the ring contract under `vendor/qcbae` is MIT OR
+GPL-3.0.
 
 Copyright © 2025–2026 cbkow.

@@ -6,7 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish = false
-license = "GPL-3.0-or-later"
+license = "MIT OR Apache-2.0"
 description = "minplatform — the family's UI toolkit (canon §8.9, §16, §25): one vello scene over the presenter's composite, parley text, the theme from min-theme; born in apps/qcv (row 156)"
 
 [dependencies]
