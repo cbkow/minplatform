@@ -6,8 +6,10 @@
   has its first row, QCRAW, a closed program of the owner's released the same day from its own repository - the ONE
   place a provider is named here, row 642; its page is `docs/qcraw.md` of the QCView site). `min-ui` and `min-present`
   are MIT OR Apache-2.0 since that day (row 641; `LICENSE.md` lists the eight permissive crates). Copies in
-  `~/Desktop/QCView 3.0.8 release`; the Store submission is the owner's. UFB 2.0.10 and minNotes 3.0.4 are still set
-  in the manifests and NOT released (they carry the crash mend of row 629 only).** Before, 2026-11-28: QCView 3.0.8,
+  `~/Desktop/QCView 3.0.8 release`; the Store submission is the owner's (made that night). **UFB 2.0.10 and minNotes 3.0.4
+  are RELEASED on macOS and PACKED for the Store the same night (tags `ufb-v2.0.10`, `minnotes-v3.0.4` at `d5ec4a7`:
+  the crash mend of row 629 and nothing else of their own; copies in `~/Desktop/UFB 2.0.10 release` and
+  `~/Desktop/minNotes 3.0.4 release`).** The frame link's `PROTOCOL.md` is version 1, no longer a draft.** Before, 2026-11-28: QCView 3.0.8,
   UFB 2.0.10 and minNotes 3.0.4 were set in the manifests, nothing tagged (row 629). What they carry: a crash mended in
   `min-ffmpeg` (a file whose video stream has no decoder could end the process, row 629 - in all three), and in QCView
   the frame link (rows 622-633): a clip QCView cannot decode itself is pulled frame by frame from a PROVIDER - another
