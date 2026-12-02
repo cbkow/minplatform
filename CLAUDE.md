@@ -1,7 +1,14 @@
 # minplatform — working notes for Claude
 
-- **State (2026-11-28, end of day): QCView 3.0.8, UFB 2.0.10 and minNotes 3.0.4 are set in the manifests and NOT
-  released - nothing tagged; they wait on the owner's word (row 629).** What they carry: a crash mended in
+- **State (2026-12-01, night): QCView 3.0.8 is RELEASED on macOS and PACKED for the Store (tag `v3.0.8` at `64d4b44`,
+  rows 622-642: clips opened through a provider - the frame link -, the RAW header and the Inspector's Source and RAW
+  groups, frames kept on the GPU on Windows, the crash mend of row 629, compact mode's bar; the known providers' table
+  has its first row, QCRAW, a closed program of the owner's released the same day from its own repository - the ONE
+  place a provider is named here, row 642; its page is `docs/qcraw.md` of the QCView site). `min-ui` and `min-present`
+  are MIT OR Apache-2.0 since that day (row 641; `LICENSE.md` lists the eight permissive crates). Copies in
+  `~/Desktop/QCView 3.0.8 release`; the Store submission is the owner's. UFB 2.0.10 and minNotes 3.0.4 are still set
+  in the manifests and NOT released (they carry the crash mend of row 629 only).** Before, 2026-11-28: QCView 3.0.8,
+  UFB 2.0.10 and minNotes 3.0.4 were set in the manifests, nothing tagged (row 629). What they carry: a crash mended in
   `min-ffmpeg` (a file whose video stream has no decoder could end the process, row 629 - in all three), and in QCView
   the frame link (rows 622-633): a clip QCView cannot decode itself is pulled frame by frame from a PROVIDER - another
   program, found through a description file - into shared memory QCView owns, or on Windows into a block on its own
