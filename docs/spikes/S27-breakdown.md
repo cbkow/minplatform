@@ -88,3 +88,32 @@ model takes recall from 57 % to 89 % - met. (3) NOT met: the model named one row
 **Not answered here, and needed before a design:** a document in prose or a DOCX with unformatted headlines for
 real (the flat reading only imitates one); two versions of one document; a second run of the same model for
 steadiness; the models with thinking switched off.
+
+## The ceiling: the same questions to two cloud models (2026-12-07, the owner's word, for this test only)
+
+To learn whether the model layer's noise is the idea's or the local models', the same prompts and the same numbered
+lines went, one run each, to a top cloud model and to a mid one (through a command line, no tools, one turn).
+
+| | 35 B local | cloud, top | cloud, mid |
+|---|---|---|---|
+| Sections, with the layout | 24 of 28, 7 wrong of 38 | 24 of 28, **0 wrong** of 25 | 24 of 28, 1 wrong of 27 |
+| Sections, flat | 23 of 28, 13 wrong of 43 | 24 of 28, **1 wrong** of 26 | 22 of 28, 1 wrong of 25 |
+| Listed deliverables | 10 of 10, all fields right | 10 of 10, all fields right | 10 of 10, all fields right |
+| Rows outside the key | 1 | 4 | 3 |
+| Time for a deck (18 calls) | about 150 s | about 40 s | about 35 s |
+| No answer | 3 of 4 headline calls at the first token limit | none | none |
+
+- **The noise was the local model's.** Recall is the same for all three; what differs is the wrong answers: 7 and 13
+  from the local model, 0 and 1 from the top cloud model. Flat or with the layout made almost no difference to it.
+- **What the cloud models "missed" are merges a reader could defend**: a section's own title page taken as part of
+  the section its divider opened (twice), a "references" page as part of the set design before it, and the title
+  that the cleaning step had already removed.
+- **Rows outside the key are the implied work, mostly.** The top model named the bonus piece and its subtitle, and
+  on the deck with no list the animated side panels - the very item the key had set aside as implied. The mid model
+  named one description that is not a piece of work. So "no row outside the key" was the wrong bar: the useful
+  answer to "what is to be delivered" goes beyond the list, and it has to arrive marked as the model's.
+- Cost as the command line reported it: about half a dollar a deck on the top model, a quarter of that on the mid
+  one, its own overhead included; not a measured price.
+
+**So:** the design holds with a capable model - a proposer whose proposals are nearly all right - and does not hold
+with today's local ones, where three in ten proposals are wrong and an answer may not come.

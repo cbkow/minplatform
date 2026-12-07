@@ -133,7 +133,25 @@ def rules_deliverables(lines):
 
 # ---- the model ----
 
+def ask_cli(model, system, user):
+    """The same question to a cloud model through the Claude command line: no tools, one turn (the ceiling test)."""
+    t0 = time.time()
+    try:
+        r = subprocess.run(["claude", "-p", "--model", model, "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--output-format", "json"],
+                           input=user, capture_output=True, text=True, timeout=900, cwd="/tmp")
+        d = json.loads(r.stdout)
+        m = re.search(r"\{.*\}", d.get("result") or "", re.S)
+        who = ",".join(d.get("modelUsage", {}).keys())
+        if d.get("is_error") or not m:
+            return {"error": "no answer: " + str(d.get("result"))[:80]}, who, time.time() - t0, {"cost": d.get("total_cost_usd", 0)}
+        return json.loads(m.group(0)), who, time.time() - t0, {"cost": d.get("total_cost_usd", 0)}
+    except Exception as e:                                         # noqa
+        return {"error": repr(e)}, None, time.time() - t0, {}
+
+
 def ask(url, model, system, user, tries=2):
+    if url == "claude-cli":
+        return ask_cli(model, system, user)
     body = json.dumps({"model": model, "temperature": 0, "max_tokens": 24000,
                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
     for k in range(tries):
@@ -180,15 +198,15 @@ def numbered(lines, pages):
 def run_model(decks, url, model):
     res = {"asked_for": model, "decks": {}}
     for name, lines in decks.items():
-        d = {"answered_as": set(), "seconds": 0.0, "calls": 0}
+        d = {"answered_as": set(), "seconds": 0.0, "calls": 0, "cost": 0.0}
         for mode, pages in (("layout", True), ("flat", False)):
-            a, who, s, _ = ask(url, model, SYS_H, ASK_H + numbered(lines, pages))
+            a, who, s, u = ask(url, model, SYS_H, ASK_H + numbered(lines, pages)); d["cost"] += u.get("cost", 0) or 0
             d["sections_" + mode] = a.get("headlines", []) if isinstance(a, dict) else []
             if "error" in a: d.setdefault("errors", []).append(a["error"])
             d["answered_as"].add(who); d["seconds"] += s; d["calls"] += 1
         items = []
         for p in sorted({l["page"] for l in lines}):
-            a, who, s, _ = ask(url, model, SYS_D, ASK_D + numbered([l for l in lines if l["page"] == p], False))
+            a, who, s, u = ask(url, model, SYS_D, ASK_D + numbered([l for l in lines if l["page"] == p], False)); d["cost"] += u.get("cost", 0) or 0
             if "error" in a: d.setdefault("errors", []).append(a["error"])
             for it in (a.get("items") or []):
                 if isinstance(it, dict) and isinstance(it.get("line"), int):
@@ -281,7 +299,7 @@ def report(decks, key, model=None):
             add("deliverables", who, len(hit), len(kd), len(wrong), len(rows)); tot.setdefault(("fields", who), [0, 0, 0, 0])[0] += fields; tot[("fields", who)][1] += len(kd)
             print(f"  deliverables    {who:5}: found {len(hit)}/{len(kd)} (count, length and parent all right: {fields}), not in the key {len(wrong)}" + (f"   missed: {missed}" if missed else "") + (f"   extra: {[w[1] for w in wrong]}" if wrong else ""))
         if m:
-            print(f"  model: answered as {m['answered_as']}, {m['calls']} calls, {m['seconds']:.0f} s" + (f", errors {m['errors']}" if m.get("errors") else ""))
+            print(f"  model: answered as {m['answered_as']}, {m['calls']} calls, {m['seconds']:.0f} s, cost {m.get('cost', 0):.2f}" + (f", errors {m['errors']}" if m.get("errors") else ""))
     print("\n== both decks")
     for (what, who), (hit, n, wrong, found) in tot.items():
         if what == "fields":
