@@ -1,0 +1,90 @@
+# S27 - a breakdown of a client's document: rules alone, and what a local model adds (2026-12-07)
+
+**Why.** The owner's idea of 2026-12-07 for minNotes: documents a client sends (briefs, decks, scripts) are dropped
+onto a job, and beside them stands one working table of the spots or tasks they describe - lengths, cutdowns, specs,
+dates - with every cell pointing at the page it came from. Two layers are thought of: rules that need no model, and,
+optionally, a model behind an address the user sets, asked narrow questions and only ever pointing at lines that
+exist. Before any of it is designed, one thing has to be known: is the model layer worth wiring in at all?
+
+**The question.** On two real decks, with an answer key made by hand first: how many of the sections and of the
+listed deliverables do rules alone find, and how many more does a local model add without inventing any?
+
+**Pass bar** (for "the model layer is worth wiring in"; written before anything ran). All three:
+
+1. rules and model together find **90 % or more** of the key's sections and of its deliverables;
+2. the model adds **10 points or more** of recall over the rules alone, on sections or on deliverables, in at least
+   one of the two readings below;
+3. the model's own answers hold **no invented deliverable** (every row it names is in the key) and **80 % or more**
+   of the headlines it names are in the key.
+
+Two readings of the same decks: **with the layout** (each line's page, place and type size, as a PDF gives them) and
+**flat** (the lines in order with no pages and no sizes - what a document whose headlines are not formatted as
+headlines looks like to a program).
+
+**Time box.** One afternoon.
+
+**What is tried** (`spikes/s27-breakdown/breakdown.py`, Python with no packages; the decks, the key and every output
+are under the ignored `fixtures/breakdown/`). Lines are read with `pdftotext -bbox-layout`. The rules: lines that
+repeat on three or more pages are dropped as running text; a page with very little text is a divider and its text a
+headline; otherwise the largest short line near the top is one; flat, a short line in capitals or one that starts
+with a section word is one. A deliverable is a line with a count ("1x") or a length (":30") and a word for a piece
+of work; its indent gives the line it is a cutdown of. The model (LM Studio on a Mac Studio, the common chat
+interface, temperature 0) gets numbered lines and answers with line numbers only: once for headlines over a whole
+deck, once per page for deliverables.
+
+**What is NOT tried.** Any document but two decks made in the same slide program; a DOCX; a scanned page; the
+comparison of two versions of one document; names of one spot spelled two ways; anything a picture or a colour
+carries; the app's own PDF reader (`min-pdf` gives the same boxes per character); a cloud model.
+
+## Verdict: FAIL by the bar as written (2026-12-07) - and what the numbers say all the same
+
+Two decks, 16 and 15 pages, exported from a slide program; the key holds 28 sections and 10 listed deliverables (all
+ten on one page of one deck; the other deck lists none). The model: a 35 B local model on a Mac Studio, reached over
+the network; a 110 GB model was run on the same questions for comparison.
+
+| | rules alone | the 35 B model alone | both |
+|---|---|---|---|
+| Sections, with the layout | 25 of 28 (89 %), 3 wrong answers | 24 of 28 (86 %), 7 wrong of 38 | 26 of 28 (93 %), 7 wrong |
+| Sections, flat | 16 of 28 (57 %), 16 wrong of 36 | 23 of 28 (82 %), 13 wrong of 43 | 25 of 28 (89 %), 21 wrong |
+| Listed deliverables | 10 of 10, every count, length and parent right, 0 wrong | 10 of 10, every field right, 1 row outside the key | the same |
+
+Against the bar: (1) together 93 % and 100 % with the layout - met; flat 89 % - one section short. (2) Flat, the
+model takes recall from 57 % to 89 % - met. (3) NOT met: the model named one row outside the key, and flat only
+70 % of the headlines it named are in the key (with the layout 82 %).
+
+**What it says.**
+
+- **Where the type sizes exist, rules are enough.** A deck's headlines are found by size and place, and a list of
+  deliverables written as "1x :30s ..." with indented cutdowns is read whole, parents and all, with nothing made
+  up. The model added one headline there and four wrong ones.
+- **Where they do not, the model is worth having, as a proposer.** With no pages and no sizes the rules fall to
+  57 % and half of what they name is wrong; the model finds 82 %. Three in ten of its headlines are still not
+  sections (a diagram's labels, a legend, a subtitle), so its answers are proposals for a person, never rows that
+  appear by themselves.
+- **The one row "outside the key" is real.** It is the headline of a bonus piece the deck describes on two later
+  pages and its own list does not name - set aside in the key beforehand as implied work. The model was told
+  headlines are not items and named it anyway; a producer would want to be told. The larger model named that one
+  and its subtitle. Neither model named anything on the deck that has no list. No line number was made up by
+  either model in any answer.
+- **The sample was too easy for the deliverables question.** One clean bulleted list. A brief in prose, a DOCX, a
+  list set as a drawn table: none of that was in front of the rules.
+
+**Found on the way, each of them a thing the design has to carry.**
+
+- A reply with no answer is not "nothing found". The first run gave the 35 B model 6000 tokens; it spent them
+  thinking on three of four headline questions and returned nothing, which scored as a tidy zero. With 24000 it
+  answered all. The 110 GB model thought to 24000 tokens on all four headline questions over a whole deck (twenty
+  minutes a deck) and answered none; its headline numbers are void, not zero. Its per-page deliverable answers came.
+- The 35 B model took about two and a half minutes a deck for 18 calls.
+- A colour carried meaning: on the deliverables page a highlight marks which items feature one performer. No text
+  layer holds it.
+- A title was two text runs set on top of each other (an earlier wording left under the new one); read as text they
+  interleave.
+- Type set with ligatures ("ﬁlm") defeats a plain word match until the text is normalised. The rules' first run,
+  before that and before a headline over several lines was taken as one, gave 86 % / 57 % / 9 of 10.
+- A title that is also the running head of later pages is dropped with the running text (the one section both
+  layers missed on the second deck).
+
+**Not answered here, and needed before a design:** a document in prose or a DOCX with unformatted headlines for
+real (the flat reading only imitates one); two versions of one document; a second run of the same model for
+steadiness; the models with thinking switched off.
