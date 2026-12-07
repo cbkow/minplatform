@@ -6,7 +6,7 @@
 
 <dir> holds src/<deck>.pdf and key.json; everything written goes to <dir>/out/. No packages: pdftotext must be on PATH.
 """
-import json, re, statistics, subprocess, sys, time, unicodedata, urllib.request
+import json, os, re, statistics, subprocess, sys, time, unicodedata, urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -152,8 +152,10 @@ def ask_cli(model, system, user):
 def ask(url, model, system, user, tries=2):
     if url == "claude-cli":
         return ask_cli(model, system, user)
-    body = json.dumps({"model": model, "temperature": 0, "max_tokens": 24000,
-                       "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
+    req = {"model": model, "temperature": 0, "max_tokens": 24000,
+           "messages": [{"role": "system", "content": system}, {"role": "user", "content": user + os.environ.get("S27_SUFFIX", "")}]}
+    req.update(json.loads(os.environ.get("S27_EXTRA", "{}")))     # a variant: thinking off, another limit
+    body = json.dumps(req).encode()
     for k in range(tries):
         try:
             t0 = time.time()
@@ -200,6 +202,23 @@ def run_model(decks, url, model):
     for name, lines in decks.items():
         d = {"answered_as": set(), "seconds": 0.0, "calls": 0, "cost": 0.0}
         for mode, pages in (("layout", True), ("flat", False)):
+            if os.environ.get("S27_PIECES"):                       # the smaller ask: a page (flat: 30 lines) at a time
+                if pages:
+                    parts = [[l for l in lines if l["page"] == p] for p in sorted({l["page"] for l in lines})]
+                else:
+                    parts = [lines[i:i + 30] for i in range(0, len(lines), 30)]
+                got, last = [], None
+                for part in parts:
+                    lead = ("These lines continue a document. " + (f'The headline of the section running before them: "{last}". ' if last else "They are its beginning. "))
+                    a, who, s, u = ask(url, model, SYS_H, lead + ASK_H + numbered(part, False)); d["cost"] += u.get("cost", 0) or 0
+                    if "error" in a: d.setdefault("errors", []).append(a["error"])
+                    ns = [n for n in (a.get("headlines") or []) if isinstance(n, int)]
+                    got += ns
+                    by = {l["n"]: l["text"] for l in part}
+                    if ns and ns[-1] in by: last = by[ns[-1]]
+                    d["answered_as"].add(who); d["seconds"] += s; d["calls"] += 1
+                d["sections_" + mode] = got
+                continue
             a, who, s, u = ask(url, model, SYS_H, ASK_H + numbered(lines, pages)); d["cost"] += u.get("cost", 0) or 0
             d["sections_" + mode] = a.get("headlines", []) if isinstance(a, dict) else []
             if "error" in a: d.setdefault("errors", []).append(a["error"])
@@ -318,7 +337,7 @@ def main():
     model = None
     if mode == "model":
         url, name = sys.argv[3], sys.argv[4]
-        out = root / "out" / ("model-" + re.sub(r"[^a-z0-9.]+", "-", name.lower()) + ".json")
+        out = root / "out" / ("model-" + re.sub(r"[^a-z0-9.]+", "-", name.lower()) + os.environ.get("S27_TAG", "") + ".json")
         model = json.loads(out.read_text()) if out.exists() and "--again" not in sys.argv else run_model(decks, url, name)
         out.write_text(json.dumps(model, indent=1))
     report(decks, key, model)

@@ -117,3 +117,31 @@ lines went, one run each, to a top cloud model and to a mid one (through a comma
 
 **So:** the design holds with a capable model - a proposer whose proposals are nearly all right - and does not hold
 with today's local ones, where three in ten proposals are wrong and an answer may not come.
+
+## The 110 GB local model asked in small pieces (2026-12-07, the owner: try it in place of the 35 B one)
+
+Asked for headlines over a whole deck, this model had answered nothing (above). Six ways of switching its thinking
+off through the chat interface changed nothing. So the ask was made smaller (`S27_PIECES=1`): headlines one page at a
+time with the layout, thirty lines at a time flat, each piece led by the headline running before it. One run.
+
+| | 35 B, whole deck | 110 GB, in pieces | cloud, top, whole deck |
+|---|---|---|---|
+| Sections, with the layout | 24 of 28, 7 wrong of 38 | **26 of 28**, 8 wrong of 36 | 24 of 28, 0 wrong of 25 |
+| Sections, flat | 23 of 28, 13 wrong of 43 | 20 of 28, 7 wrong of 28 | 24 of 28, 1 wrong of 26 |
+| Listed deliverables | 10 of 10, all fields right | 10 of 10, all fields right | 10 of 10, all fields right |
+| Rows outside the key | 1 | 2 | 4 |
+| Time for a deck | about 150 s (18 calls) | **41 and 45 minutes** (42 and 39 calls) | about 40 s |
+| No answer | none at 24000 tokens | 1 piece on each deck | none |
+
+- **It answers when the ask is small**, and with the layout it finds more sections than any other model tried here.
+  About one in four of the headlines it names is still not one - the same noise as the 35 B model, not the cloud
+  model's.
+- **Flat it is worse than the 35 B model on recall** (71 % against 82 %). A piece of thirty lines with no page
+  boundary hides what a whole deck shows; one piece on the second deck also returned nothing, and that deck's flat
+  recall was 8 of 15.
+- **The time rules it out as it stands**: over a minute a call, three quarters of an hour a deck, against two and a
+  half minutes for the 35 B model. Nearly all of it is thinking that could not be switched off.
+- Not a like-for-like comparison: the 35 B model was never asked in pieces. One run each.
+
+**So:** the larger local model does not change the verdict. It trades the 35 B model's answers for a little more
+recall where the type sizes exist, at about seventeen times the time, with the same share of wrong proposals.
