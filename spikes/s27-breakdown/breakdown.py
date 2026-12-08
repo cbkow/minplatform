@@ -156,10 +156,13 @@ def ask(url, model, system, user, tries=2):
            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user + os.environ.get("S27_SUFFIX", "")}]}
     req.update(json.loads(os.environ.get("S27_EXTRA", "{}")))     # a variant: thinking off, another limit
     body = json.dumps(req).encode()
+    head = {"Content-Type": "application/json"}
+    if os.environ.get("S27_KEY"):                                  # a server that asks for a key
+        head["Authorization"] = "Bearer " + os.environ["S27_KEY"]
     for k in range(tries):
         try:
             t0 = time.time()
-            with urllib.request.urlopen(urllib.request.Request(url.rstrip("/") + "/chat/completions", body, {"Content-Type": "application/json"}), timeout=900) as r:
+            with urllib.request.urlopen(urllib.request.Request(url.rstrip("/") + "/chat/completions", body, head), timeout=900) as r:
                 ans = json.load(r)
             text = ans["choices"][0]["message"].get("content") or ""
             text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
