@@ -145,3 +145,56 @@ time with the layout, thirty lines at a time flat, each piece led by the headlin
 
 **So:** the larger local model does not change the verdict. It trades the 35 B model's answers for a little more
 recall where the type sizes exist, at about seventeen times the time, with the same share of wrong proposals.
+
+## A second question, tried without a bar: mentions of the studio's own work, gathered into asks (2026-12-07/08)
+
+The owner turned from headlines to what is wanted first: every place a document speaks of work for the studio's
+motion graphics and effects team, summarised as asks, each pointing at its pages. This was explored, not judged
+against a number: no answer key exists yet, so everything below is counts, agreement between readers, and the owner's
+reading of the result. Script: `spikes/s27-breakdown/mentions.py`; the owner's list of flags (about two dozen words
+of the trade, with a few of a job's own added on the way) is kept outside the repository.
+
+**Step 1, pointing.** A page at a time the model gets the numbered lines and the flag names and answers with line
+numbers and flags. Beside it, the flags matched as plain words.
+
+| both decks, 534 lines | word match | cloud, top | 35 B local |
+|---|---|---|---|
+| Lines marked | 92 | 114 | 94 |
+| Passages (marked lines that follow each other) | 71 | 65 | 60 |
+| Time | none | about 2.5 min | about 6 min |
+| No answer, or a line number not on the page | - | none | none |
+
+- Words alone are not enough: of two dozen flags, most never occur, because a client does not write in the studio's
+  vocabulary; and the commonest hits were a subject of the story and figures of speech. What the words missed and both
+  models found: text to be set on the picture, the content of screens, a made character, and one client's own
+  abbreviation for its product animation, used throughout a deck.
+- The first wording of the question left the 35 B model marking the document's own headings as titles and every line
+  of footage shown on a screen. Three sentences added to the question removed both. After that the local model's
+  answer was nearly a subset of the cloud model's: 89 lines marked by both, 5 by the local model alone, 25 by the
+  cloud model alone. Which of those 25 are finds is not known.
+
+**Step 2, gathering.** The passages (the local model's, with the word hits) go to a model once per deck: gather them
+into asks, one per thing to make, name each in a few words, say in one sentence what is asked for, set aside what is
+not work. Every passage number must appear exactly once; the script checks that.
+
+| 74 passages | cloud, top | 35 B local |
+|---|---|---|
+| Asks | 14 | 17 |
+| Set aside as not work | 12 | 7 |
+| Passages left out / used twice / invented | 0 / 0 / 0 | 1 / 0 / 0 |
+| Time | about 30 s | about 4.5 min |
+
+A graphic device that a deck names in four ways on four pages came out as one ask with eight passages under it. The
+local model kept two asks that are scenes for a camera, not work, and split some things the cloud model had merged.
+
+**The owner's reading (2026-12-08), on both lists side by side:** "they seem comparible. Fable is obviously better,
+but the qwen is usable."
+
+**What this does to the verdict above.** The FAIL stands for the question it answered: headlines, where one in four
+of a local model's answers was wrong. For this question - point at mentions, then gather them - the same local model
+gave a list its owner calls usable, with every entry checkable against its pages. The local-only shape is open again
+for this use.
+
+**Not known:** recall (what neither model marked); the summaries were read, not checked sentence by sentence against
+their passages; one run each, and a second run of the local model marked a few lines more; nothing but two decks from
+one slide program.
