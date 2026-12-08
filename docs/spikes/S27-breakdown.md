@@ -198,3 +198,25 @@ for this use.
 **Not known:** recall (what neither model marked); the summaries were read, not checked sentence by sentence against
 their passages; one run each, and a second run of the local model marked a few lines more; nothing but two decks from
 one slide program.
+
+**Five more documents, the same two steps unchanged (2026-12-08; 96 pages: two more decks, a schedule, a style
+guide, and a director's treatment in prose set in a layout program).** One run each, no key.
+
+| | pages | lines | cloud, top: lines marked, asks | 35 B local: lines marked, asks |
+|---|---|---|---|---|
+| A short deck | 8 | 62 | 45, 1 | 39, 2 |
+| A schedule | 3 | 41 | 0, 0 | 0, 0 |
+| A deck of scripts | 17 | 229 | 51, 15 | 51, 10 |
+| A style guide | 29 | 421 | 263, 4 | 173, 7 |
+| A treatment in prose | 39 | 432 | 39, 7 | 12, 8 |
+
+- **Scripts: the two agree again** (the same 51 lines' worth; the local model gathers more coarsely).
+- **Prose: the local model misses most of it.** In the treatment it marked 12 lines against the cloud model's 39 and
+  so never saw four of the cloud model's seven asks - each of them described over a paragraph, in ordinary words,
+  with no flag word in it. This is the case the owner first named, and here the local model is not yet usable.
+- **A style guide is rules, not asks.** The cloud model marked its pages and then set 47 of 52 passages aside when
+  gathering; the local model turned the rules into asks ("logo handling", "font usage"). The rules matter to the
+  work, but they are a different list.
+- **A schedule holds no mention**, as both said; its dates are another question.
+- The local model took 22 minutes for the pointing step and returned nothing for one page (its thinking ran to the
+  limit); the cloud model took six minutes.
