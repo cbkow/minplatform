@@ -122,6 +122,26 @@ in both.
 - With the true fonts the titles take their real weight (the extra-light title, the black subhead); with the file's
   own fonts they do not, in any renderer.
 
+## Part 3, the fonts once more (2026-12-08, later)
+
+The owner's reading of the pictures: the lines that break differently are the fonts' doing. Two things were found.
+
+- The run called "true fonts" above was not clean for `@aiden0z/pptx-renderer`. It reads the file's embedded fonts
+  itself, and its copies - the substituted weights - won over the true faces supplied under the same names: a run set
+  in the extra-light face was still drawn heavy. Run "as shipped", it shows a second fault: it takes in at most 16
+  embedded faces, the file holds 28, and text in a family past the limit falls back to the browser's serif.
+- With the file's fonts left unread (`embeddedFontLimits: { maxFaces: 0 }`; `S28_NOEMB=1` in the harness, which now
+  also records the faces loaded per slide) and only the true faces supplied, that run is drawn light, as in the
+  reference. Lines set as the reference: 673 of 747 (90.1 %, from 87.6 %), slides with every line the same 26 of 46
+  (from 24); pixels unchanged (45 of 46, the mirrored picture).
+
+Of the 74 lines still different, 13 on five slides are the measure's own fault (two header texts that overlap come out
+of the PDF's text in another order). The other 61, on 15 slides, are one kind: a word at the end of a line that fits on
+one side and not on the other, in both directions, each moving the lines below it in its paragraph. On the one slide
+measured, a full line is as wide as the reference's to the pixel. So the fonts were the larger part and are not all of
+it; what is left is a decision at the edge of a text box. Its cause is not known: the width the renderer gives a box,
+the rounding of widths, the application's own rule for breaking a line, or a different version of the same face.
+
 ## Verdict
 
 **PASS, for `@aiden0z/pptx-renderer` and for `pptx-svg`, by the bar as written** (motion 38 of 38 for the first,

@@ -46,7 +46,7 @@ function fontCss() {
   }).join('\n');
 }
 const page_html = a => `<!doctype html><meta charset=utf-8><style>html,body{margin:0;background:#888}#stage{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:hidden;background:#fff}
-${fontCss()}</style><div id=stage></div><script type=module src="/a/${a}.js"></script>`;
+${fontCss()}</style><div id=stage></div><script>window.S28_NOEMB=${process.env.S28_NOEMB ? 1 : 0}</script><script type=module src="/a/${a}.js"></script>`;
 
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.ttf': 'font/ttf', '.css': 'text/css', '.json': 'application/json' };
 const built = {};
@@ -134,6 +134,8 @@ for (const a of adapters) {
         const used = new Set(); let placed = 0, worst = 0;
         for (const g of exp) { let best = null; pr.gifs.forEach((rects, k) => { if (used.has(k)) return; for (const r of rects) { const d = Math.max(Math.abs(r[0] - g.x), Math.abs(r[1] - g.y), Math.abs(r[2] - g.w), Math.abs(r[3] - g.h)); if (!best || d < best.d) best = { d, k }; } }); if (best && best.d <= 4) { used.add(best.k); placed++; worst = Math.max(worst, best.d); } }
         s.gifs_placed = placed; s.worst_px = +worst.toFixed(1);
+        // which font faces the page holds loaded after this slide (S28_NOEMB=1 asks an adapter to leave the file's own fonts alone)
+        s.faces = await page.evaluate(() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replace(/"/g, '') + ' ' + f.weight + ' ' + f.style).sort());
       } catch (e) { s.error = String(e.message || e).slice(0, 300); }
       res.slides.push(s);
     }
