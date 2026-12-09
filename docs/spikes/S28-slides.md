@@ -108,8 +108,14 @@ in both.
 | | the file's own | 37 of 46 | 78.0 % | 19 |
 | | true | 37 of 46 | **89.8 %** | 27 |
 
-- The one slide the first renderer fails (7 %) is a large photograph that differs faintly all over, not a fault of
-  the drawing. Why two renderers fail the same eight slides by 6 to 18 % was not looked into.
+- **Corrected 2026-12-08, after the owner looked at the slide:** the one slide the first renderer fails (11, 7 %)
+  is a drawing fault, not a faint difference in a photograph as first written here without looking. Its large picture
+  is mirrored in the file (`flipH`) and cropped with a negative edge; the renderer draws it unmirrored, cropped
+  differently, and short of its frame. The same renderer draws the deck's other mirrored pictures right.
+- Mirroring also answers why two renderers fail the same slides: eight slides hold a mirrored picture (6, 11, 12, 14,
+  15, 17, 24, 41), and `@jvmr/pptx-to-html` and `pptx-preview` fail seven of them by 6 to 17 % (the eighth scores
+  4 %, its mirrored picture being small); they ignore the mirroring. Read from the scores and the file, not checked
+  slide by slide by eye. The pixel bar let a wrong picture through at 7 %: it is no judge of whether a slide is right.
 - Where lines differ, on the slides read, it is a word going over to the next line: the text is a hair wider or
   narrower than the source application sets it. No renderer sets every line as the reference on more than 27 of the
   46 slides, with any fonts.
