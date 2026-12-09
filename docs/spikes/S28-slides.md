@@ -128,8 +128,9 @@ The owner's reading of the pictures: the lines that break differently are the fo
 
 - The run called "true fonts" above was not clean for `@aiden0z/pptx-renderer`. It reads the file's embedded fonts
   itself, and its copies - the substituted weights - won over the true faces supplied under the same names: a run set
-  in the extra-light face was still drawn heavy. Run "as shipped", it shows a second fault: it takes in at most 16
-  embedded faces, the file holds 28, and text in a family past the limit falls back to the browser's serif.
+  in the extra-light face was still drawn heavy. Run "as shipped", it shows a second fault: some families fall
+  back to the browser's serif. The likely reason, read from its defaults and not tested: it takes in at most 16
+  embedded faces within 250 ms, and the file holds 28.
 - With the file's fonts left unread (`embeddedFontLimits: { maxFaces: 0 }`; `S28_NOEMB=1` in the harness, which now
   also records the faces loaded per slide) and only the true faces supplied, that run is drawn light, as in the
   reference. Lines set as the reference: 673 of 747 (90.1 %, from 87.6 %), slides with every line the same 26 of 46
