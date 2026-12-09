@@ -73,10 +73,61 @@ the others' do. Not settled.
 - The file is half a gigabyte, 82 % of it GIFs. Opening it took 1.4 s in two renderers and 9 to 11 s in the two
   that read every picture up front.
 
+## Part 2, with the reference (the same evening)
+
+The owner supplied the deck as a PDF from the application it was made in (46 pages, its fonts inside). Its pages
+were drawn at 1920 x 1080 and `compare.mjs` set each renderer's slides against them, the GIFs' frames painted over
+in both.
+
+**Two things the reference showed at once.**
+
+- **The fonts in the PowerPoint file are not the deck's.** The export names seven families ("... ExtraLight",
+  "... SemiBold", "... Black") but puts only two weights of each real family in the file: the slot of the extra-light
+  family holds a medium, the slot of the black one a bold. The PDF holds the true ones. So no renderer can set this
+  deck's text right from the file alone. The two real families are open fonts; `gfonts.mjs` fetched their true
+  weights and mapped the export's names onto them - a third run, **true fonts**, beside **as shipped** and **the
+  file's own fonts**.
+- **The picture bar as written is blind to text.** A slide set in the wrong typeface throughout differs from the
+  reference in about as many pixels as one set in the right one; what moves the number is photographs, which the PDF
+  holds recompressed. So a second measure was added after the fact: the **lines of text as set** - the words standing
+  on each line of the reference's page (`pdftotext`), against the words on each line in the renderer's page. It
+  counts a line when the same words stand on one line; it does not see sizes, weights or places.
+
+| renderer | fonts | picture bar: slides within 5 % | lines set as the reference (of 747) | slides with every line the same |
+|---|---|---|---|---|
+| `@aiden0z/pptx-renderer` | as shipped | **45 of 46** | 74.3 % | 23 |
+| | the file's own | 45 of 46 | 81.9 % | 25 |
+| | true | 45 of 46 | **87.6 %** | 24 |
+| `pptx-svg` | as shipped | **44 of 46** | 23.7 % | 1 |
+| | the file's own | 44 of 46 | 77.6 % | 20 |
+| | true | 44 of 46 | 78.3 % | 15 |
+| `@jvmr/pptx-to-html` | as shipped | 38 of 46 | 27.2 % | 1 |
+| | the file's own | 38 of 46 | 78.8 % | 21 |
+| | true | 38 of 46 | 82.6 % | 21 |
+| `pptx-preview` | as shipped | 38 of 46 | 23.6 % | 1 |
+| | the file's own | 37 of 46 | 78.0 % | 19 |
+| | true | 37 of 46 | **89.8 %** | 27 |
+
+- The one slide the first renderer fails (7 %) is a large photograph that differs faintly all over, not a fault of
+  the drawing. Why two renderers fail the same eight slides by 6 to 18 % was not looked into.
+- Where lines differ, on the slides read, it is a word going over to the next line: the text is a hair wider or
+  narrower than the source application sets it. No renderer sets every line as the reference on more than 27 of the
+  46 slides, with any fonts.
+- With the true fonts the titles take their real weight (the extra-light title, the black subhead); with the file's
+  own fonts they do not, in any renderer.
+
 ## Verdict
 
-**Not done.** Part 1: three renderers PASS (38 of 38), one is unsettled. Part 3: all four PASS. Part 2 cannot be
-answered without the source application's own picture of each slide, and until it is, "looks like the deck" is my
-eye on a handful of slides and nothing more.
+**PASS, for `@aiden0z/pptx-renderer` and for `pptx-svg`, by the bar as written** (motion 38 of 38 for the first,
+unsettled by this measure for the second; picture 45 and 44 of 46; no network). `@jvmr/pptx-to-html` and
+`pptx-preview` FAIL the picture bar (37 or 38 of 46).
 
-**Needed to finish:** the same deck as a PDF from the application it was made in.
+What the bar did not ask and the evening showed: **none of them sets the text exactly.** The best set about nine
+lines in ten as the source application does, and only with the deck's true fonts fetched from outside the file. So
+the answer to the question is: a deck can be drawn again from its PowerPoint file with every GIF playing in its
+place, crops kept, in a fraction of a second a slide - and it will look like the deck and not be the deck: some
+lines break a word early or late, and without the true fonts the weights are wrong.
+
+**Not known.** Any other deck (this is one deck, one maker, one template); a deck made in PowerPoint or Keynote; a
+deck with tables, charts, shapes or rotated pictures; fonts that are not open ones; whether the remaining line
+breaks can be closed by a setting.

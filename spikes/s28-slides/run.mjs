@@ -38,6 +38,7 @@ async function expected() {
 // ---- the page each adapter runs in --------------------------------------------------------------------------
 function fontCss() {
   const dir = process.env.S28_FONTS; if (!dir) return '';
+  if (fs.existsSync(path.join(dir, 'fonts.css'))) return fs.readFileSync(path.join(dir, 'fonts.css'), 'utf8');   // gfonts.mjs wrote the mapping
   const style = { regular: ['400', 'normal'], bold: ['700', 'normal'], italic: ['400', 'italic'], bolditalic: ['700', 'italic'] };
   return fs.readdirSync(dir).filter(f => f.endsWith('.ttf')).map(f => {
     const [fam, st] = f.replace(/\.ttf$/, '').split('--'); const [w, s] = style[st.toLowerCase()];
@@ -79,7 +80,20 @@ const probe = async () => {
     const cp = el.getAttribute && el.getAttribute('clip-path'); if (cp) { const id = cp.match(/#([^)"']+)/); const c = id && document.getElementById(id[1]); if (c && c.firstElementChild) { const r = c.firstElementChild.getBoundingClientRect(); rects.push([r.x, r.y, r.width, r.height]); } }
     seen.push(rects);
   }
-  return { gifs: seen, canvases: stage.querySelectorAll('canvas').length, nodes: stage.querySelectorAll('*').length, text: (stage.innerText || stage.textContent || '').split(/\s+/).filter(Boolean).length };
+  // the lines of text as they were set: words in document order, a new line where a word starts lower or further left
+  const lines = []; const tw = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT); let cur = null, last = null, par = null;
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+    const blk = n.parentElement && (n.parentElement.closest('p,div,text,li,td') || n.parentElement);
+    for (const m of n.data.matchAll(/\S+/g)) {
+      const r = document.createRange(); r.setStart(n, m.index); r.setEnd(n, m.index + m[0].length); const b = r.getBoundingClientRect(); if (!b.width && !b.height) continue;
+      const cy = b.y + b.height / 2; const same = last && Math.abs(cy - last.cy) < Math.max(b.height, last.h) * 0.45 && b.x >= last.x - 2;
+      const glued = same && last.node === n && last.end === m.index;   // one word cut in two by markup
+      if (!same) { cur = []; lines.push(cur); }
+      if (glued || (same && last.node !== n && !/\s$/.test(last.node.data) && !/^\s/.test(n.data) && m.index === 0 && last.end === last.node.data.length && b.x - last.r < b.height * 0.12)) cur[cur.length - 1] += m[0]; else cur.push(m[0]);
+      last = { cy, h: b.height, x: b.x, r: b.right, node: n, end: m.index + m[0].length };
+    }
+  }
+  return { lines: lines.map(l => l.join(' ')), gifs: seen, canvases: stage.querySelectorAll('canvas').length, nodes: stage.querySelectorAll('*').length, text: (stage.innerText || stage.textContent || '').split(/\s+/).filter(Boolean).length };
 };
 
 const want = await expected(); fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'expected.json'), JSON.stringify(want));
@@ -88,7 +102,7 @@ const sha = b => crypto.createHash('sha1').update(b).digest('hex');
 const chrome = process.env.S28_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
 for (const a of adapters) {
-  const dir = path.join(out, a + (process.env.S28_FONTS ? '-fonts' : '')); fs.mkdirSync(dir, { recursive: true });
+  const dir = path.join(out, a + (process.env.S28_TAG ? '-' + process.env.S28_TAG : process.env.S28_FONTS ? '-fonts' : '')); fs.mkdirSync(dir, { recursive: true });
   const res = { adapter: a, fonts: !!process.env.S28_FONTS, slides: [], blocked: [], errors: [] };
   try {
     const b = await esbuild.build({ entryPoints: [path.join(here, 'adapters', a + '.js')], bundle: true, format: 'esm', write: false, nodePaths: [path.join(tools, 'node_modules')], platform: 'browser', logLevel: 'silent', define: { 'process.env.NODE_ENV': '"production"' } });
@@ -115,7 +129,7 @@ for (const a of adapters) {
         const clip = { x: 0, y: 0, width: W, height: H };
         const p1 = await page.screenshot({ clip, type: 'png' }); fs.writeFileSync(path.join(dir, String(i + 1).padStart(2, '0') + '.png'), p1);
         await new Promise(r => setTimeout(r, 700)); const p2 = await page.screenshot({ clip, type: 'png' }); s.moves = sha(p1) !== sha(p2);
-        const pr = await page.evaluate(probe); s.nodes = pr.nodes; s.canvases = pr.canvases; s.text = pr.text; s.gifs_found = pr.gifs.length;
+        const pr = await page.evaluate(probe); s.lines = pr.lines; s.nodes = pr.nodes; s.canvases = pr.canvases; s.text = pr.text; s.gifs_found = pr.gifs.length;
         const exp = want[i] ? want[i].gifs : []; s.gifs_expected = exp.length; s.words_expected = want[i] ? want[i].words : 0;
         const used = new Set(); let placed = 0, worst = 0;
         for (const g of exp) { let best = null; pr.gifs.forEach((rects, k) => { if (used.has(k)) return; for (const r of rects) { const d = Math.max(Math.abs(r[0] - g.x), Math.abs(r[1] - g.y), Math.abs(r[2] - g.w), Math.abs(r[3] - g.h)); if (!best || d < best.d) best = { d, k }; } }); if (best && best.d <= 4) { used.add(best.k); placed++; worst = Math.max(worst, best.d); } }
