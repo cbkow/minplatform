@@ -207,7 +207,7 @@ fn html_table(w: &Walk, t: &Block, header_rows: usize, columns: &[ColumnSpec], s
 
 /// The fonts an export carries: (family, weight, style, bytes).
 pub type Fonts = Vec<(&'static str, u16, &'static str, &'static [u8])>;
-pub fn fonts() -> Fonts { use min_theme::fonts as f; vec![(f::FAMILY_SANS, 400, "normal", f::GEIST_REGULAR), (f::FAMILY_SANS, 700, "normal", f::GEIST_BOLD), (f::FAMILY_SANS, 400, "italic", f::GEIST_ITALIC), (f::FAMILY_MONO, 400, "normal", f::GEIST_MONO_REGULAR)] }
+pub fn fonts() -> Fonts { use min_theme::fonts as f; vec![(f::FAMILY_SANS, 400, "normal", f::GEIST_REGULAR), (f::FAMILY_SANS, 700, "normal", f::GEIST_BOLD), (f::FAMILY_SANS, 400, "italic", f::GEIST_ITALIC), (f::FAMILY_MONO, 400, "normal", f::GEIST_MONO_REGULAR), (f::FAMILY_SERIF, 400, "normal", f::GEIST_SERIF_REGULAR)] }
 
 /// The note as one HTML file. `blocks`: every block; `tops`: the ones at the top, in order. `exported`: the time, as shown.
 pub fn html<'a>(blocks: impl IntoIterator<Item = &'a Block>, tops: &[BlockId], title: &str, exported: &str, opts: Opts, fonts: &Fonts, src: &mut dyn Source) -> String {
@@ -235,6 +235,7 @@ header.doc .name{font:500 13px/20px var(--mono);color:var(--g700);overflow-wrap:
 header.doc .meta{font:12px/18px var(--mono);color:var(--g600)}
 article>*:first-child{margin-top:0}
 h1,h2,h3,h4,h5,h6{color:var(--g900);font-weight:400;margin:1.5em 0 .45em;overflow-wrap:anywhere}
+h1,h2,h3,h4{font-family:'Geist Serif',var(--sans)}:is(h1,h2,h3,h4) :is(strong,em){font-family:var(--sans)}
 h1{font-size:30px;line-height:38px}h2{font-size:24px;line-height:32px}h3{font-size:20px;line-height:28px}h4{font-size:17px;line-height:26px}h5{font-size:15px;line-height:24px;font-weight:700}h6{font-size:13px;line-height:20px;font-weight:700;color:var(--g700)}
 p{margin:0 0 .7em;overflow-wrap:anywhere}
 a{color:var(--accent-hi);text-decoration:none}a:hover{text-decoration:underline}

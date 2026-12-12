@@ -12,6 +12,7 @@ description = "minNotes — where a note's blocks sit: text shaped by parley, th
 [dependencies]
 mn-doc = { path = "../mn-doc" }
 min-ui = { path = "../min-ui" }
+min-theme = { path = "../min-theme" }
 parley = { workspace = true }
 peniko = { workspace = true }
 kurbo = { workspace = true }

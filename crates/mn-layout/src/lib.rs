@@ -72,6 +72,15 @@ impl Default for Style {
 }
 
 /// A palette of [`syntax`] as colours.
+/// The serif a note's headings are set in (row 643), added to `fonts` the first time a heading is shaped: only a
+/// program that lays notes out carries the face, and every `Fonts` a note meets - the window's, an export's - has it.
+fn serif(fonts: &mut Fonts) {
+    use min_theme::fonts::{FAMILY_SERIF, GEIST_SERIF_REGULAR};
+    if fonts.font_cx.collection.family_id(FAMILY_SERIF).is_some() { return }
+    fonts.font_cx.collection.register_fonts(peniko::Blob::new(std::sync::Arc::new(GEIST_SERIF_REGULAR)), None);
+    if fonts.font_cx.collection.family_id(FAMILY_SERIF).is_none() { eprintln!("mn-layout: the serif did not register as {FAMILY_SERIF:?}"); }
+}
+
 pub fn palette(p: &[&str; 6]) -> [Color; 6] { p.map(|h| hex(h).unwrap_or(Color::from_rgb8(0x80, 0x80, 0x80))) }
 
 /// What a box holds.
@@ -233,8 +242,12 @@ impl NoteLayout {
             Kind::Code { .. } => (self.px(st.code_pad), self.px(st.code_pad)),
             _ => (0.0, 0.0),
         };
+        let heading = matches!(b.kind, Kind::Heading { .. });
+        if heading { serif(fonts); }
         let named = |f: Family| FontFamily::Single(FontFamilyName::Named(Cow::Owned(fonts.family_name(f).to_string())));
-        let (sans_or_mono, mono) = (named(family), named(Family::Mono));
+        // a heading is set in the serif (row 643); it has one weight and no italic, so bold and slanted words in a
+        // heading are the sans's own faces
+        let (sans_or_mono, mono, sans) = (if heading { FontFamily::Single(FontFamilyName::Named(Cow::Borrowed(min_theme::fonts::FAMILY_SERIF))) } else { named(family) }, named(Family::Mono), named(Family::Sans));
         let mut builder = fonts.layout_cx.ranged_builder(&mut fonts.font_cx, &b.text, 1.0, true);
         builder.push_default(StyleProperty::FontFamily(sans_or_mono));
         builder.push_default(StyleProperty::FontSize(self.px(size)));
@@ -244,8 +257,8 @@ impl NoteLayout {
         for s in b.spans.as_slice() {
             let r = s.start.min(b.text.len())..s.end.min(b.text.len());
             match &s.mark {
-                Mark::Bold => builder.push(StyleProperty::FontWeight(FontWeight::new(700.0)), r),
-                Mark::Italic => builder.push(StyleProperty::FontStyle(FontStyle::Italic), r),
+                Mark::Bold => { if heading { builder.push(StyleProperty::FontFamily(sans.clone()), r.clone()); } builder.push(StyleProperty::FontWeight(FontWeight::new(700.0)), r) }
+                Mark::Italic => { if heading { builder.push(StyleProperty::FontFamily(sans.clone()), r.clone()); } builder.push(StyleProperty::FontStyle(FontStyle::Italic), r) }
                 Mark::Code => builder.push(StyleProperty::FontFamily(mono.clone()), r),
                 Mark::Strike => builder.push(StyleProperty::Strikethrough(true), r),
                 Mark::Underline => builder.push(StyleProperty::Underline(true), r),
@@ -412,6 +425,19 @@ mod tests {
         Sample { doc: d, h, p, b0, b1, cols, left, right, table, cells, media, div, last }
     }
     fn lay(d: &Doc, f: &mut Fonts, width: f32) -> NoteLayout { NoteLayout::build(d, f, &Style::default(), width, 1.0) }
+
+    #[test]
+    fn a_heading_is_set_in_the_serif_and_its_bold_words_in_the_sans() {
+        fn faces(l: &Layout<Brush>) -> Vec<u64> { let mut v = vec![]; for line in l.lines() { for it in line.items() { if let parley::PositionedLayoutItem::GlyphRun(gr) = it { v.push(gr.run().font().data.id()); } } } v }
+        let mut f = Fonts::new(); let lay = NoteLayout::build(&Doc::new(), &mut f, &Style::default(), 760.0, 1.0);
+        let mut b = Block { id: BlockId::new(), parent: None, rank: mn_doc::Rank::first(), kind: Kind::Paragraph, text: "Plain words".into(), spans: Spans::new(), conflict: None, children: vec![] };
+        let sans = faces(&lay.shape(&mut f, &b, None, 0).0);
+        b.kind = Kind::Heading { level: 2 }; let head = faces(&lay.shape(&mut f, &b, None, 0).0);
+        assert!(f.font_cx.collection.family_id(min_theme::fonts::FAMILY_SERIF).is_some(), "the face declares the family the theme names");
+        assert!(sans.len() == 1 && head.len() == 1 && sans[0] != head[0], "a heading is not in the paragraph's face");
+        b.spans.put(6, 11, Mark::Bold); let mixed = faces(&lay.shape(&mut f, &b, None, 0).0);
+        assert!(mixed.len() == 2 && mixed[0] == head[0] && mixed[1] != head[0] && mixed[1] != sans[0], "bold in a heading is the sans's bold: {mixed:?}");
+    }
 
     #[test]
     fn blocks_stack_in_order_without_overlap_and_fill_the_notes_height() {

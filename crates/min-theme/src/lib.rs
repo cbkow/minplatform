@@ -84,6 +84,10 @@ pub mod fonts {
     pub const FAMILY_SANS: &str = "Geist";
     pub const FAMILY_MONO: &str = "Geist Mono";
     pub const FAMILY_ICON: &str = "Phosphor";
+    /// Geist Serif: one weight, no italic. minNotes sets a note's headings in it (row 643); it is NOT in [`ALL`], so
+    /// a program that never names it does not carry it.
+    pub const FAMILY_SERIF: &str = "Geist Serif";
+    pub const GEIST_SERIF_REGULAR: &[u8] = include_bytes!("../assets/fonts/GeistSerif-Regular.ttf");
     pub const GEIST_REGULAR: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
     pub const GEIST_BOLD: &[u8] = include_bytes!("../assets/fonts/Geist-Bold.ttf");
     pub const GEIST_ITALIC: &[u8] = include_bytes!("../assets/fonts/Geist-Italic.ttf");

@@ -25,7 +25,7 @@ and `tokens::get(name)` for tooling. `min-theme-dump [--json] [prefix]` prints t
 
 **Also here:** the Phosphor slug → codepoint table (`icons/phosphor.json`, QCView's `PhosphorIcons.js`, 1 512 names;
 `min_theme::icons::glyph("play")`) and the six bundled faces under `assets/fonts/` behind the default `fonts`
-feature (Geist Sans / Geist Mono under the SIL Open Font License 1.1, Phosphor under MIT — licences beside the files).
+feature (Geist Sans / Geist Mono / Geist Serif under the SIL Open Font License 1.1, Phosphor under MIT — licences beside the files).
 
 **Dark only**, by product direction. The ramp keeps a light theme possible as a value flip; nothing is built for it.
 
