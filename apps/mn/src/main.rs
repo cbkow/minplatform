@@ -34,6 +34,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 mod menu;
 mod paint;
+mod place;
 mod sidebar;
 mod toolbar;
 mod footer;
@@ -180,7 +181,11 @@ struct Importing { rx: std::sync::mpsc::Receiver<Result<import::Done, String>>, 
 struct Unpack { rx: std::sync::mpsc::Receiver<(u64, Option<Result<std::path::PathBuf, String>>)>, done: Arc<std::sync::atomic::AtomicU64>, stop: Arc<std::sync::atomic::AtomicBool>, total: u64, name: String, drawn: Instant }
 struct PdfSel { id: BlockId, a: usize, b: usize, drag: bool }
 #[derive(Default)]
-struct Files { /// new notes start on light paper (row 643): this machine's choice, read once
+struct Files { /// links to places (row 646): the notes left by following one, each with where it was scrolled to; the block the
+    /// next frame brings into view; the block shown marked for a moment, and since when
+    back: Vec<(BlockId, f64)>, goto: Option<BlockId>, flash: Option<(BlockId, Instant)>, /// the address last copied (scripted checks paste it without the system's clipboard)
+    place_last: Option<String>,
+    /// new notes start on light paper (row 643): this machine's choice, read once
     paper_new: Option<bool>, /// light paper is offered in the footer until then (a coloured table was pasted into a dark note), and the notes it was offered for
     paper_offer: Option<Instant>, paper_offered: std::collections::HashSet<BlockId>, /// choice columns are offered in the footer until then: the pasted table and its dropdown-like columns
     choice_offer: Option<(Instant, BlockId, Vec<usize>)>, /// handed over with a file to make a note of (`minnotes:///…/x.mnd?note=file:///…`): the collection and the file; `hand_asked`: its opening was asked for once
@@ -455,6 +460,8 @@ impl App {
         // (in a card: the card's own height and edge)
         let (pad, view_h) = match &self.files.card { Some(c) => (CARD_PAD, c.rect.height()), None => (PAD, h as f64 - self.top - self.bottom) };
         if let (Some(c), Some(cv)) = (&self.files.card, self.files.canvas.as_mut()) { cv.set_fit(c.el, l.height as f64 / s + 2.0 * CARD_PAD); }
+        // a link's block (row 646) is brought to the top third of the view and marked
+        if let Some(id) = self.files.goto.take() { if let Some(r) = l.rect(&self.ed.doc, id) { self.scroll = (r.y0 + pad * s - view_h * 0.25).max(0.0); self.follow = false; self.files.flash = Some((id, Instant::now())); } }
         if std::mem::take(&mut self.follow) { if let Some(c) = self.ed.caret_rect(l, 1.0) { let (top, bottom) = (c.y0 + pad * s - 24.0 * s, c.y1 + pad * s + 24.0 * s); if top < self.scroll { self.scroll = top } else if bottom > self.scroll + view_h { self.scroll = bottom - view_h } } }
         self.scroll = self.scroll.clamp(0.0, (l.height as f64 + 2.0 * pad * s - view_h).max(0.0));
         #[cfg(target_os = "macos")] if (self.scroll - self.last_scroll).abs() > 0.01 { text_element::scrolled(); }
@@ -516,6 +523,8 @@ impl App {
         let carded = self.files.card.as_ref().map(|c| c.rect);
         if let Some(r) = carded { scene.push_clip_layer(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, &Rect::new(r.x0 - 40.0 * s, r.y0, r.x1, r.y1).intersect(Rect::new(self.side_w, self.top, w as f64, self.foot.rect.y0.max(self.top)))); }
         // (nothing of the note is marked while a canvas, or no note, is in its place: a block picked before the canvas was opened drew its band over it)
+        // the block a link led to (row 646) stands marked, fading, for a moment
+        if let Some((id, since)) = self.files.flash { let t = since.elapsed().as_secs_f32() / 1.6; if t >= 1.0 || self.blank { self.files.flash = None; } else { if let Some(r) = l.rect(&self.ed.doc, id) { let r = kurbo::Rect::new(-8.0 * s, r.y0 - 2.0 * s, l.width as f64 + 8.0 * s, r.y1 + 2.0 * s) + off; scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::selection().multiply_alpha((1.0 - t * t).clamp(0.0, 1.0)), None, &kurbo::RoundedRect::from_rect(r, 4.0 * s)); } g.window.request_redraw(); } }
         let picked = if self.blank || self.reading { Default::default() } else { self.ed.block_selection() };   // (reading: a media block that was clicked shows no band, no outline, no corners - user 2026-11-14)
         for id in &picked { if matches!(self.ed.doc.get(*id).map(|b| &b.kind), Some(Kind::Table { columns, .. }) if mn_layout::board::column(columns).is_some()) { continue }   // (a board that is picked shows no band: it would tint every lane)
             if let Some(r) = l.rect(&self.ed.doc, *id) { let r = kurbo::Rect::new(-8.0 * s, r.y0 - 2.0 * s, l.width as f64 + 8.0 * s, r.y1 + 2.0 * s) + off; scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::selection(), None, &kurbo::RoundedRect::from_rect(r, 4.0 * s)); } }
@@ -1766,13 +1775,14 @@ impl App {
                 self.ctx.open_at(vec![I::action("Open Link", mn_edit::links::openable(&u)), I::action("Copy Link", true), I::Separator, I::action("Edit Link\u{2026}", true), I::action("Remove Link", true)], &mut g.fonts, x, y, kurbo::Rect::new(0.0, 0.0, w as f64, h as f64), s);
                 self.files.lmenu = Some(u); g.window.request_redraw(); return }
             if !self.ed.in_block_selection(hit) { self.ed.point(l, nx, ny, false); if !self.ed.toggle_blocks() { return } }
+            let can_place = self.ed.block_selection().len() == 1 && !self.guide_shown();
             let Some(g) = self.gpu.as_mut() else { return };
             let mac = cfg!(target_os = "macos"); let k = |m: &str, w: &str| if mac { m.to_string() } else { w.to_string() };
             let items = vec![I::with_shortcut("Cut", true, &k("\u{2318}X", "Ctrl+X")), I::with_shortcut("Copy", true, &k("\u{2318}C", "Ctrl+C")), I::with_shortcut("Paste", true, &k("\u{2318}V", "Ctrl+V")), I::Separator,
                 I::with_shortcut("Duplicate", true, &k("\u{2318}D", "Ctrl+D")), I::with_shortcut("Delete", true, "\u{232b}"), I::Separator,
                 // an empty block beside the selection (row 349)
                 I::with_shortcut("Insert Block Above", true, &k("\u{2325}\u{2318}\u{2191}", "Ctrl+Alt+Up")), I::with_shortcut("Insert Block Below", true, &k("\u{2325}\u{2318}\u{2193}", "Ctrl+Alt+Down")), I::Separator,
-                I::with_shortcut("Move Up", true, &k("\u{2303}\u{2318}\u{2191}", "Alt+Shift+Up")), I::with_shortcut("Move Down", true, &k("\u{2303}\u{2318}\u{2193}", "Alt+Shift+Down")), I::Separator, I::action("Move to Note\u{2026}", true), I::action("Copy to Note\u{2026}", true)];
+                I::with_shortcut("Move Up", true, &k("\u{2303}\u{2318}\u{2191}", "Alt+Shift+Up")), I::with_shortcut("Move Down", true, &k("\u{2303}\u{2318}\u{2193}", "Alt+Shift+Down")), I::Separator, I::action("Move to Note\u{2026}", true), I::action("Copy to Note\u{2026}", true), I::Separator, I::action("Copy Link to Block", can_place)];
             // a picture whose file was not found can be pointed at it again
             let lost = self.ed.block_selection().len() == 1 && matches!(self.ed.doc.get(hit).map(|b| &b.kind), Some(Kind::Media { descriptor }) if self.media.is_missing(descriptor));
             self.files.locate = lost.then_some(hit);
@@ -1862,7 +1872,7 @@ impl App {
             self.mods = was; if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
         // a link's menu (row 320)
         if let Some(u) = self.files.lmenu.take() { let now = self.now_ms();
-            match label.as_str() { "Open Link" => { if u.starts_with(guide::LINK) { if let Some(id) = self.guide.as_ref().and_then(|g| g.page(&u)) { self.guide_open(id); } } else { open::url(&u); } } "Copy Link" => { if let Some(cb) = self.clipboard.as_mut() { let _ = cb.set_text(u); } self.block_clip = None; }
+            match label.as_str() { "Open Link" => { if u.starts_with(place::LINK) { self.place_open(&u); } else if u.starts_with(guide::LINK) { if let Some(id) = self.guide.as_ref().and_then(|g| g.page(&u)) { self.guide_open(id); } } else { open::url(&u); } } "Copy Link" => { if let Some(cb) = self.clipboard.as_mut() { let _ = cb.set_text(u); } self.block_clip = None; }
                 "Remove Link" => { let d = self.ed.remove_link(now).unwrap_or(Dirty::Nothing); self.apply(d); } _ => self.link_open() }
             if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
         // a table's row or column menu (row 317)
@@ -1928,6 +1938,7 @@ impl App {
                     let blocks = me.ed.doc.walk().iter().filter_map(|b| match &b.kind { Kind::Media { descriptor } => Some((b.id, descriptor.clone())), _ => None }).collect();
                     me.media.relink(blocks, id, file); });
                 return }
+            if label == "Copy Link to Block" { self.place_copy(); return }
             let now = self.now_ms(); self.follow = true;
             let d = match label.as_str() {
                 "Cut" => { self.menu_cmd(menu::Cmd::Cut); return } "Copy" => { self.menu_cmd(menu::Cmd::Copy); return } "Paste" => { self.menu_cmd(menu::Cmd::Paste); return }
@@ -2869,6 +2880,8 @@ impl App {
         }
         // into a typed cell: the text becomes the cell's value (a choice's option - a new one when there is none of that name)
         if !self.ed.in_blocks() && self.ed.typed_cell().is_some() { self.follow = true; let d = text.and_then(|t| self.ed.cell_put_text(&t, now).ok().flatten()).unwrap_or(Dirty::Nothing); if d != Dirty::Nothing { self.layout = None; } return d }
+        // a place's address alone on the clipboard (row 646)
+        if matches!(mode, Paste::Rich) && !self.ed.in_blocks() && self.ed.cell_rect().is_none() && !matches!(self.ed.state().kind, Some(Kind::Code { .. })) { if let Some(t) = text.as_deref().map(str::trim).filter(|t| place::parse(t).is_some()) { let t = t.to_string(); return self.place_put(&t) } }
         // an address alone on the clipboard: over a selection it links the selection, at a caret it goes in as a link (row 320)
         if matches!(mode, Paste::Rich) && !self.ed.in_blocks() && self.ed.cell_rect().is_none() && !matches!(self.ed.state().kind, Some(Kind::Code { .. })) { if let Some(t) = text.as_deref().map(str::trim).filter(|t| mn_edit::links::looks_like_url(t)) { self.follow = true; return self.ed.set_link(t, None, now).unwrap_or(Dirty::Nothing) } }
         let frag = |me: &mut App, c: mn_edit::Clip| { me.follow = true; match me.ed.paste_fragment(&c, now) { Ok((d, refused)) => { if refused > 0 { me.notice = Some((format!("{refused} block(s) cannot go there and were left out"), Instant::now() + std::time::Duration::from_secs(6))); } d } Err(e) => { eprintln!("paste: {e:?}"); Dirty::Nothing } } };
@@ -2998,6 +3011,7 @@ impl App {
             M::UserGuide => self.guide_show("index"), M::ShortcutsPage => self.guide_show("shortcuts"),
             M::Pin => { let on = !self.pinned; self.set_pinned(on, true); }
             M::Reading => { let on = !self.reading; self.set_reading(on); }
+            M::CopyPlace => self.place_copy(), M::Back => self.place_back(),
             M::PaperLight => { let on = !self.paper_light(); self.set_paper(on); }
             M::PaperNew => { let on = !*self.files.paper_new.get_or_insert_with(new_paper_light); self.files.paper_new = Some(on); save_new_paper(on); self.sync_paper_checks(); if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             M::Toolbar => { self.bar.hidden = !self.bar.hidden; self.layout = None; }
@@ -3184,6 +3198,58 @@ impl App {
     fn open_note(&mut self, id: BlockId) {
         self.canvas_leave();
         self.swap_note(id);
+    }
+    /// The address of a block of the open note goes to the clipboard (row 646): the one block selected, else the
+    /// caret's; the note alone when there is neither.
+    fn place_copy(&mut self) {
+        let Some(st) = self.store.as_ref() else { return }; if self.blank || self.files.canvas.is_some() || self.guide_shown() { return }
+        let picked = self.ed.block_selection();
+        let block = if picked.len() == 1 { Some(picked[0]) } else if picked.is_empty() { self.ed.selection().map(|x| x.focus.block) } else { None };
+        // a cell's paragraph is named by the row it stands in: a row is what a table's reader points at
+        let block = block.map(|b| { let mut at = b; while let Some(x) = self.ed.doc.get(at) { if matches!(x.kind, Kind::Row { .. }) { return at } match x.parent { Some(p) => at = p, None => break } } b });
+        let text = |id: BlockId| -> String { let mut out = String::new(); let mut todo = vec![id]; while let Some(i) = todo.pop() { if let Some(b) = self.ed.doc.get(i) { if b.kind.is_text() && !b.text.trim().is_empty() { out = b.text.clone(); break } todo.extend(b.children.iter().rev().copied()); } } out };
+        let u = match block { Some(b) => { let t = text(b); place::make(st.note, Some((b, &t))) } None => place::make(st.note, None) };
+        self.files.place_last = Some(u.clone());
+        if self.shots.is_none() { if let Some(cb) = self.clipboard.as_mut() { let _ = cb.set_text(u); } self.block_clip = None; }
+        self.notice = Some((if block.is_some() { "Link to this block copied".to_string() } else { "Link to this note copied".to_string() }, Instant::now() + std::time::Duration::from_secs(4)));
+        if let Some(g) = &self.gpu { g.window.request_redraw(); }
+    }
+    /// A link to a place is followed (row 646): its note is opened and its block brought into view, marked for a
+    /// moment. The note left is kept for Back. A block that is gone is looked for by the words its address carries.
+    fn place_open(&mut self, u: &str) {
+        let Some((note, block, words)) = place::parse(u) else { return };
+        let told = |me: &mut App, t: &str| { me.notice = Some((t.to_string(), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &me.gpu { g.window.request_redraw(); } };
+        let Some(st) = self.store.as_ref() else { return };
+        if !matches!(st.col.entry(note), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { told(self, "The note this link points to is not in this collection"); return }
+        let from = (!self.blank && self.files.canvas.is_none() && !self.guide_shown()).then_some((st.note, self.scroll));
+        self.open_note(note); self.blank = false;
+        if !self.store.as_ref().is_some_and(|st| st.note == note) { return }
+        if let Some(f) = from.filter(|f| f.0 != note || block.is_some()) { self.files.back.push(f); if self.files.back.len() > 64 { self.files.back.remove(0); } }
+        if let Some(sb) = self.sidebar.as_mut() { sb.selected = Some(note); }
+        if block.is_none() && words.is_empty() { return }
+        match place::find(&self.ed.doc, block, &words) {
+            Some((b, by_words)) => { self.files.goto = Some(b); if by_words { told(self, "The block this link points to is gone: its words were found here"); } }
+            None => told(self, "The place this link points to was not found in the note"),
+        }
+        if let Some(g) = &self.gpu { g.window.request_redraw(); }
+    }
+    /// A place's address pasted into a note (row 646) is a link: over a selection it links the selection, at a caret
+    /// it goes in under the words it carries (the note's title when it names a note alone).
+    fn place_put(&mut self, u: &str) -> Dirty {
+        let Some((note, _, words)) = place::parse(u) else { return Dirty::Nothing };
+        let title = self.store.as_ref().and_then(|st| st.col.entry(note).ok().flatten()).map(|e| e.title).unwrap_or_default();
+        let label = if !words.is_empty() { words } else if !title.is_empty() { title } else { "link".to_string() };
+        let caret = self.ed.selection().is_none_or(|x| x.is_caret()); let now = self.now_ms(); self.follow = true;
+        self.ed.set_link(u, caret.then_some(label.as_str()), now).unwrap_or(Dirty::Nothing)
+    }
+    /// Back to where the last followed link was pressed.
+    fn place_back(&mut self) {
+        while let Some((note, scroll)) = self.files.back.pop() {
+            if !self.store.as_ref().is_some_and(|st| matches!(st.col.entry(note), Ok(Some(_)))) { continue }
+            self.open_note(note); self.blank = false; self.scroll = scroll; self.follow = false; self.files.goto = None;
+            if let Some(sb) = self.sidebar.as_mut() { sb.selected = Some(note); }
+            if let Some(g) = &self.gpu { g.window.request_redraw(); } return
+        }
     }
     /// The editor becomes this note's (the one it held is kept beside it).
     fn swap_note(&mut self, id: BlockId) {
@@ -4102,7 +4168,7 @@ impl ApplicationHandler for App {
                             I::Separator, I::action("Align\u{2026}", cv.sel.len() >= 2), I::action(if locked { "Unlock" } else { "Lock" }, any), I::Separator, I::with_shortcut("Previous Page", pdf, &k("\u{2325}\u{2190}", "Alt+Left")), I::with_shortcut("Next Page", pdf, &k("\u{2325}\u{2192}", "Alt+Right")), I::action("Open PDF", cv.selected_any_media().is_some_and(|e| e.record.contains("\"kind\":\"pdf\""))), I::action("Open Image", cv.selected_any_media().is_some_and(|e| !e.record.contains("\"kind\""))), I::action("Open File", file), I::action(if mac { "Reveal in Finder" } else { "Show in Explorer" }, has_file), I::action("Copy Path", has_file), I::Separator, I::action("Add Note\u{2026}", true), I::with_shortcut("Open Note", note.is_some(), &k("\u{2318}\u{21a9}", "Ctrl+Enter")), I::action("Promote to Note", note.is_some_and(|n| n.2)), I::Separator, I::with_shortcut("Select All", true, &k("\u{2318}A", "Ctrl+A")), I::with_shortcut("Fit Everything", true, &k("\u{2318}0", "Ctrl+0"))], &mut g.fonts, position.x, position.y, kurbo::Rect::new(0.0, 0.0, w as f64, h as f64), s); g.window.request_redraw(); } }
                 else if state == ElementState::Pressed { self.context(position.x, position.y);
                     // reading: of the page's menu only what changes nothing stays in reach
-                    if self.reading && !self.sidebar.as_ref().is_some_and(|sb| sb.rail.hit(position.x, position.y)) { for it in self.ctx.items.iter_mut() { if let min_ui::menu::MenuItem::Action { label, enabled, .. } = it { if !matches!(label.as_str(), "Copy" | "Open" | "Open Link" | "Copy Link" | "Open File" | "Reveal in Finder" | "Show in Explorer" | "Copy Path" | "Previous Page" | "Next Page" | "Open PDF" | "Open Image") { *enabled = false; } } } } }
+                    if self.reading && !self.sidebar.as_ref().is_some_and(|sb| sb.rail.hit(position.x, position.y)) { for it in self.ctx.items.iter_mut() { if let min_ui::menu::MenuItem::Action { label, enabled, .. } = it { if !matches!(label.as_str(), "Copy" | "Open" | "Open Link" | "Copy Link" | "Copy Link to Block" | "Open File" | "Reveal in Finder" | "Show in Explorer" | "Copy Path" | "Previous Page" | "Next Page" | "Open PDF" | "Open Image") { *enabled = false; } } } } }
             }
             WindowEvent::PointerButton { state, position, button: ButtonSource::Mouse(MouseButton::Left), .. } => {
                 self.pointer = (position.x, position.y);
@@ -4168,7 +4234,7 @@ impl ApplicationHandler for App {
                 if state == ElementState::Pressed && self.files.tool.is_none() && self.files.note_field.is_none() && self.code_press(position.x, position.y) { return }
                 if state == ElementState::Pressed && self.files.tool.is_none() && self.files.note_field.is_none() && !self.mods.0 && !self.mods.1 && self.task_press(position.x, position.y) { return }
                 // Cmd + click on a link opens it (a plain click places the caret)
-                if state == ElementState::Pressed && (self.mods.1 || self.reading) && !self.mods.0 && self.files.tool.is_none() { if let Some(u) = self.link_under(position.x, position.y) { if u.starts_with(guide::LINK) { if let Some(id) = self.guide.as_ref().and_then(|g| g.page(&u)) { self.guide_open(id); } return } if !open::url(&u) { self.notice = Some((format!("This link is not one minNotes opens: {u}"), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &self.gpu { g.window.request_redraw(); } } return } }
+                if state == ElementState::Pressed && (self.mods.1 || self.reading) && !self.mods.0 && self.files.tool.is_none() { if let Some(u) = self.link_under(position.x, position.y) { if u.starts_with(place::LINK) { self.place_open(&u); return } if u.starts_with(guide::LINK) { if let Some(id) = self.guide.as_ref().and_then(|g| g.page(&u)) { self.guide_open(id); } return } if !open::url(&u) { self.notice = Some((format!("This link is not one minNotes opens: {u}"), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &self.gpu { g.window.request_redraw(); } } return } }
                 if state == ElementState::Pressed && !self.blank && !self.reading && !self.mods.0 && self.files.note_field.is_none() && self.files.tool.is_none() && self.typed_click() { return }
                 // a note's words being typed: a press outside the field keeps them
                 if state == ElementState::Pressed && self.files.note_field.as_ref().is_some_and(|(_, _, f)| !f.hit(position.x, position.y)) { self.note_words_end(true); }

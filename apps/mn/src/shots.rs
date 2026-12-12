@@ -53,7 +53,7 @@ fn menu_cmd(name: &str) -> Option<crate::menu::Cmd> {
     use crate::menu::Cmd::*;
     [NewCollection, Open, ClearRecent, Save, SaveAs, CloseCollection, NewNote, NewFolder, Rename, Undo, Redo, Cut, Copy, Paste, PastePlain, PasteMarkdown, SelectAll,
      Bold, Italic, Underline, Strike, Code, Highlight, ClearFormat, Sidebar, Toolbar, ToolbarWide, Footer,
-     ExportHtml, ExportSite, ExportMarkdown, ExportDocx, ExportPdf, ExportPoster, CopyMarkdown, ExportPaths, ExportVideoNotes, ExportPackage, CollectMedia, Import, Licenses, PathMappings, Reading, UserGuide, ShortcutsPage, GuideToggle, Pin]
+     ExportHtml, ExportSite, ExportMarkdown, ExportDocx, ExportPdf, ExportPoster, CopyMarkdown, ExportPaths, ExportVideoNotes, ExportPackage, CollectMedia, Import, Licenses, PathMappings, Reading, UserGuide, ShortcutsPage, GuideToggle, Pin, CopyPlace, Back]
         .into_iter().find(|c| format!("{c:?}") == name)
 }
 
@@ -104,6 +104,8 @@ impl crate::App {
                     let drop = if self.files.canvas.is_some() { self.files.canvas_at.set(None); Self::canvas_drop() } else { mn_edit::Drop { parent: None, index: at.unwrap_or(self.ed.doc.children(None).len()), depth: None, beside: None } };
                     self.add_files(list.split('|').map(|p| p.trim().into()).collect(), drop); }
                 "menu" => match menu_cmd(rest.first().copied().unwrap_or("")) { Some(c) => self.menu_cmd(c), None => eprintln!("shots: no menu command '{tail}'") },
+                // the address last copied by Copy Link to Block goes in at the caret, as a paste of it would
+                "placepaste" => if let Some(u) = self.files.place_last.clone() { println!("shots: place {u}"); let d = self.place_put(&u); self.apply(d); self.layout = None; },
                 "move" => moved(self, pt(0)),
                 "leave" => self.window_event(el, wid, WindowEvent::PointerLeft { device_id: None, position: None, primary: true, kind: winit::event::PointerKind::Mouse }),
                 "down" => { moved(self, pt(0)); button(self, pt(0), ElementState::Pressed, MouseButton::Left); }
