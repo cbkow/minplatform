@@ -21,15 +21,18 @@ pub struct Opts { pub colours: bool, pub local: bool,
     /// running text still loses its colours.
     pub cells: bool }
 
+/// A text colour that is white or nearly so (`#rrggbb`): no colour on a page, but on a FILLED cell it is the text's own -
+/// white words on a dark header.
+pub fn pale_colour(v: &str) -> Option<String> { let f = fill_colour_any(v)?; let n = |i: usize| u8::from_str_radix(&f[i..i + 2], 16).unwrap_or(0); (n(1) >= 0xc0 && n(3) >= 0xc0 && n(5) >= 0xc0).then(|| f[..7].to_string()) }
 /// A cell's fill as the file stores one that is drawn as it is (`#rrggbbff`; a fill of six digits is an earlier
 /// file's, drawn as a tint): any colour but white and what is clear - a grey is a fill too.
-fn fill_colour(v: &str) -> Option<String> {
+fn fill_colour(v: &str) -> Option<String> { fill_colour_any(v).filter(|c| c != "#ffffffff") }
+fn fill_colour_any(v: &str) -> Option<String> {
     let v = v.trim().to_ascii_lowercase();
     let rgb: [u8; 3] = if let Some(i) = v.find("rgb") { let inner = v[i..].split_once('(')?.1.split(')').next()?; let n: Vec<f64> = inner.split([',', ' ', '/']).filter(|x| !x.is_empty()).filter_map(|x| x.trim_end_matches('%').parse::<f64>().ok()).collect();
             if n.len() < 3 || n.get(3).is_some_and(|a| *a == 0.0) { return None } [n[0].clamp(0.0, 255.0) as u8, n[1].clamp(0.0, 255.0) as u8, n[2].clamp(0.0, 255.0) as u8] }
         else { let h = v.split_whitespace().next()?.strip_prefix('#')?; let d: Vec<u8> = h.chars().filter_map(|c| c.to_digit(16).map(|d| d as u8)).collect();
             match (h.len(), d.len()) { (3, 3) => [d[0] * 17, d[1] * 17, d[2] * 17], (6, 6) | (8, 8) => [d[0] * 16 + d[1], d[2] * 16 + d[3], d[4] * 16 + d[5]], _ => return None } };
-    if rgb == [255, 255, 255] { return None }
     Some(format!("#{:02x}{:02x}{:02x}ff", rgb[0], rgb[1], rgb[2]))
 }
 
@@ -234,15 +237,17 @@ impl Reader {
             "td" | "th" => { self.flush(); if self.tables.last().is_some_and(|t| !t.rows.is_empty()) {
                 if let Some(r) = self.tables.last_mut().and_then(|t| t.rows.last_mut()) { if name == "th" && r.1.is_empty() { r.0 = true; } }
                 // a sheet's cell says how it looks on itself: its fill, and its text's weight and colour (row 644)
-                let (mut marks, mut bg) = (vec![], String::new());
+                let (mut marks, mut bg, mut pale) = (vec![], String::new(), None::<String>);
                 if let Some((_, style)) = at.iter().find(|a| a.0 == "style") { for decl in style.split(';') { let Some((k, v)) = decl.split_once(':') else { continue }; let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_ascii_lowercase());
                     match k.as_str() {
                         "font-weight" => if v == "bold" || v == "bolder" || v.parse::<u32>().is_ok_and(|n| n >= 600) { marks.push(Mark::Bold) },
                         "font-style" => if v.starts_with("italic") { marks.push(Mark::Italic) },
-                        "color" if self.opts.cells => if let Some(c) = css_colour(&v) { marks.push(Mark::Color(c)) },
+                        "color" if self.opts.cells => match css_colour(&v) { Some(c) => marks.push(Mark::Color(c)), None => pale = pale_colour(&v) },
                         "background-color" | "background" if self.opts.cells => if let Some(c) = fill_colour(&v) { bg = c },
                         _ => {} } } }
                 if self.opts.cells && bg.is_empty() { if let Some(c) = at.iter().find(|a| a.0 == "bgcolor").and_then(|a| fill_colour(&a.1)) { bg = c; } }
+                // white words are the text's own colour on a cell that is filled
+                if let Some(c) = pale.filter(|_| !bg.is_empty()) { marks.push(Mark::Color(c)); }
                 let span = |k: &str| at.iter().find(|a| a.0 == k).and_then(|a| a.1.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64);
                 self.cells.push((bg, span("colspan"), span("rowspan")));
                 self.sinks.push(vec![]); self.inline.push((format!("/{name}"), marks, false)); } }
@@ -322,6 +327,7 @@ pub fn table_tree_with(rows: Vec<(bool, Vec<Clip>)>, columns: Vec<ColumnSpec>, f
 }
 
 /// Formatted text from another application as blocks. Empty: nothing in it is text.
+#[cfg(test)]
 pub fn from_html(html: &str) -> Clip { from_html_with(html, Opts::default()) }
 pub fn from_html_with(html: &str, opts: Opts) -> Clip {
     // what was copied is between these marks when a browser on Windows wrote them
@@ -497,7 +503,7 @@ mod tests {
         let c = from_html_with(html, Opts { cells: true, ..Default::default() });
         let Kind::Table { columns, .. } = &c[0][0].kind else { panic!("a table") }; assert_eq!(columns.iter().map(|c| c.width).collect::<Vec<_>>(), [Some(100), Some(640), None]);
         // the spanning cell holds its words; the places it covers are empty cells with its fill, in this row and the next
-        assert_eq!(cell(&c, 0, 0), ("#214f4aff".into(), "Group".into(), vec![Mark::Bold]), "white text is no colour here");
+        assert_eq!(cell(&c, 0, 0), ("#214f4aff".into(), "Group".into(), vec![Mark::Bold, Mark::Color("#ffffff".into())]), "white words on a filled cell are the text's own colour");
         assert_eq!(cell(&c, 0, 1).0, "#214f4aff"); assert_eq!(cell(&c, 0, 1).1, "");
         assert_eq!(cell(&c, 0, 2), (String::new(), "plain".into(), vec![]), "white is no fill, black no colour");
         assert_eq!((cell(&c, 1, 0).0.as_str(), cell(&c, 1, 1).0.as_str()), ("#214f4aff", "#214f4aff"));

@@ -238,7 +238,63 @@ pub fn docx(path: &Path, places: &Places) -> Result<(Clip, usize), String> {
 /// One sheet: its name, its cells that hold something (row, column, text), and its pictures - each in a cell
 /// (row, column, the kept picture's record), or over the sheet with no cell of its own (those follow the table).
 #[derive(Default)]
-struct Sheet { name: String, cells: Vec<(usize, usize, String)>, pictures: Vec<(usize, usize, String)>, loose: Vec<String> }
+struct Sheet { name: String, cells: Vec<(usize, usize, String)>, pictures: Vec<(usize, usize, String)>, loose: Vec<String>,
+    /// how cells look (row 644; Excel's files only): each cell's own style, and what a rule of the sheet lays over a
+    /// cell for the value it holds
+    looks: HashMap<(usize, usize), Look>, ruled: HashMap<(usize, usize), Look>,
+    /// the columns' widths in px, where the sheet sets them
+    widths: HashMap<usize, u32>,
+    /// dropdowns: the cells one covers (ranges of row, column - first and last) and its options in order; and the
+    /// colour a rule gives a value (lower case)
+    lists: Vec<(Vec<(usize, usize, usize, usize)>, Vec<String>)>, value_colours: HashMap<String, String>,
+    /// the cells that are links to the web, and where they lead
+    links: HashMap<(usize, usize), String> }
+
+/// What a style says of a cell's look: its text's weight, slant and colour (`#rrggbb`; black and greys are none, as
+/// everywhere), its fill (`#rrggbbff`; white is none).
+#[derive(Clone, Default, PartialEq)]
+struct Look { bold: bool, italic: bool, ink: Option<String>, fill: Option<String>,
+    /// a white or nearly white text colour: the text's own where the cell is filled, nothing elsewhere
+    pale: Option<String> }
+/// `FFRRGGBB` (or `RRGGBB`) as a text's colour and as a fill.
+fn argb(v: &str) -> Option<String> { let v = v.trim(); let h = if v.len() == 8 { &v[2..] } else { v }; (h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("#{}", h.to_ascii_lowercase())) }
+fn ink_of(v: &str) -> Option<String> { argb(v).and_then(|c| crate::paste::css_colour(&c)) }
+fn fill_of(v: &str) -> Option<String> { argb(v).filter(|c| c != "#ffffff").map(|c| format!("{c}ff")) }
+/// `D3:D14 F2` as ranges of (row, column) - first and last, from 0.
+fn ranges(sqref: &str) -> Vec<(usize, usize, usize, usize)> {
+    sqref.split_whitespace().filter_map(|r| { let (a, b) = r.split_once(':').unwrap_or((r, r)); let (a, b) = (cell_ref(&a.replace('$', ""))?, cell_ref(&b.replace('$', ""))?); Some((a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))) }).collect()
+}
+fn within(rs: &[(usize, usize, usize, usize)], r: usize, c: usize) -> bool { rs.iter().any(|x| r >= x.0 && r <= x.2 && c >= x.1 && c <= x.3) }
+/// The cell styles of a workbook (`cellXfs`: each one's font and fill) and the looks its rules lay on (`dxfs`).
+fn looks(styles: &str) -> (Vec<Look>, Vec<Look>) {
+    let (mut fonts, mut fills, mut xfs, mut dxfs): (Vec<Look>, Vec<Option<String>>, Vec<Look>, Vec<Look>) = (vec![], vec![], vec![], vec![]);
+    let (mut part, mut in_dxf, mut in_font, mut solid) = ("", false, false, false); let (mut cur, mut fill) = (Look::default(), None::<String>);
+    for t in tokens(styles) { match t {
+        Tok::Open { name, attrs, empty } => match name.as_str() {
+            "fonts" if !empty => part = "fonts", "fills" if !empty => part = "fills", "cellXfs" if !empty => part = "xfs", "dxfs" if !empty => part = "dxfs",
+            "dxf" if part == "dxfs" => { cur = Look::default(); in_dxf = !empty; if empty { dxfs.push(Look::default()); } }
+            "font" if part == "fonts" || in_dxf => { if !in_dxf { cur = Look::default(); } in_font = !empty; if empty && !in_dxf { fonts.push(Look::default()); } }
+            "b" if in_font => cur.bold = attr(&attrs, "val").is_none_or(|v| v != "0" && v != "false"),
+            "i" if in_font => cur.italic = attr(&attrs, "val").is_none_or(|v| v != "0" && v != "false"),
+            "color" if in_font => if let Some(v) = attr(&attrs, "rgb") { match ink_of(v) { Some(c) => cur.ink = Some(c), None => cur.pale = argb(v).and_then(|c| crate::paste::pale_colour(&c)) } },
+            "fill" if part == "fills" => { fill = None; solid = false; if empty { fills.push(None); } }
+            "patternFill" => solid = attr(&attrs, "patternType").is_some_and(|p| p != "none") || in_dxf,
+            // a cell's solid fill is its foreground colour; a rule's is written as the background
+            "fgColor" if solid && !in_dxf => fill = attr(&attrs, "rgb").and_then(fill_of),
+            "fgColor" if in_dxf => if cur.fill.is_none() { cur.fill = attr(&attrs, "rgb").and_then(fill_of); },
+            "bgColor" if in_dxf => if let Some(c) = attr(&attrs, "rgb").and_then(fill_of) { cur.fill = Some(c); },
+            "xf" if part == "xfs" => { let n = |k: &str| attr(&attrs, k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let mut l = fonts.get(n("fontId")).cloned().unwrap_or_default(); l.fill = fills.get(n("fillId")).cloned().flatten(); xfs.push(l); }
+            _ => {} },
+        Tok::Close(n) => match n.as_str() {
+            "fonts" | "fills" | "cellXfs" | "dxfs" => part = "",
+            "font" => { in_font = false; if part == "fonts" && !in_dxf { fonts.push(std::mem::take(&mut cur)); } }
+            "fill" if part == "fills" => fills.push(fill.take()),
+            "dxf" => { in_dxf = false; dxfs.push(std::mem::take(&mut cur)); }
+            _ => {} },
+        Tok::Text(_) => {} } }
+    (xfs, dxfs)
+}
 
 /// A part named from another part's folder (`../media/a.png` from `xl/drawings`), as the zip names it.
 fn part_path(folder: &str, target: &str) -> String {
@@ -267,9 +323,37 @@ fn sheets(all: Vec<Sheet>) -> Result<Clip, String> {
             let rows = at.clone().map(|c| c.0).max().unwrap_or(0) + 1; let cols = at.map(|c| c.1).max().unwrap_or(0) + 1;
             if rows.saturating_mul(cols) > 4_000_000 { return Err(format!("The sheet \u{201c}{}\u{201d} is too large to be a note ({rows} rows, {cols} columns).", s.name)) }
             let mut grid: Vec<Vec<Clip>> = vec![vec![vec![]; cols]; rows];
-            for (r, c, text) in s.cells { grid[r][c].push(vec![block(Kind::Paragraph, text, Spans::new())]); }
+            let mut columns = vec![ColumnSpec::default(); cols]; for (c, w) in &s.widths { if let Some(col) = columns.get_mut(*c) { col.width = Some(*w); } }
+            // a column is a choice column where a dropdown of the sheet covers it (row 644): half its cells under the
+            // header or more. Its options are the dropdown's, in order, then any other value the column holds; an
+            // option's colour is what a rule of the sheet gives its value, else its text's own, else the palette's next
+            let mut chips: HashMap<usize, Vec<mn_doc::ChoiceOption>> = HashMap::new();
+            if rows > 1 { for c in 0..cols {
+                let Some((_, labels)) = s.lists.iter().map(|(at, o)| ((1..rows).filter(|r| within(at, *r, c)).count(), o)).filter(|(n, _)| *n * 2 >= rows - 1).max_by_key(|(n, _)| *n) else { continue };
+                let mut labels = labels.clone(); for (r, cc, text) in &s.cells { if *cc == c && *r > 0 && !labels.iter().any(|l| l.eq_ignore_ascii_case(text.trim())) { labels.push(text.trim().to_string()); } }
+                if labels.len() > 40 { continue }
+                let own = |l: &str| s.cells.iter().find(|(r, cc, t)| *cc == c && *r > 0 && t.trim().eq_ignore_ascii_case(l)).and_then(|(r, cc, _)| s.looks.get(&(*r, *cc))).and_then(|k| k.ink.clone());
+                let options: Vec<mn_doc::ChoiceOption> = labels.iter().enumerate().map(|(i, l)| mn_doc::ChoiceOption { id: BlockId::new().to_string(), label: l.clone(),
+                    color: s.value_colours.get(&l.to_lowercase()).cloned().or_else(|| own(l)).unwrap_or_else(|| mn_edit::typed::PALETTE[i % mn_edit::typed::PALETTE.len()].to_string()) }).collect();
+                columns[c].kind = mn_doc::ColumnKind::Choice { options: options.clone() }; chips.insert(c, options);
+            } }
+            let mut fills: Vec<Vec<String>> = vec![vec![String::new(); cols]; rows];
+            for ((r, c), l) in &s.looks { if *r < rows && *c < cols { if let Some(f) = &l.fill { fills[*r][*c] = f.clone(); } } }
+            for (r, c, text) in s.cells {
+                // a chip carries its option's colour: the cell under it keeps only the fill that is its own
+                if let Some(o) = chips.get(&c).filter(|_| r > 0).and_then(|o| o.iter().find(|o| o.label.eq_ignore_ascii_case(text.trim())).map(|x| (o, x.id.clone()))) { let (t, sp) = mn_edit::typed::chip(o.0, &o.1); grid[r][c].push(vec![block(Kind::Paragraph, t, sp)]); continue }
+                let (own, ruled) = (s.looks.get(&(r, c)), s.ruled.get(&(r, c))); let mut sp = Spans::new(); let n = text.len();
+                if own.is_some_and(|l| l.bold) || ruled.is_some_and(|l| l.bold) { sp.put(0, n, Mark::Bold); }
+                if own.is_some_and(|l| l.italic) || ruled.is_some_and(|l| l.italic) { sp.put(0, n, Mark::Italic); }
+                if let Some(f) = ruled.and_then(|l| l.fill.clone()) { fills[r][c] = f; }
+                let pale = ruled.and_then(|l| l.pale.clone()).or(own.and_then(|l| l.pale.clone())).filter(|_| !fills[r][c].is_empty());
+                // a cell that is a link is a link: its colour is the links' own
+                match s.links.get(&(r, c)) { Some(url) => sp.put(0, n, Mark::Link(url.clone())),
+                    None => if let Some(c) = ruled.and_then(|l| l.ink.clone()).or(own.and_then(|l| l.ink.clone())).or(pale) { sp.put(0, n, Mark::Color(c)); } }
+                grid[r][c].push(vec![block(Kind::Paragraph, text, sp)]);
+            }
             for (r, c, rec) in s.pictures { grid[r][c].push(picture(sized(rec, Some(CELL_PICTURE)))); }
-            out.push(crate::paste::table_tree(grid.into_iter().enumerate().map(|(i, r)| (i == 0 && rows > 1, r)).collect(), vec![ColumnSpec::default(); cols]));
+            out.push(crate::paste::table_tree_with(grid.into_iter().enumerate().map(|(i, r)| (i == 0 && rows > 1, r)).collect(), columns, &fills));
         }
         for rec in s.loose { out.push(picture(rec)); }
     }
@@ -304,6 +388,7 @@ fn dated(id: u32, code: Option<&str>) -> bool {
 }
 /// A number as Excel stored it, without the noise of its binary form (`0.30000000000000004`).
 fn number(v: &str) -> String {
+    if let Some(whole) = v.strip_suffix(".0").filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit() || b == b'-')) { return whole.to_string() }
     if v.len() < 16 || !v.contains('.') { return v.to_string() }
     match v.parse::<f64>() { Ok(f) => { let s = format!("{:.10}", f); s.trim_end_matches('0').trim_end_matches('.').to_string() } Err(_) => v.to_string() }
 }
@@ -331,6 +416,7 @@ pub fn xlsx(path: &Path, places: &Places) -> Result<(Clip, usize), String> {
                 "xf" if in_xfs => { let id = attr(&attrs, "numFmtId").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0); date_style.push(dated(id, codes.get(&id).map(|s| s.as_str()))); }
                 _ => {} },
             Tok::Close(n) if n == "cellXfs" => in_xfs = false, _ => {} } } }
+    let (xfs, dxfs) = zip.text("xl/styles.xml").map(|x| looks(&x)).unwrap_or_default();
     let from_1904 = book.contains("date1904=\"1\"") || book.contains("date1904=\"true\"");
     // pictures placed IN cells (Excel's "place in cell"): a cell's `vm` number leads, through the value metadata and
     // the rich values, to a relationship of the rich values' part
@@ -356,25 +442,56 @@ pub fn xlsx(path: &Path, places: &Places) -> Result<(Clip, usize), String> {
         let Some(x) = zip.text(&part) else { continue };
         let mut sheet = Sheet { name: attr(&attrs, "name").unwrap_or("Sheet").to_string(), ..Default::default() };
         let (mut drawings, mut wanted): (Vec<String>, Vec<(usize, usize, String)>) = (vec![], vec![]); let sheet_rels = rels_of(&mut zip, &part);
+        // the sheet's relationships that lead outside the file: its links to the web
+        let mut outside: HashMap<String, String> = HashMap::new();
+        { let (folder, name) = part.rsplit_once('/').unwrap_or(("", part.as_str())); if let Some(x) = zip.text(&format!("{folder}/_rels/{name}.rels")) { for t in tokens(&x) { if let Tok::Open { name, attrs, .. } = t { if name == "Relationship" && attr(&attrs, "TargetMode") == Some("External") {
+            if let (Some(id), Some(url)) = (attr(&attrs, "Id"), attr(&attrs, "Target").filter(|u| u.starts_with("http://") || u.starts_with("https://"))) { outside.insert(id.to_string(), url.to_string()); } } } } } }
         let (mut row, mut col) = (0usize, 0usize); let (mut kind, mut style, mut at) = (String::new(), None::<usize>, None::<(usize, usize)>); let (mut in_v, mut in_is, mut text) = (false, false, String::new());
+        // a dropdown's cells and, once its formula is read, its options; a rule's cells, the look it lays on, its value
+        let (mut in_f, mut ftext) = (false, String::new()); let (mut list_at, mut rule_at, mut rule_look) = (None::<Vec<(usize, usize, usize, usize)>>, vec![], None::<Look>);
+        let mut rules: Vec<(Vec<(usize, usize, usize, usize)>, String, Look)> = vec![]; let mut merged: Vec<(usize, usize, usize, usize)> = vec![];
         for t in tokens(&x) { match t {
             Tok::Open { name, attrs, empty } => match name.as_str() {
                 "row" => { row = attr(&attrs, "r").and_then(|v| v.parse::<usize>().ok()).map(|r| r.saturating_sub(1)).unwrap_or(if sheet.cells.is_empty() && at.is_none() { 0 } else { row + 1 }); col = 0; }
                 "c" => { let here = attr(&attrs, "r").and_then(cell_ref).unwrap_or((row, col)); col = here.1 + 1; row = here.0;
                     // a picture in the cell: its value is only the error Excel shows where pictures are not known
                     let pic = attr(&attrs, "vm").and_then(|v| v.parse::<usize>().ok()).and_then(|v| in_cell.get(v.wrapping_sub(1)).cloned().flatten());
+                    if let Some(l) = attr(&attrs, "s").and_then(|v| v.parse::<usize>().ok()).and_then(|i| xfs.get(i)).filter(|l| **l != Look::default()) { sheet.looks.insert(here, l.clone()); }
                     if let Some(p) = pic { wanted.push((here.0, here.1, p)); at = None; in_v = false; in_is = false; }
                     else if !empty { at = Some(here); kind = attr(&attrs, "t").unwrap_or("n").to_string(); style = attr(&attrs, "s").and_then(|v| v.parse().ok()); text.clear(); } }
                 "drawing" => if let Some(d) = attr(&attrs, "r:id").and_then(|id| sheet_rels.get(id)) { drawings.push(d.clone()); },
+                // a column's width, in the widths of a digit: about seven px each and five of padding
+                "col" => if let (Some(a), Some(b), Some(w)) = (attr(&attrs, "min").and_then(|v| v.parse::<usize>().ok()), attr(&attrs, "max").and_then(|v| v.parse::<usize>().ok()), attr(&attrs, "width").and_then(|v| v.parse::<f64>().ok())) {
+                    for c in a.max(1)..=b.min(a.max(1) + 255) { sheet.widths.insert(c - 1, ((w * 7.0 + 5.0).round() as u32).clamp(48, 640)); } },
+                "mergeCell" => if let Some(m) = attr(&attrs, "ref").map(ranges).and_then(|r| r.first().copied()) { merged.push(m); },
+                "hyperlink" => if let (Some(at), Some(url)) = (attr(&attrs, "ref").and_then(|r| cell_ref(r.split(':').next().unwrap_or(r))), attr(&attrs, "r:id").and_then(|id| outside.get(id))) { sheet.links.insert(at, url.clone()); },
+                "dataValidation" => list_at = (attr(&attrs, "type") == Some("list")).then(|| attr(&attrs, "sqref").map(ranges).unwrap_or_default()),
+                "formula1" if list_at.is_some() && !empty => { in_f = true; ftext.clear(); }
+                "conditionalFormatting" => rule_at = attr(&attrs, "sqref").map(ranges).unwrap_or_default(),
+                "cfRule" => rule_look = (attr(&attrs, "type") == Some("cellIs") && attr(&attrs, "operator") == Some("equal")).then(|| attr(&attrs, "dxfId").and_then(|v| v.parse::<usize>().ok()).and_then(|i| dxfs.get(i)).cloned()).flatten(),
+                "formula" if rule_look.is_some() && !empty => { in_f = true; ftext.clear(); }
                 "v" if at.is_some() && !empty => in_v = true, "is" if at.is_some() && !empty => in_is = true, _ => {} },
-            Tok::Text(x) => if in_v || in_is { text.push_str(&x) },
+            Tok::Text(x) => if in_v || in_is { text.push_str(&x) } else if in_f { ftext.push_str(&x) },
             Tok::Close(n) => match n.as_str() { "v" => in_v = false, "is" => in_is = false,
+                // a dropdown's options written into the rule itself ("a,b,c"); one that names cells is left unread
+                "formula1" => { in_f = false; if let Some(at) = list_at.take() { let f = ftext.trim(); if let Some(inner) = f.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+                    let options: Vec<String> = inner.split(',').map(|o| o.trim().replace("\"\"", "\"")).filter(|o| !o.is_empty()).collect(); if !options.is_empty() && !at.is_empty() { sheet.lists.push((at, options)); } } } }
+                "dataValidation" => list_at = None,
+                // a rule "this value, this look"
+                "formula" => { in_f = false; if let Some(l) = rule_look.take() { let f = ftext.trim(); let v = f.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(f).replace("\"\"", "\""); if !v.is_empty() { rules.push((rule_at.clone(), v, l)); } } }
+                "cfRule" => rule_look = None,
                 "c" => if let Some(here) = at.take() { let raw = std::mem::take(&mut text);
                     let shown = match kind.as_str() { "s" => raw.trim().parse::<usize>().ok().and_then(|i| shared.get(i).cloned()).unwrap_or_default(), "b" => if raw.trim() == "1" { "TRUE".into() } else { "FALSE".into() }, "str" | "inlineStr" | "e" => raw,
                         _ => match (style.and_then(|s| date_style.get(s).copied()).unwrap_or(false), raw.trim().parse::<f64>()) { (true, Ok(v)) if v >= 0.0 => serial(v, from_1904), _ => number(raw.trim()) } };
                     if !shown.trim().is_empty() && here.0 < 1_048_576 && here.1 < 16_384 { sheet.cells.push((here.0, here.1, shown.trim_end().to_string())); } },
                 _ => {} },
         } }
+        // merged cells: the value stays in the first; the places it covers take its fill (a table here has no merged cells)
+        for (r0, c0, r1, c1) in merged { let Some(f) = sheet.looks.get(&(r0, c0)).and_then(|l| l.fill.clone()) else { continue };
+            for r in r0..=r1.min(r0 + 4095) { for c in c0..=c1.min(c0 + 255) { if (r, c) != (r0, c0) { sheet.looks.entry((r, c)).or_default().fill = Some(f.clone()); } } } }
+        // the rules, laid on the cells that hold their values (the first rule that fits a cell, as the sheet has it)
+        for (r, c, text) in &sheet.cells { if let Some((_, _, l)) = rules.iter().find(|(at, v, _)| within(at, *r, *c) && v.eq_ignore_ascii_case(text.trim())) { sheet.ruled.insert((*r, *c), l.clone()); } }
+        for (_, v, l) in &rules { if let Some(c) = l.ink.clone().or(l.fill.as_ref().map(|f| f[..7].to_string())) { sheet.value_colours.entry(v.to_lowercase()).or_insert(c); } }
         for (r, c, p) in wanted { if let Some(rec) = keep(&mut zip, &p, &mut lost) { sheet.pictures.push((r, c, rec)); } }
         // pictures laid over the sheet: each belongs to the cell its top left corner is in
         for d in drawings { let Some(x) = zip.text(&d) else { continue }; let rels = rels_of(&mut zip, &d);
@@ -620,6 +737,51 @@ mod tests {
         let texts: Vec<&str> = c[1].iter().filter(|b| b.kind.is_text()).map(|b| b.text.as_str()).collect();
         assert_eq!(texts, ["Shot", "Due date", "Note", "", "", "", "", "", "", "", "", "010", "2026-11-13", "2026-11-13 18:00", "0.3", "TRUE", "12", "", "", "", "", ""]);
         assert_eq!(cell_ref("BC12"), Some((11, 54))); assert_eq!(serial(0.5, false), "12:00"); assert_eq!(serial(1.0, true), "1904-01-02"); assert!(dated(165, Some("0.0 \"days\"")) == false && dated(0, Some("[h]:mm")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn a_workbook_keeps_its_cells_looks_and_its_dropdowns_are_choice_columns() {
+        let d = dir("xlsx-looks"); let places = Places::at(Some(d.clone())).staged_in(d.join("staged"));
+        zip_of(&d.join("a.xlsx"), &[("xl/workbook.xml", b"<workbook><sheets><sheet name=\"Shots\" sheetId=\"1\" r:id=\"r1\"/></sheets></workbook>"),
+            ("xl/_rels/workbook.xml.rels", b"<Relationships><Relationship Id=\"r1\" Target=\"worksheets/sheet1.xml\"/></Relationships>"),
+            ("xl/styles.xml", b"<styleSheet><fonts><font><sz val=\"10\"/><color rgb=\"FF000000\"/></font><font><b/><color rgb=\"FF0A53A8\"/></font></fonts>\
+                <fills><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFE4EEF5\"/><bgColor rgb=\"FFE4EEF5\"/></patternFill></fill></fills>\
+                <cellXfs><xf fontId=\"0\" fillId=\"0\"/><xf fontId=\"1\" fillId=\"1\"/></cellXfs>\
+                <dxfs><dxf><font><color rgb=\"FF795018\"/></font><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFFFF1DA\"/><bgColor rgb=\"FFFFF1DA\"/></patternFill></fill></dxf></dxfs></styleSheet>"),
+            ("xl/worksheets/sheet1.xml", b"<worksheet><cols><col min=\"1\" max=\"1\" width=\"30\"/></cols><sheetData>\
+                <row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Shot</t></is></c><c r=\"B1\" t=\"inlineStr\"><is><t>State</t></is></c><c r=\"C1\" t=\"inlineStr\"><is><t>Note</t></is></c></row>\
+                <row r=\"2\"><c r=\"A2\" s=\"1\" t=\"inlineStr\"><is><t>010</t></is></c><c r=\"B2\" t=\"inlineStr\"><is><t>PENDING</t></is></c><c r=\"C2\" t=\"inlineStr\"><is><t>Pending</t></is></c></row>\
+                <row r=\"3\"><c r=\"A3\" t=\"inlineStr\"><is><t>020</t></is></c><c r=\"B3\" t=\"inlineStr\"><is><t>Other</t></is></c><c r=\"C3\" s=\"1\"/></row>\
+                <row r=\"4\"><c r=\"A4\" t=\"inlineStr\"><is><t>030</t></is></c></row></sheetData>\
+                <conditionalFormatting sqref=\"B2:C4\"><cfRule type=\"cellIs\" dxfId=\"0\" operator=\"equal\"><formula>&quot;PENDING&quot;</formula></cfRule></conditionalFormatting>\
+                <dataValidations><dataValidation type=\"list\" sqref=\"B2:B4\"><formula1>&quot;PENDING,RECEIVED&quot;</formula1></dataValidation></dataValidations></worksheet>")]);
+        let (c, _) = xlsx(&d.join("a.xlsx"), &places).unwrap(); let t = &c[0];
+        let Kind::Table { columns, header_rows: 1 } = &t[0].kind else { panic!("a table with a header") };
+        // the dropdown's column: its options in the sheet's order, then the value the list does not name; a rule's colour, then the palette
+        let mn_doc::ColumnKind::Choice { options } = &columns[1].kind else { panic!("a choice column") };
+        assert_eq!(options.iter().map(|o| (o.label.as_str(), o.color.as_str())).collect::<Vec<_>>(), [("PENDING", "#795018"), ("RECEIVED", mn_edit::typed::PALETTE[1]), ("Other", mn_edit::typed::PALETTE[2])]);
+        assert_eq!(columns[0].width, Some(215)); assert!(matches!(columns[2].kind, mn_doc::ColumnKind::Text));
+        let cell = |r: usize, k: usize| { let row = t.iter().filter(|b| matches!(b.kind, Kind::Row { .. })).nth(r).unwrap(); let cell = t.iter().find(|b| b.id == row.children[k]).unwrap(); let p = t.iter().find(|b| b.id == cell.children[0]).unwrap();
+            (match &cell.kind { Kind::Cell { bg, .. } => bg.clone(), _ => String::new() }, p.text.clone(), p.spans.as_slice().iter().map(|s| s.mark.kind()).collect::<Vec<_>>()) };
+        // a styled cell: its fill, its text bold and coloured; an empty styled cell keeps its fill
+        assert_eq!(cell(1, 0), ("#e4eef5ff".into(), "010".into(), vec![MarkKind::Bold, MarkKind::Color])); assert_eq!(cell(2, 2).0, "#e4eef5ff");
+        // a dropdown's cell is a chip of its option, with no fill of the rule's under it
+        assert_eq!(cell(1, 1).0, ""); assert_eq!(cell(1, 1).2, vec![MarkKind::Choice]); assert_eq!(mn_edit::typed::chosen(&cell(1, 1).1, &t.iter().find(|b| b.text == cell(1, 1).1 && !b.spans.is_empty()).unwrap().spans), Some(options[0].id.clone()));
+        // the same rule on a text cell: its fill and its text's colour (the value compared without its case)
+        assert_eq!(cell(1, 2), ("#fff1daff".into(), "Pending".into(), vec![MarkKind::Color]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// The owner's own workbook (MN_XLSX_SAMPLE names it; never a tracked file): what the import makes of it.
+    #[test]
+    fn a_real_workbook_reads() {
+        let Some(p) = std::env::var_os("MN_XLSX_SAMPLE") else { return }; let d = dir("xlsx-real"); let places = Places::at(Some(d.clone())).staged_in(d.join("staged"));
+        let (c, lost) = xlsx(Path::new(&p), &places).unwrap(); let t = c.iter().find(|t| matches!(t[0].kind, Kind::Table { .. })).unwrap();
+        let Kind::Table { columns, header_rows } = &t[0].kind else { unreachable!() };
+        let kinds: Vec<String> = columns.iter().map(|c| match &c.kind { mn_doc::ColumnKind::Choice { options } => format!("choice[{}]", options.iter().map(|o| format!("{} {}", o.label, o.color)).collect::<Vec<_>>().join(", ")), _ => "text".into() }).collect();
+        println!("workbook: {} trees, lost {lost}, header rows {header_rows}, {} rows, widths {:?}", c.len(), t.iter().filter(|b| matches!(b.kind, Kind::Row { .. })).count(), columns.iter().map(|c| c.width).collect::<Vec<_>>());
+        for (i, k) in kinds.iter().enumerate() { println!("  column {i}: {k}"); }
+        println!("  filled cells {}, chips {}, coloured texts {}, bold texts {}", t.iter().filter(|b| matches!(&b.kind, Kind::Cell { bg, .. } if !bg.is_empty())).count(), t.iter().filter(|b| b.spans.as_slice().iter().any(|s| s.mark.kind() == MarkKind::Choice)).count(),
+            t.iter().filter(|b| b.spans.as_slice().iter().any(|s| s.mark.kind() == MarkKind::Color)).count(), t.iter().filter(|b| b.spans.as_slice().iter().any(|s| s.mark.kind() == MarkKind::Bold)).count());
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]

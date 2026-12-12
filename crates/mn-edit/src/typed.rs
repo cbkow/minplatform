@@ -21,7 +21,8 @@ pub fn chosen(text: &str, spans: &Spans) -> Option<String> {
     let sp = spans.as_slice().iter().find(|s| matches!(s.mark, Mark::Choice(_)))?; if text.is_empty() { return None }
     let Mark::Choice(p) = &sp.mark else { return None }; serde_json::from_str::<serde_json::Value>(p).ok()?.get("v")?.as_str().map(str::to_string)
 }
-pub(crate) fn chip(options: &[ChoiceOption], id: &str) -> (String, Spans) {
+/// A cell's paragraph that is a chip of `options`, `id` chosen: its text and its span.
+pub fn chip(options: &[ChoiceOption], id: &str) -> (String, Spans) {
     let Some(o) = options.iter().find(|o| o.id == id) else { return (String::new(), Spans::new()) };
     let mut s = Spans::new(); if !o.label.is_empty() { s.put(0, o.label.len(), Mark::Choice(payload(options, id))); } (o.label.clone(), s)
 }
