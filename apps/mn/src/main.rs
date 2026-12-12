@@ -35,6 +35,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 mod menu;
 mod paint;
 mod place;
+mod job;
 mod sidebar;
 mod toolbar;
 mod footer;
@@ -4619,6 +4620,8 @@ fn main() {
     objc2_foundation::NSUserDefaults::standardUserDefaults().setBool_forKey(true, objc2_foundation::ns_string!("ApplePressAndHoldEnabled"));
     let args: Vec<String> = std::env::args().collect();
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1).cloned());
+    // work without a window (row 647): files imported into a collection, a collection's blocks listed
+    if let Some(code) = job::run(&args) { std::process::exit(code) }
     // `--make-sample <file.mnd>`: writes a small synthetic collection (folders, notes, a canvas entry) and exits
     if let Some(path) = arg("--make-sample") {
         use mn_store::{Collection, DocKind};
