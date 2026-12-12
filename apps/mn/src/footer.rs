@@ -52,7 +52,7 @@ impl Footer {
         self.text = s.text.to_string(); self.warn = s.warn; self.link = s.link;
         if let Some(b) = self.side.buttons.first_mut() { b.enabled = s.has_file; b.selected = s.has_file && s.sidebar_open; }
         for (b, what) in self.group.buttons.iter_mut().zip(ORDER) {
-            let (enabled, selected) = match what { Do::Sidebar | Do::Readout => (false, false), Do::Paper => (s.can_paper, s.light), Do::Pin => (true, s.pinned), Do::Find => (s.has_note, s.finding), Do::Undo => (s.has_note && s.can_undo, false), Do::Redo => (s.has_note && s.can_redo, false),
+            let (enabled, selected) = match what { Do::Sidebar | Do::Readout => (false, false), Do::Paper => { b.icon = if s.light { "sun" } else { "moon" }; b.tooltip = if s.light { "Light paper \u{2014} press for dark".to_string() } else { "Dark paper \u{2014} press for light".to_string() }; (s.can_paper, false) } Do::Pin => (true, s.pinned), Do::Find => (s.has_note, s.finding), Do::Undo => (s.has_note && s.can_undo, false), Do::Redo => (s.has_note && s.can_redo, false),
                 // lit while something is not in the document yet
                 Do::Save => (s.has_file && !s.saving, s.unsaved) };
             b.enabled = enabled; b.selected = selected && enabled;

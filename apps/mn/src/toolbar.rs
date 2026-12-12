@@ -101,7 +101,7 @@ impl Toolbar {
         let mut pgroups = make(&page);
         for (b, tip) in pgroups[0].buttons.iter_mut().zip(["Pick a stroke (V) \u{2014} drag to move it, Delete to remove it; again to stop", "Pen (P) \u{2014} draws on the picture or the page; again to stop", "Pen path \u{2014} click for corners, drag for curves (Enter ends it, its first point closes it)", "Line (L)", "Arrow (A)", "Rectangle (R)", "Oval (O)", "Eraser (E) \u{2014} rubs out what it passes over"]) { b.tooltip = tip.to_string(); }
         for (b, tip) in pgroups[2].buttons.iter_mut().zip(["Pen colour \u{2014} or the picked stroke's", "Thinner line", "Thicker line"]) { b.tooltip = tip.to_string(); }
-        Toolbar { sets: [Default::default(), (make(&video), video.clone(), 3), (cgroups, canvas.clone(), 4), (pgroups, page.clone(), 3)], cur: 0, video: None, ink: None, groups, right_from: sets.len(), tools: sets, rect: Rect::ZERO, tooltips: Tooltips::default(), hidden: false, reading: false, can_read: false, read: ActionGroup::new(vec![ActionButton::new("book-open", &Tool::Reading.tooltip())]).compact(), scale: 1.0, chips: [None, None] }
+        Toolbar { sets: [Default::default(), (make(&video), video.clone(), 3), (cgroups, canvas.clone(), 4), (pgroups, page.clone(), 3)], cur: 0, video: None, ink: None, groups, right_from: sets.len(), tools: sets, rect: Rect::ZERO, tooltips: Tooltips::default(), hidden: false, reading: false, can_read: false, read: ActionGroup::new(vec![ActionButton::new("lock-open", &Tool::Reading.tooltip())]).compact(), scale: 1.0, chips: [None, None] }
     }
     /// Places the band from `x0` to `x1` at `y`; returns its height (0 when hidden). The groups flow left to right and
     /// wrap; when they all fit on one row the last groups move to the right end.
@@ -136,7 +136,8 @@ impl Toolbar {
         let which = if s.video.is_some() { 1 } else if let Some(i) = s.ink { if i.page { 3 } else { 2 } } else { 0 }; let swapped = which != self.cur;
         if swapped { let put = (std::mem::take(&mut self.groups), std::mem::take(&mut self.tools), self.right_from); let (g, tl, r) = std::mem::take(&mut self.sets[which]); self.sets[self.cur] = put; self.groups = g; self.tools = tl; self.right_from = r; self.cur = which; }
         self.video = s.video; self.ink = s.ink;
-        if let Some(b) = self.read.buttons.first_mut() { b.enabled = self.can_read; b.selected = self.reading && self.can_read; }
+        // the lock shows what the note is now: closed while reading, open while it can be changed
+        if let Some(b) = self.read.buttons.first_mut() { b.enabled = self.can_read; b.selected = self.reading && self.can_read; b.icon = if self.reading { "lock" } else { "lock-open" }; b.tooltip = if self.reading { Tool::Reading.tooltip() } else { Tool::Reading.tooltip().replacen("Reading: the note cannot be changed", "Lock the note for reading", 1) }; }
         if let (Some(v), 2 | 3) = (s.ink, which) { for (g, set) in self.groups.iter_mut().zip(&self.tools) { for (b, tool) in g.buttons.iter_mut().zip(set) { b.enabled = !matches!(tool, Tool::PtSelect | Tool::PtAdd | Tool::PtRemove | Tool::PtConvert) || v.path; b.selected = Some(*tool) == v.tool; } } return swapped }
         if let Some(v) = s.video { for (g, set) in self.groups.iter_mut().zip(&self.tools) { for (b, tool) in g.buttons.iter_mut().zip(set) {
             b.enabled = match tool { Tool::NoteDone | Tool::NoteDelete => v.on_note, Tool::PtSelect | Tool::PtAdd | Tool::PtRemove | Tool::PtConvert => v.path, _ => true };
