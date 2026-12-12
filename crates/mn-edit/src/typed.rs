@@ -188,7 +188,10 @@ impl Editor {
         let mut b = self.batch();
         let kind = match kind {
             ColumnKind::Choice { .. } => { let mut options: Vec<ChoiceOption> = vec![];
-                for v in &values { let l = clean_label(v); if l.is_empty() || options.iter().any(|o| o.label.to_lowercase() == l.to_lowercase()) { continue } options.push(ChoiceOption { id: BlockId::new().to_string(), label: l, color: PALETTE[options.len() % PALETTE.len()].to_string() }); }
+                // an option's colour: the colour its value's text has in the column, where it has one (a sheet's dropdown
+                // comes over as its chosen word in the option's colour, row 644); else the next of the palette
+                let ink = |cell: &BlockId| -> Option<String> { self.doc.children(Some(*cell)).iter().filter_map(|p| self.doc.get(*p)).find_map(|p| p.spans.as_slice().iter().find_map(|s| match &s.mark { mn_doc::Mark::Color(c) if c.len() == 7 && c.starts_with('#') => Some(c.clone()), _ => None })) };
+                for (cell, v) in cells.iter().zip(&values) { let l = clean_label(v); if l.is_empty() || options.iter().any(|o| o.label.to_lowercase() == l.to_lowercase()) { continue } let color = ink(cell).unwrap_or_else(|| PALETTE[options.len() % PALETTE.len()].to_string()); options.push(ChoiceOption { id: BlockId::new().to_string(), label: l, color }); }
                 ColumnKind::Choice { options } }
             k => k };
         self.set_spec(&mut b, table, c, kind.clone())?;

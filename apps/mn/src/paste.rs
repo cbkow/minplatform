@@ -285,6 +285,11 @@ impl Reader {
             covered(&mut out, &mut bgs, &mut carry);
             rows.push((head, out)); fills.push(bgs);
         }
+        // a sheet has no header cells: its first row is the header when every cell of it that holds something is bold
+        // throughout and the row under it is not
+        if self.opts.cells && rows.len() > 2 && !rows[0].0 {
+            let bold = |r: &(bool, Vec<Clip>)| { let full: Vec<&Block> = r.1.iter().flatten().flatten().filter(|b| !b.text.trim().is_empty()).collect(); full.len() >= 2 && full.iter().all(|b| b.spans.covers(0, b.text.len(), &Mark::Bold)) };
+            if bold(&rows[0]) && !bold(&rows[1]) { rows[0].0 = true; } }
         let cols = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
         if cols < 2 || !self.tables.is_empty() { for (_, cells) in rows { for cell in cells { for tree in cell { self.push(tree); } } } return }
         let mut columns = vec![ColumnSpec::default(); cols]; for (c, w) in columns.iter_mut().zip(&t.widths) { c.width = *w; }

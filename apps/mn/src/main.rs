@@ -182,7 +182,8 @@ struct PdfSel { id: BlockId, a: usize, b: usize, drag: bool }
 #[derive(Default)]
 struct Files { /// new notes start on light paper (row 643): this machine's choice, read once
     paper_new: Option<bool>, /// light paper is offered in the footer until then (a coloured table was pasted into a dark note), and the notes it was offered for
-    paper_offer: Option<Instant>, paper_offered: std::collections::HashSet<BlockId>, /// handed over with a file to make a note of (`minnotes:///…/x.mnd?note=file:///…`): the collection and the file; `hand_asked`: its opening was asked for once
+    paper_offer: Option<Instant>, paper_offered: std::collections::HashSet<BlockId>, /// choice columns are offered in the footer until then: the pasted table and its dropdown-like columns
+    choice_offer: Option<(Instant, BlockId, Vec<usize>)>, /// handed over with a file to make a note of (`minnotes:///…/x.mnd?note=file:///…`): the collection and the file; `hand_asked`: its opening was asked for once
     /// the pointer is over a video's words' bar: the bar and the whole of the words (drawn over it when they were cut)
     /// the pen's path under way on a picture or a PDF page (row 579), and where: the block, its page's frame in the window now, the record as it was, the page, the page's size
     /// the path tools on a page (row 580): the points picked; a hold's page (block, frame, record before, page, size, its lines, the path's place in them); what is drawn of the selected path this frame (frame, the page's width, the line)
@@ -422,11 +423,12 @@ impl App {
                 else if let Some(t) = self.files.gather.as_ref().and_then(|w| w.readout()) { (t, false) }
                 else if let Some(t) = self.files.site.as_ref().and_then(|w| w.readout()) { (t, false) }
                 else if self.files.paper_offer.is_some_and(|until| now < until) && !paint::light() { ("The pasted table has colours made for light paper \u{2014} click here to switch this note".to_string(), false) }
+                else if let Some((_, _, cols)) = self.files.choice_offer.as_ref().filter(|(until, _, _)| now < *until) { (match cols.len() { 1 => "1 column of the pasted table reads as a dropdown \u{2014} click here to make it a choice column".to_string(), n => format!("{n} columns of the pasted table read as dropdowns \u{2014} click here to make them choice columns") }, false) }
                 else if let Some((t, _)) = self.notice.as_ref().filter(|(_, until)| now < *until) { (t.clone(), false) }
                 else if self.store.as_ref().and_then(|st| st.session.as_ref()).is_some_and(|x| x.is_untitled()) { ("Untitled \u{2014} not saved to a document yet".to_string(), false) }
                 else if unsaved { (match n { 0 => "Changes not saved to the document".to_string(), 1 => "1 note changed \u{2014} not saved to the document".to_string(), n => format!("{n} notes changed \u{2014} not saved to the document") }, false) }
                 else { (self.status.as_ref().map(|x| x.0.clone()).unwrap_or_else(|| "Saved".to_string()), false) };
-            self.foot.sync(&footer::Shown { pinned: self.pinned, light: paint::light(), can_paper: !self.blank && self.store.is_some() && self.files.canvas.is_none() && !self.guide.as_ref().is_some_and(|g| g.shown.is_some()), text: &text, warn, link: (self.files.paper_offer.is_some_and(|until| now < until) && !paint::light() && self.files.unpack.is_none() && self.files.gather.as_ref().is_none_or(|w| w.readout().is_none()) && self.files.site.as_ref().is_none_or(|w| w.readout().is_none())) || (self.files.gather.as_ref().is_some_and(|w| w.readout().is_some()) || self.files.site.as_ref().is_some_and(|w| w.readout().is_some())) && self.saving.is_none() && !self.status.as_ref().is_some_and(|x| x.1), finding: self.files.find.is_some(), has_note: !self.blank || self.files.canvas.is_some(), has_file: self.store.is_some(), sidebar_open: self.sidebar.as_ref().is_some_and(|sb| !sb.rail.collapsed), can_undo: self.files.canvas.as_ref().filter(|_| self.files.card.is_none()).map(|c| c.can_undo()).unwrap_or(st.can_undo), can_redo: self.files.canvas.as_ref().filter(|_| self.files.card.is_none()).map(|c| c.can_redo()).unwrap_or(st.can_redo), unsaved, saving: self.saving.is_some() }); }
+            self.foot.sync(&footer::Shown { pinned: self.pinned, light: paint::light(), can_paper: !self.blank && self.store.is_some() && self.files.canvas.is_none() && !self.guide.as_ref().is_some_and(|g| g.shown.is_some()), text: &text, warn, link: ((self.files.paper_offer.is_some_and(|until| now < until) && !paint::light() || self.files.choice_offer.as_ref().is_some_and(|x| now < x.0)) && self.files.unpack.is_none() && self.files.gather.as_ref().is_none_or(|w| w.readout().is_none()) && self.files.site.as_ref().is_none_or(|w| w.readout().is_none())) || (self.files.gather.as_ref().is_some_and(|w| w.readout().is_some()) || self.files.site.as_ref().is_some_and(|w| w.readout().is_some())) && self.saving.is_none() && !self.status.as_ref().is_some_and(|x| x.1), finding: self.files.find.is_some(), has_note: !self.blank || self.files.canvas.is_some(), has_file: self.store.is_some(), sidebar_open: self.sidebar.as_ref().is_some_and(|sb| !sb.rail.collapsed), can_undo: self.files.canvas.as_ref().filter(|_| self.files.card.is_none()).map(|c| c.can_undo()).unwrap_or(st.can_undo), can_redo: self.files.canvas.as_ref().filter(|_| self.files.card.is_none()).map(|c| c.can_redo()).unwrap_or(st.can_redo), unsaved, saving: self.saving.is_some() }); }
         if let (Some(c), Some(cv)) = (self.files.card.as_mut(), self.files.canvas.as_ref()) { if let Some(r) = cv.rect_of(c.el) { if r != c.rect { self.geom_moved = Some(Instant::now()); } c.rect = r; } }
         if let Some(sb) = self.sidebar.as_mut() { sb.defer_open = self.files.canvas.is_some() && self.files.card.is_none(); }
         let page_w = match &self.files.card { Some(c) => (c.rect.width() - 2.0 * CARD_PAD * s).max(120.0 * s), None => (w as f64 - self.side_w - 2.0 * MARGIN * s).max(320.0 * s) };
@@ -1143,6 +1145,20 @@ impl App {
         let Some(st) = self.store.as_mut() else { return };
         if let Err(e) = st.col.set_paper(st.note, if light { "light" } else { "" }) { eprintln!("paper: {e}"); return }
         st.unpublished = true; st.edited_since_stage = true; st.edited = Some(Instant::now()); let id = st.note; self.changed.insert(id);
+        if let Some(g) = &self.gpu { g.window.request_redraw(); }
+    }
+    /// The offer in the footer is taken: each of the pasted table's dropdown-like columns becomes a choice column, its
+    /// options the values in it (in the colours their text had).
+    fn choice_offer_take(&mut self) {
+        let Some((_, table, cols)) = self.files.choice_offer.take() else { return }; if self.reading { return }
+        let now = self.now_ms(); let mut made = 0;
+        for c in cols {
+            let head = match self.ed.doc.get(table).map(|t| &t.kind) { Some(Kind::Table { header_rows, .. }) => *header_rows as usize, _ => return };
+            let Some(p) = self.ed.doc.children(Some(table)).get(head).and_then(|r| self.ed.doc.children(Some(*r)).get(c)).and_then(|cell| self.ed.doc.children(Some(*cell)).first()).copied() else { continue };
+            self.ed.set_selection(Some(mn_edit::Selection::caret(mn_edit::Pos { block: p, at: 0 })));
+            if let Ok(d) = self.ed.table_set_kind(ColumnKind::Choice { options: vec![] }, now) { if d != Dirty::Nothing { made += 1; } self.apply(d); }
+        }
+        if made > 0 { self.layout = None; self.notice = Some((match made { 1 => "1 column is a choice column now \u{2014} Undo takes it back".to_string(), n => format!("{n} columns are choice columns now \u{2014} Undo takes them back") }, Instant::now() + std::time::Duration::from_secs(6))); }
         if let Some(g) = &self.gpu { g.window.request_redraw(); }
     }
     fn sync_paper_checks(&mut self) { #[cfg(target_os = "macos")] if let Some(m) = self.menu.as_ref() { m.set_check(&menu::Cmd::PaperLight, paint::light()); m.set_check(&menu::Cmd::PaperNew, *self.files.paper_new.get_or_insert_with(new_paper_light)); } }
@@ -2885,7 +2901,15 @@ impl App {
             // (row 644) - a paste never changes the paper itself
             if !paint::light() && c.iter().any(|t| matches!(t.first().map(|b| &b.kind), Some(Kind::Table { .. })) && t.iter().any(|b| matches!(&b.kind, Kind::Cell { bg, .. } if !bg.is_empty()) || b.spans.as_slice().iter().any(|s| matches!(s.mark, Mark::Color(_))))) {
                 if let Some(id) = self.store.as_ref().map(|st| st.note).filter(|_| self.files.canvas.is_none() && !self.guide.as_ref().is_some_and(|g| g.shown.is_some())) { if self.files.paper_offered.insert(id) { self.files.paper_offer = Some(Instant::now() + std::time::Duration::from_secs(20)); } } }
-            return frag(self, c) }
+            // a pasted table whose columns read as dropdowns (a few values, said again and again): making them choice
+            // columns is offered after the paper, never done unasked (row 644)
+            let had: std::collections::HashSet<BlockId> = self.ed.doc.walk().iter().filter(|b| matches!(b.kind, Kind::Table { .. })).map(|b| b.id).collect();
+            let table_pasted = c.iter().any(|t| matches!(t.first().map(|b| &b.kind), Some(Kind::Table { .. })));
+            let d = frag(self, c);
+            if table_pasted { if let Some(t) = self.ed.doc.walk().iter().find(|b| matches!(b.kind, Kind::Table { .. }) && !had.contains(&b.id)).map(|b| b.id) {
+                let cols = dropdown_columns(&self.ed.doc, t);
+                if !cols.is_empty() { let wait = if self.files.paper_offer.is_some_and(|u| Instant::now() < u) { 40 } else { 20 }; self.files.choice_offer = Some((Instant::now() + std::time::Duration::from_secs(wait), t, cols)); } } }
+            return d }
         if pixels(self) { return Dirty::Nothing }
         // a spreadsheet's text with no markup beside it: a table of its own
         if let Some(t) = text.as_deref().filter(|t| t.contains('\t') && t.trim_end().contains('\n') && !self.ed.in_blocks()) { self.follow = true; if let Ok((d, _)) = self.ed.paste_grid_text(t, now) { if d != Dirty::Nothing { self.layout = None; return d } } }
@@ -3313,7 +3337,7 @@ impl App {
             // a press on a button is the button's to the end: the release must come back here, not go to the page
             if hit.is_some() || e.pos().is_some_and(|(x, y)| self.splash.iter().any(|b| b.hit(x, y))) { return true } }
         let (did, on_foot) = self.foot.event(&e, now);
-        if !did.is_empty() || on_foot { for d in did { self.menu_cmd(match d { footer::Do::Pin => menu::Cmd::Pin, footer::Do::Paper => menu::Cmd::PaperLight, footer::Do::Undo => menu::Cmd::Undo, footer::Do::Redo => menu::Cmd::Redo, footer::Do::Save => menu::Cmd::Save, footer::Do::Sidebar => menu::Cmd::Sidebar, footer::Do::Readout => { if self.files.paper_offer.take().is_some_and(|until| Instant::now() < until) && !paint::light() { self.set_paper(true); } else if let Some(w) = self.files.gather.as_mut() { w.shown = true; } else if let Some(w) = self.files.site.as_mut() { w.shown = true; } continue } footer::Do::Find => { if self.files.find.is_some() { self.find_close(); } else { self.find_open(); } continue } }); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return true }
+        if !did.is_empty() || on_foot { for d in did { self.menu_cmd(match d { footer::Do::Pin => menu::Cmd::Pin, footer::Do::Paper => menu::Cmd::PaperLight, footer::Do::Undo => menu::Cmd::Undo, footer::Do::Redo => menu::Cmd::Redo, footer::Do::Save => menu::Cmd::Save, footer::Do::Sidebar => menu::Cmd::Sidebar, footer::Do::Readout => { if self.files.paper_offer.take().is_some_and(|until| Instant::now() < until) && !paint::light() { self.set_paper(true); } else if self.files.choice_offer.as_ref().is_some_and(|x| Instant::now() < x.0) { self.choice_offer_take(); } else if let Some(w) = self.files.gather.as_mut() { w.shown = true; } else if let Some(w) = self.files.site.as_mut() { w.shown = true; } continue } footer::Do::Find => { if self.files.find.is_some() { self.find_close(); } else { self.find_open(); } continue } }); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return true }
         let (tools, on_bar) = self.bar.event(&e, now);
         if !tools.is_empty() || on_bar { for tool in tools { self.tool(tool); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return true }
         let (Some(sb), Some(g)) = (self.sidebar.as_mut(), self.gpu.as_mut()) else { return false };
@@ -4437,6 +4461,23 @@ fn recent_clear() { let _ = std::fs::remove_file(recent_file()); }
 
 /// The page's metrics with the theme's colours for text and links.
 fn style() -> Style { let light = paint::light(); let mut syntax = mn_layout::palette(if light { &mn_layout::syntax::LIGHT } else { &mn_layout::syntax::DARK }); syntax[mn_layout::syntax::Tok::Comment.index()] = paint::subdued(); Style { text: paint::text(), link: paint::link(), syntax, light, ..Style::default() } }
+/// The columns of a table that read as dropdowns (row 644): under the header, at least four cells hold something, each
+/// one short line, and between two and eight different values fill them, each value said twice on average or more. One
+/// value alone counts when its text is coloured: a sheet's dropdown shows its chosen word in the option's colour.
+fn dropdown_columns(doc: &Doc, table: BlockId) -> Vec<usize> {
+    let (head, n) = match doc.get(table).map(|t| &t.kind) { Some(Kind::Table { header_rows, columns }) => (*header_rows as usize, columns.len()), _ => return vec![] };
+    let rows: Vec<BlockId> = doc.children(Some(table)).iter().skip(head).copied().collect();
+    (0..n).filter(|c| {
+        if matches!(doc.get(table).map(|t| &t.kind), Some(Kind::Table { columns, .. }) if !matches!(columns[*c].kind, ColumnKind::Text)) { return false }
+        let mut values: Vec<String> = vec![]; let mut filled = 0; let mut inked = true;
+        for r in &rows { let Some(cell) = doc.children(Some(*r)).get(*c) else { continue }; let kids = doc.children(Some(*cell));
+            let text: Vec<&str> = kids.iter().filter_map(|k| doc.get(*k)).map(|b| b.text.trim()).filter(|t| !t.is_empty()).collect();
+            if text.is_empty() { continue } if text.len() > 1 || text[0].chars().count() > 24 || text[0].contains('\n') { return false }
+            inked &= kids.iter().filter_map(|k| doc.get(*k)).any(|b| b.spans.as_slice().iter().any(|s| matches!(s.mark, Mark::Color(_))));
+            filled += 1; let v = text[0].to_lowercase(); if !values.contains(&v) { values.push(v); if values.len() > 8 { return false } } }
+        filled >= 4 && values.len() * 2 <= filled && (values.len() >= 2 || inked)
+    }).collect()
+}
 /// New notes start on light paper (row 643): this machine's choice, a small file beside the player's settings.
 fn paper_file() -> std::path::PathBuf { player_file().with_file_name("paper.json") }
 fn new_paper_light() -> bool { std::fs::read_to_string(paper_file()).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v.get("newLight").and_then(|x| x.as_bool())).unwrap_or(false) }
