@@ -180,7 +180,8 @@ struct Importing { rx: std::sync::mpsc::Receiver<Result<import::Done, String>>, 
 struct Unpack { rx: std::sync::mpsc::Receiver<(u64, Option<Result<std::path::PathBuf, String>>)>, done: Arc<std::sync::atomic::AtomicU64>, stop: Arc<std::sync::atomic::AtomicBool>, total: u64, name: String, drawn: Instant }
 struct PdfSel { id: BlockId, a: usize, b: usize, drag: bool }
 #[derive(Default)]
-struct Files { /// handed over with a file to make a note of (`minnotes:///…/x.mnd?note=file:///…`): the collection and the file; `hand_asked`: its opening was asked for once
+struct Files { /// new notes start on light paper (row 643): this machine's choice, read once
+    paper_new: Option<bool>, /// handed over with a file to make a note of (`minnotes:///…/x.mnd?note=file:///…`): the collection and the file; `hand_asked`: its opening was asked for once
     /// the pointer is over a video's words' bar: the bar and the whole of the words (drawn over it when they were cut)
     /// the pen's path under way on a picture or a PDF page (row 579), and where: the block, its page's frame in the window now, the record as it was, the page, the page's size
     /// the path tools on a page (row 580): the points picked; a hold's page (block, frame, record before, page, size, its lines, the path's place in them); what is drawn of the selected path this frame (frame, the page's width, the line)
@@ -394,13 +395,15 @@ impl App {
         self.canvas_save(false);
         self.find_refresh();
         self.search_step();
+        // the paper of what is shown (row 643): the painter is told, and a layout shaped for the other paper is made again
+        { let light = self.paper_light(); if light != paint::light() { paint::set_light(light); self.layout = None; self.sync_paper_checks(); } }
         let Some(g) = self.gpu.as_mut() else { return };
         let t = Instant::now();
         let (w, h) = g.presenter.size(); let s = g.window.scale_factor(); let now = Instant::now();
         // the sidebar takes its width off the page (it slides when it folds, so the page follows frame by frame)
         // the band: across the window (the sidebar starts below it) or over the page only (beside the sidebar)
         // (Windows, row 370: the menu bar is a strip of the window's own, above them both)
-        let menu_h = match self.menubar.as_mut() { Some(mb) => { let o = self.files.xopts.unwrap_or_else(export_settings); mb.sync([o.paths, o.video_notes, self.pinned], &mut g.fonts); mb.bar.layout(&mut g.fonts, 0.0, 0.0, w as f64, Rect::new(0.0, 0.0, w as f64, h as f64), s); mb.bar.rect.height() } None => 0.0 };
+        let menu_h = match self.menubar.as_mut() { Some(mb) => { let o = self.files.xopts.unwrap_or_else(export_settings); mb.sync([o.paths, o.video_notes, self.pinned, paint::light(), *self.files.paper_new.get_or_insert_with(new_paper_light)], &mut g.fonts); mb.bar.layout(&mut g.fonts, 0.0, 0.0, w as f64, Rect::new(0.0, 0.0, w as f64, h as f64), s); mb.bar.rect.height() } None => 0.0 };
         if self.bar_wide { self.top = menu_h + self.bar.layout(&mut g.fonts, 0.0, w as f64, menu_h, s); self.side_w = self.sidebar.as_mut().map(|sb| sb.layout(self.top, h as f64, s, now)).unwrap_or(0.0); }
         else { self.side_w = self.sidebar.as_mut().map(|sb| sb.layout(menu_h, h as f64, s, now)).unwrap_or(0.0); self.top = menu_h + self.bar.layout(&mut g.fonts, self.side_w, w as f64, menu_h, s); }
         // the sidebar's caret floats over the page's top left corner: it is hit before the band
@@ -559,7 +562,7 @@ impl App {
             f.layout(&mut g.fonts, band.inset(-2.0 * s), s); f.paint(scene, &mut g.fonts, s); } }
         // the whole of a note's words while the pointer is over their bar, when two lines did not hold them (row 577)
         if let Some((bar, words, key, done)) = self.files.cap_over.clone() {
-            let (size, ink) = ((12.0 * s) as f32, paint::text()); let wide = (bar.width() - 20.0 * s).max(40.0);
+            let (size, ink) = ((12.0 * s) as f32, paint::ui_text()); let wide = (bar.width() - 20.0 * s).max(40.0);
             // (the room the bar gives the words: after the tick and the time, as `paint::note` lays them)
             let lead = 10.0 * s + if done { g.fonts.icon("check", (12.0 * s) as f32, ink).map(|c| c.width() as f64 + 6.0 * s).unwrap_or(0.0) } else { 0.0 } + g.fonts.layout(&key, min_ui::Family::Sans, (11.0 * s) as f32, 500.0, ink).width() as f64 + 10.0 * s;
             if paint::two_lines(&mut g.fonts, &words, size, ink, bar.width() - lead - 10.0 * s).1 {
@@ -593,14 +596,14 @@ impl App {
         // files dragged over the page: the line where they would land
         if let Some((_, line)) = &self.files.drag { scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::accent(), None, &kurbo::RoundedRect::from_rect(*line + off, s)); }
         // a composition is underlined where it stands
-        if let Some((id, a, b)) = self.ed.preedit() { for r in l.range_rects(&self.ed.doc, id, a, b) { let r = r + off; scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, peniko::Color::WHITE, None, &Rect::new(r.x0, r.y1 - 1.5 * s, r.x1, r.y1)); } }
+        if let Some((id, a, b)) = self.ed.preedit() { for r in l.range_rects(&self.ed.doc, id, a, b) { let r = r + off; scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::text(), None, &Rect::new(r.x0, r.y1 - 1.5 * s, r.x1, r.y1)); } }
         // the caret's table: its row's and its column's handles, and the strips that add a row and a column at the end
         if let Some(ui) = (!self.blank && !self.reading && self.files.picker.is_none()).then(|| table_ui(&self.ed, l, s, off)).flatten() {
-            scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, min_ui::paint::color(min_theme::tokens::BACKGROUND_LAYER_2_COLOR), None, &kurbo::RoundedRect::from_rect(ui.col, 7.0 * s));
+            scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::raised(), None, &kurbo::RoundedRect::from_rect(ui.col, 7.0 * s));
             for (r, icon) in [(ui.row, "dots-six-vertical"), (ui.col, "dots-six")] { if let Some(i) = g.fonts.icon(icon, (16.0 * s) as f32, paint::subdued()) { min_ui::fonts::draw_layout(scene, &i, kurbo::Affine::translate((r.center().x - i.width() as f64 / 2.0, r.center().y - i.height() as f64 / 2.0))); } }
-            if let Some((r, _)) = ui.board { scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, min_ui::paint::color(min_theme::tokens::BACKGROUND_LAYER_2_COLOR), None, &kurbo::RoundedRect::from_rect(r, min_theme::tokens::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s));
+            if let Some((r, _)) = ui.board { scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::raised(), None, &kurbo::RoundedRect::from_rect(r, min_theme::tokens::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s));
                 let lb = g.fonts.layout("Show as Board", min_ui::Family::Sans, (12.0 * s) as f32, 500.0, min_ui::paint::color(min_theme::tokens::NEUTRAL_CONTENT_COLOR_DEFAULT)); min_ui::fonts::draw_layout(scene, &lb, kurbo::Affine::translate((r.center().x - lb.width() as f64 / 2.0, r.center().y - lb.height() as f64 / 2.0))); }
-            for r in [ui.add_row, ui.add_col] { scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, min_ui::paint::color(min_theme::tokens::BACKGROUND_LAYER_2_COLOR), None, &kurbo::RoundedRect::from_rect(r, 3.0 * s));
+            for r in [ui.add_row, ui.add_col] { scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::raised(), None, &kurbo::RoundedRect::from_rect(r, 3.0 * s));
                 if let Some(i) = g.fonts.icon("plus", (10.0 * s) as f32, paint::subdued()) { min_ui::fonts::draw_layout(scene, &i, kurbo::Affine::translate((r.center().x - i.width() as f64 / 2.0, r.center().y - i.height() as f64 / 2.0))); } }
         }
         // the handle beside the caret's block; while it is dragged, the line where the blocks would land and how many they are
@@ -611,7 +614,7 @@ impl App {
                 if let Some((_, line)) = &gr.drop { scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::accent(), None, &kurbo::RoundedRect::from_rect(*line + off, s)); }
                 let n = self.ed.run_len(); let label = if n == 1 { "1 block".to_string() } else { format!("{n} blocks") };
                 let label = match gr.to_note.and_then(|id| self.sidebar.as_ref().and_then(|sb| sb.row(id)).map(|r| r.title.clone())) { Some(t) => format!("{} {label} to \u{201c}{}\u{201d}", if self.mods.2 { "Copy" } else { "Move" }, t.chars().take(28).collect::<String>()), None => label };
-                let t = g.fonts.layout(&label, min_ui::Family::Sans, (12.0 * s) as f32, 500.0, paint::text());
+                let t = g.fonts.layout(&label, min_ui::Family::Sans, (12.0 * s) as f32, 500.0, paint::ui_text());
                 let (px, py) = (self.pointer.0 + 14.0 * s, self.pointer.1 + 10.0 * s);
                 let chip = kurbo::Rect::new(px, py, px + t.width() as f64 + 16.0 * s, py + t.height() as f64 + 8.0 * s);
                 scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, min_ui::paint::color(min_theme::tokens::BACKGROUND_LAYER_2_COLOR), None, &kurbo::RoundedRect::from_rect(chip, 6.0 * s));
@@ -663,7 +666,7 @@ impl App {
         self.bar.paint_tooltip(scene, &mut g.fonts, view, now); self.foot.paint_tooltip(scene, &mut g.fonts, view, now);
         if self.ctx.is_open() { self.ctx.paint(scene, &mut g.fonts, s); }
         if let Some(mb) = self.menubar.as_ref() { mb.bar.paint(scene, &mut g.fonts, s); mb.bar.paint_menus(scene, &mut g.fonts, s); }
-        self.pal.paint(scene, &mut g.fonts, paint::page(), now);
+        self.pal.paint(scene, &mut g.fonts, paint::ui_page(), now);
         if self.foot.tick(now) { g.window.request_redraw(); }
         if self.bar.tick(now) { g.window.request_redraw(); }
         if let Some(w) = self.files.gather.as_mut() { w.paint(scene, &mut g.fonts, view, s, now); if w.animating(now) { g.window.request_redraw(); } }
@@ -1126,6 +1129,20 @@ impl App {
         std::thread::spawn(move || { let got = match kind { 0 => dlg.save_file().into_iter().collect(), 1 => dlg.pick_file().into_iter().collect(), 3 => dlg.pick_folder().into_iter().collect(), _ => dlg.pick_files().unwrap_or_default() };
             *PANEL_DONE.lock().unwrap() = Some(got); if let Some(w) = WAKE.get() { w.wake_up(); } });
     }
+    /// The open note is on light paper (row 643). A canvas, the guide and a window with no collection are never.
+    fn paper_light(&self) -> bool {
+        if self.blank || self.files.canvas.is_some() || self.guide.as_ref().is_some_and(|g| g.shown.is_some()) { return false }
+        self.store.as_ref().is_some_and(|st| st.col.paper(st.note) == "light")
+    }
+    /// The open note's paper is set: it is the note's own, kept in the collection, so everyone who opens it sees it so.
+    fn set_paper(&mut self, light: bool) {
+        if self.blank || self.files.canvas.is_some() || self.guide.as_ref().is_some_and(|g| g.shown.is_some()) { return }
+        let Some(st) = self.store.as_mut() else { return };
+        if let Err(e) = st.col.set_paper(st.note, if light { "light" } else { "" }) { eprintln!("paper: {e}"); return }
+        st.unpublished = true; st.edited_since_stage = true; st.edited = Some(Instant::now()); let id = st.note; self.changed.insert(id);
+        if let Some(g) = &self.gpu { g.window.request_redraw(); }
+    }
+    fn sync_paper_checks(&mut self) { #[cfg(target_os = "macos")] if let Some(m) = self.menu.as_ref() { m.set_check(&menu::Cmd::PaperLight, paint::light()); m.set_check(&menu::Cmd::PaperNew, *self.files.paper_new.get_or_insert_with(new_paper_light)); } }
     fn sync_export_checks(&mut self) { let o = *self.files.xopts.get_or_insert_with(export_settings); #[cfg(target_os = "macos")] if let Some(m) = self.menu.as_ref() { m.set_check(&menu::Cmd::ExportPaths, o.paths); m.set_check(&menu::Cmd::ExportVideoNotes, o.video_notes); } let _ = o; }
     fn export_toggle(&mut self, paths: bool) { let mut o = *self.files.xopts.get_or_insert_with(export_settings); if paths { o.paths = !o.paths; } else { o.video_notes = !o.video_notes; } self.files.xopts = Some(o); save_export_settings(o); self.sync_export_checks(); }
     /// The open note's name, as the sidebar has it.
@@ -1146,7 +1163,7 @@ impl App {
         let Some(path) = to else { let dlg = rfd::FileDialog::new().set_title(format!("Export as {kind}")).add_filter(kind, &[ext]).set_file_name(format!("{safe}{}.{ext}", if fmt == 4 { "-poster" } else if on_canvas { "-canvas" } else { "" })); self.panel(dlg, 0, move |me, p| me.export(fmt, p.into_iter().next())); return };
         // one at a time: the file being written is said in the footer
         if self.files.exporting.is_some() { self.notice = Some(("An export is still being written \u{2014} one at a time".into(), soon(6))); if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
-        let opts = *self.files.xopts.get_or_insert_with(export_settings);
+        let opts = export::Opts { light: !on_canvas && self.paper_light(), ..*self.files.xopts.get_or_insert_with(export_settings) };
         let gpu = self.gpu.as_ref().map(|g| (g.presenter.engine.device.clone(), g.presenter.engine.queue.clone()));
         let when = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M").to_string();
         // what goes out is taken HERE, as it stands now (the note goes on being typed in while it is written): the note's
@@ -1431,10 +1448,11 @@ impl App {
             if !matches!(kind, K::Folder) { shown.push((pages.len(), e.title.clone(), matches!(kind, K::Canvas(_)))); }
             pages.push(Page { id: e.id, parent: e.parent, title: e.title.clone(), kind });
         }
+        let light: std::collections::HashSet<BlockId> = pages.iter().filter(|p| matches!(p.kind, K::Note(_)) && st.col.paper(p.id) == "light").map(|p| p.id).collect();
         let se = st.session.as_ref(); let (base, staged) = (se.and_then(|x| x.original().parent().map(|p| p.to_path_buf())), se.map(|x| x.media_dir()));
         let name = se.and_then(|x| x.original().file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Collection".into());
         let files = w.files.on; let videos = w.videos.on; let password = w.password().or_else(|| std::env::var("MN_SITE_PW").ok().filter(|p| !p.is_empty())); let opts = *self.files.xopts.get_or_insert_with(export_settings);
-        let job = Job { pages, dest: dest.clone(), opts, files, videos, password, name, when: jiff::Zoned::now().strftime("%Y-%m-%d %H:%M").to_string(), cards };
+        let job = Job { pages, light, dest: dest.clone(), opts, files, videos, password, name, when: jiff::Zoned::now().strftime("%Y-%m-%d %H:%M").to_string(), cards };
         let prog = std::sync::Arc::new(Progress::new(job.pages.len())); let gpu = self.gpu.as_ref().map(|g| (g.presenter.engine.device.clone(), g.presenter.engine.queue.clone()));
         let settings = sessions_root().parent().unwrap_or(std::path::Path::new(".")).to_path_buf(); let p = prog.clone();
         let wake = || { if let Some(w) = WAKE.get() { w.wake_up(); } };
@@ -1557,6 +1575,7 @@ impl App {
         let (Some(st), Some(sb)) = (self.store.as_mut(), self.sidebar.as_mut()) else { return };
         let parent = match self.files.import_parent { Some(p) => p, None => sb.selected.or(Some(st.note)).and_then(|s| sb.row(s)).and_then(|r| if r.kind == mn_store::DocKind::Folder { Some(r.id) } else { r.parent }) };
         let made = st.col.create(parent, mn_store::DocKind::Note, &done.title).and_then(|id| st.col.save_note(id, &import::doc_of(&done.clip)).map(|_| id));
+        if let Ok(id) = &made { if done.light || new_paper_light() { let _ = st.col.set_paper(*id, "light"); } }
         let id = match made { Ok(id) => id, Err(e) => { eprintln!("import: {e}"); use min_ui::text_button::Variant as V; self.ask(Ask::Notice, &format!("Couldn\u{2019}t import \u{201c}{}\u{201d}", done.title), &e.to_string(), vec![("OK", V::Primary)]); return } };
         st.unpublished = true; st.edited_since_stage = true; sb.set_tree(&st.col); sb.selected = Some(id); sb.focused = false; self.changed.insert(id);
         println!("imported: {} ({} blocks, {} pictures not found)", done.title, done.clip.iter().map(|t| t.len()).sum::<usize>(), done.lost);
@@ -2944,6 +2963,8 @@ impl App {
             M::UserGuide => self.guide_show("index"), M::ShortcutsPage => self.guide_show("shortcuts"),
             M::Pin => { let on = !self.pinned; self.set_pinned(on, true); }
             M::Reading => { let on = !self.reading; self.set_reading(on); }
+            M::PaperLight => { let on = !self.paper_light(); self.set_paper(on); }
+            M::PaperNew => { let on = !*self.files.paper_new.get_or_insert_with(new_paper_light); self.files.paper_new = Some(on); save_new_paper(on); self.sync_paper_checks(); if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             M::Toolbar => { self.bar.hidden = !self.bar.hidden; self.layout = None; }
             M::Footer => { self.foot.hidden = !self.foot.hidden; self.layout = None; }
             M::ToolbarWide => { self.bar_wide = !self.bar_wide; self.layout = None; }
@@ -3150,7 +3171,7 @@ impl App {
         let (Some(st), Some(sb), Some(g)) = (self.store.as_mut(), self.sidebar.as_mut(), self.gpu.as_mut()) else { return };
         let parent = sb.selected.filter(|s| !sb.is_guide(*s)).or(Some(st.note)).and_then(|s| sb.row(s)).and_then(|r| if r.kind == mn_store::DocKind::Folder { Some(r.id) } else { r.parent });
         let id = match st.col.create(parent, kind, if kind == mn_store::DocKind::Folder { "New folder" } else { "" }) { Ok(id) => id, Err(e) => { eprintln!("new: {e}"); return } };
-        if kind == mn_store::DocKind::Note { let mut d = Doc::new(); d.insert(None, 0, BlockId::new(), Kind::Paragraph, "").unwrap(); let _ = st.col.save_note(id, &d); }
+        if kind == mn_store::DocKind::Note { let mut d = Doc::new(); d.insert(None, 0, BlockId::new(), Kind::Paragraph, "").unwrap(); let _ = st.col.save_note(id, &d); if new_paper_light() { let _ = st.col.set_paper(id, "light"); } }
         st.unpublished = true; sb.set_tree(&st.col); sb.selected = Some(id); self.changed.insert(id);
         if kind == mn_store::DocKind::Folder { sb.start_rename(id, &mut g.fonts); g.window.request_redraw(); } else if kind == mn_store::DocKind::Canvas { sb.focused = false; self.open_canvas(id); } else { sb.focused = false; self.open_note(id); self.ed.select_all(); }
     }
@@ -4354,7 +4375,7 @@ fn notices_file() -> Option<std::path::PathBuf> {
 }
 fn export_settings() -> export::Opts {
     let v: serde_json::Value = std::fs::read_to_string(export_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    export::Opts { paths: v.get("paths").and_then(|x| x.as_bool()).unwrap_or(true), video_notes: v.get("videoNotes").and_then(|x| x.as_bool()).unwrap_or(true) }
+    export::Opts { paths: v.get("paths").and_then(|x| x.as_bool()).unwrap_or(true), video_notes: v.get("videoNotes").and_then(|x| x.as_bool()).unwrap_or(true), light: false }
 }
 fn save_export_settings(o: export::Opts) { let f = export_file(); if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); } let _ = std::fs::write(f, serde_json::json!({ "paths": o.paths, "videoNotes": o.video_notes }).to_string()); }
 fn pen_file() -> std::path::PathBuf { player_file().with_file_name("pen.json") }
@@ -4404,7 +4425,11 @@ fn recent_add(path: &std::path::Path) {
 fn recent_clear() { let _ = std::fs::remove_file(recent_file()); }
 
 /// The page's metrics with the theme's colours for text and links.
-fn style() -> Style { let mut syntax = mn_layout::palette(&mn_layout::syntax::DARK); syntax[mn_layout::syntax::Tok::Comment.index()] = paint::subdued(); Style { text: paint::text(), link: paint::link(), syntax, ..Style::default() } }
+fn style() -> Style { let light = paint::light(); let mut syntax = mn_layout::palette(if light { &mn_layout::syntax::LIGHT } else { &mn_layout::syntax::DARK }); syntax[mn_layout::syntax::Tok::Comment.index()] = paint::subdued(); Style { text: paint::text(), link: paint::link(), syntax, light, ..Style::default() } }
+/// New notes start on light paper (row 643): this machine's choice, a small file beside the player's settings.
+fn paper_file() -> std::path::PathBuf { player_file().with_file_name("paper.json") }
+fn new_paper_light() -> bool { std::fs::read_to_string(paper_file()).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v.get("newLight").and_then(|x| x.as_bool())).unwrap_or(false) }
+fn save_new_paper(on: bool) { let f = paper_file(); if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); } let _ = std::fs::write(f, serde_json::json!({ "newLight": on }).to_string()); }
 
 /// Where staged sessions live on this machine (row 272: never beside the file).
 /// The tables of a note that are shown as boards: (the table, its block's place in the window, how far it is scrolled sideways).

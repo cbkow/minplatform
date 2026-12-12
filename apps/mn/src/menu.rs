@@ -10,7 +10,7 @@ pub enum Cmd {
     Undo, Redo, Cut, Copy, Paste, PastePlain, PasteMarkdown, SelectAll,
     Bold, Italic, Underline, Strike, Code, Highlight, ClearFormat,
     Sidebar, Toolbar, ToolbarWide, Footer,
-    ExportHtml, ExportSite, ExportMarkdown, ExportDocx, ExportPdf, ExportPoster, CopyMarkdown, ExportPaths, ExportVideoNotes, ExportPackage, CollectMedia, Import, CheckForUpdates, Licenses, PathMappings, Reading, UserGuide, ShortcutsPage, GuideToggle, Pin,
+    ExportHtml, ExportSite, ExportMarkdown, ExportDocx, ExportPdf, ExportPoster, CopyMarkdown, ExportPaths, ExportVideoNotes, ExportPackage, CollectMedia, Import, CheckForUpdates, Licenses, PathMappings, PaperLight, PaperNew, Reading, UserGuide, ShortcutsPage, GuideToggle, Pin,
 }
 
 /// A shortcut: its key, always with Cmd (macOS) / Ctrl.
@@ -51,7 +51,7 @@ pub fn spec() -> Vec<(&'static str, Vec<Node>)> {
             item("Copy as Markdown", sc_shift('c'), Cmd::CopyMarkdown), Node::Sep,
             Node::Check { label: "Include File Paths", cmd: Cmd::ExportPaths }, Node::Check { label: "Include Video Notes", cmd: Cmd::ExportVideoNotes },
         ]),
-        ("View", vec![item("Sidebar", sc('1'), Cmd::Sidebar), item("Toolbar", sc('2'), Cmd::Toolbar), item("Footer", sc('3'), Cmd::Footer), Node::Sep, item("Reading Mode", sc('r'), Cmd::Reading), item("Show / Hide the User Guide", None, Cmd::GuideToggle), Node::Sep, Node::CheckKey { label: "Always on Top", sc: sc_alt('t'), cmd: Cmd::Pin }, Node::Sep, item("Toolbar Over the Page / Across the Window", None, Cmd::ToolbarWide)]),
+        ("View", vec![item("Sidebar", sc('1'), Cmd::Sidebar), item("Toolbar", sc('2'), Cmd::Toolbar), item("Footer", sc('3'), Cmd::Footer), Node::Sep, item("Reading Mode", sc('r'), Cmd::Reading), item("Show / Hide the User Guide", None, Cmd::GuideToggle), Node::Sep, Node::Check { label: "Light Paper", cmd: Cmd::PaperLight }, Node::Check { label: "New Notes on Light Paper", cmd: Cmd::PaperNew }, Node::Sep, Node::CheckKey { label: "Always on Top", sc: sc_alt('t'), cmd: Cmd::Pin }, Node::Sep, item("Toolbar Over the Page / Across the Window", None, Cmd::ToolbarWide)]),
         ("Help", vec![item("User Guide", None, Cmd::UserGuide), item("Keyboard Shortcuts", sc('/'), Cmd::ShortcutsPage)]),
     ]
 }
@@ -75,7 +75,7 @@ pub fn shortcut(key: char, shift: bool, alt: bool) -> Option<Cmd> {
 
 /// The in-window bar (Windows; row 370): `spec` as a `min_ui::MenuBar`, made again when the recent list or a tick changes.
 /// What macOS keeps in its application menu is here too: Exit at the foot of File, Licenses under Help.
-pub struct InWindowMenu { pub bar: min_ui::MenuBar, cmds: Vec<Cmd>, recent: Vec<String>, state: Option<(Vec<String>, [bool; 3])> }
+pub struct InWindowMenu { pub bar: min_ui::MenuBar, cmds: Vec<Cmd>, recent: Vec<String>, state: Option<(Vec<String>, [bool; 5])> }
 
 impl InWindowMenu {
     /// Windows always; macOS with `MN_MENU_BAR=1` (a look at the bar without a Windows machine).
@@ -83,14 +83,15 @@ impl InWindowMenu {
     pub fn new() -> InWindowMenu { InWindowMenu { bar: min_ui::MenuBar::new(vec![]), cmds: vec![], recent: vec![], state: None } }
     pub fn cmd(&self, id: u32) -> Option<Cmd> { self.cmds.get(id as usize).cloned() }
     pub fn set_recent(&mut self, list: Vec<String>) { self.recent = list; }
-    /// The ticks as they now are: (file paths in exports, video notes in exports, always on top).
-    pub fn sync(&mut self, checks: [bool; 3], fonts: &mut min_ui::Fonts) {
+    /// The ticks as they now are: (file paths in exports, video notes in exports, always on top, this note on light
+    /// paper, new notes on light paper).
+    pub fn sync(&mut self, checks: [bool; 5], fonts: &mut min_ui::Fonts) {
         if self.state.as_ref().is_some_and(|(r, c)| *r == self.recent && *c == checks) { return }
         self.state = Some((self.recent.clone(), checks));
         use min_ui::{BarItem, BarMenu};
         let mut cmds: Vec<Cmd> = vec![];
         let mut id = |c: Cmd| { cmds.push(c); (cmds.len() - 1) as u32 };
-        let on = |c: &Cmd| match c { Cmd::ExportPaths => checks[0], Cmd::ExportVideoNotes => checks[1], Cmd::Pin => checks[2], _ => false };
+        let on = |c: &Cmd| match c { Cmd::ExportPaths => checks[0], Cmd::ExportVideoNotes => checks[1], Cmd::Pin => checks[2], Cmd::PaperLight => checks[3], Cmd::PaperNew => checks[4], _ => false };
         let key = |sc: Option<Sc>| sc.map(|s| s.label()).unwrap_or_default();
         let mut menus: Vec<BarMenu> = spec().into_iter().map(|(title, nodes)| BarMenu { title: match title { "Format" => "F&ormat".to_string(), "Export" => "E&xport".to_string(), t => format!("&{t}") }, items: nodes.into_iter().map(|n| match n {
             Node::Item { label, sc, cmd } => BarItem::Action { id: id(cmd), label: label.into(), enabled: true, shortcut: key(sc), checked: None },

@@ -14,6 +14,8 @@ const PAGE_EMU: i64 = PAGE_TW * 635;
 
 fn xesc(s: &str) -> String { s.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
 /// `#RRGGBB` (or a named colour) as Word's six digits.
+/// A colour of TEXT: Word's paper is white, so a named colour is the light paper's (row 643).
+fn ink6(c: &str) -> Option<String> { hex6(mn_layout::NAMED_LIGHT.iter().find(|(n, _)| *n == c).map(|(_, h)| *h).unwrap_or(c)) }
 fn hex6(c: &str) -> Option<String> { let h = hex_of(c); let h = h.trim_start_matches('#'); (h.len() >= 6 && h[..6].chars().all(|c| c.is_ascii_hexdigit())).then(|| h[..6].to_uppercase()) }
 /// A colour laid over white paper at a share: what a highlight, a chip or a filled cell prints as.
 fn tint(c: &str, share: f64) -> Option<String> { let h = hex6(c)?; let n = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0) as f64; let m = |v: f64| (255.0 + (v - 255.0) * share).round() as u8; Some(format!("{:02X}{:02X}{:02X}", m(n(0)), m(n(2)), m(n(4)))) }
@@ -58,7 +60,7 @@ fn inline(b: &Block, col: &Col, out: &mut Out) -> String {
         if marks.iter().any(|m| matches!(m, Mark::Bold)) { rpr += "<w:b/>"; } if marks.iter().any(|m| matches!(m, Mark::Italic)) { rpr += "<w:i/>"; } if marks.iter().any(|m| matches!(m, Mark::Strike)) { rpr += "<w:strike/>"; }
         for m in &marks { match m { Mark::Link(u) => link = Some(u.clone()), Mark::Highlight(v) => shade = tint(v, 0.45).or(Some("FFF2A8".into())),
             Mark::Choice(p) => { let (id, own) = chip_of(p); let c = col.options.iter().find(|(i, _)| *i == id).map(|(_, c)| c.clone()).unwrap_or(own); shade = tint(&c, 0.28).or(Some("EFEFEF".into())); } _ => {} } }
-        match (marks.iter().find_map(|m| match m { Mark::Color(v) => hex6(v), _ => None }), &link) { (Some(c), _) => rpr += &format!("<w:color w:val=\"{c}\"/>"), (None, Some(_)) => rpr += "<w:color w:val=\"0563C1\"/>", _ => {} }
+        match (marks.iter().find_map(|m| match m { Mark::Color(v) => ink6(v), _ => None }), &link) { (Some(c), _) => rpr += &format!("<w:color w:val=\"{c}\"/>"), (None, Some(_)) => rpr += "<w:color w:val=\"0563C1\"/>", _ => {} }
         if marks.iter().any(|m| matches!(m, Mark::Code)) { rpr += "<w:sz w:val=\"19\"/><w:szCs w:val=\"19\"/>"; }
         if link.is_some() || marks.iter().any(|m| matches!(m, Mark::Underline)) { rpr += "<w:u w:val=\"single\"/>"; }
         if let Some(s) = shade { rpr += &format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{s}\"/>"); }
@@ -104,7 +106,7 @@ fn table(w: &Walk, t: &Block, header_rows: usize, columns: &[ColumnSpec], width:
             let shade = tint(&bg, 0.3).or(header.then(|| "F4F4F4".to_string()));
             out.body += &format!("<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/>{}</w:tcPr>", tw[i], shade.map(|s| format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{s}\"/>")).unwrap_or_default());
             let before = out.body.len();
-            let cell = Ctx { style: if header { "CellHead" } else { "Cell" }, align: spec.map(|s| s.align).unwrap_or(0), color: hex6(&fg), width: tw[i] - 200 };
+            let cell = Ctx { style: if header { "CellHead" } else { "Cell" }, align: spec.map(|s| s.align).unwrap_or(0), color: ink6(&fg), width: tw[i] - 200 };
             if let Some(c) = cells.get(i) { blocks(w, w.kids(*c), &col_of(spec, header), &cell, src, out); }
             // a cell must end with a paragraph
             if out.body.len() == before || out.body.ends_with("</w:tbl>") { out.body += &styled("Cell", ""); }

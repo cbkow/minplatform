@@ -60,6 +60,8 @@ pub struct Style {
     pub media_chip: f32,
     pub text: Color,
     pub link: Color,
+    /// the note is on light paper (row 643): a named colour of the text is the light paper's
+    pub light: bool,
     /// a code block's six colours, in [`syntax::Tok`]'s order (row 337)
     pub syntax: [Color; 6],
 }
@@ -67,7 +69,7 @@ impl Default for Style {
     fn default() -> Self {
         Style { body: 14.0, body_weight: 500.0, line_height: 1.35, heading: [33.0, 28.0, 24.0, 20.0, 18.0, 16.0], heading_weight: 300.0, code: 13.0, block_gap: 12.0, list_gap: 12.0, heading_above: 0.0, list_indent: 24.0, marker: 22.0, marker_numbered: 34.0,
             quote_inset: 22.0, code_pad: 12.0, divider: 30.0, column_gutter: 24.0, cell_pad: 8.0, table_col_min: 48.0, table_col_max: 360.0, table_col_default: 160.0, table_col_extra: 22.0, media_chip: 56.0,
-            text: Color::from_rgb8(0xEB, 0xEB, 0xEB), link: Color::from_rgb8(0x4D, 0xA3, 0xFF), syntax: palette(&syntax::DARK) }
+            text: Color::from_rgb8(0xEB, 0xEB, 0xEB), link: Color::from_rgb8(0x4D, 0xA3, 0xFF), light: false, syntax: palette(&syntax::DARK) }
     }
 }
 
@@ -107,6 +109,11 @@ pub fn hex(s: &str) -> Option<Color> {
 /// The named colours (canon row 301): a note stores the NAME, the theme says what it looks like. These are the dark
 /// theme's, taken from the Qt app's presets so that its users find their colours again.
 pub const NAMED: [(&str, &str); 8] = [("red", "#FF5768"), ("orange", "#FFA23A"), ("yellow", "#FFEC59"), ("green", "#86E36B"), ("teal", "#00CDAC"), ("blue", "#00A5E3"), ("purple", "#9D8DF1"), ("pink", "#FF60A8")];
+/// The named colours as TEXT on light paper (row 643): the same eight names, darkened until they read on white. A
+/// colour behind text stays the dark set's on either paper - it is drawn as a tint.
+pub const NAMED_LIGHT: [(&str, &str); 8] = [("red", "#D12F45"), ("orange", "#B85C00"), ("yellow", "#8A6D00"), ("green", "#2E8B1F"), ("teal", "#00866F"), ("blue", "#0077B3"), ("purple", "#6B55D6"), ("pink", "#D4317F")];
+/// A stored colour of text, on dark paper or light.
+pub fn colour_on(s: &str, light: bool) -> Option<Color> { if light { NAMED_LIGHT.iter().find(|(n, _)| *n == s).and_then(|(_, h)| hex(h)).or_else(|| hex(s)) } else { colour(s) } }
 /// A stored colour of either spelling: a name of [`NAMED`] or a hex.
 pub fn colour(s: &str) -> Option<Color> { NAMED.iter().find(|(n, _)| *n == s).and_then(|(_, h)| hex(h)).or_else(|| hex(s)) }
 /// A colour BEHIND text (a highlight, a fill) is drawn as a tint — this much of it over the page — so that the text
@@ -263,7 +270,7 @@ impl NoteLayout {
                 Mark::Strike => builder.push(StyleProperty::Strikethrough(true), r),
                 Mark::Underline => builder.push(StyleProperty::Underline(true), r),
                 Mark::Link(_) => { builder.push(StyleProperty::Underline(true), r.clone()); builder.push(StyleProperty::Brush(Brush::Solid(st.link)), r) }
-                Mark::Color(c) => { if let Some(c) = colour(c) { builder.push(StyleProperty::Brush(Brush::Solid(c)), r) } }
+                Mark::Color(c) => { if let Some(c) = colour_on(c, st.light) { builder.push(StyleProperty::Brush(Brush::Solid(c)), r) } }
                 // a highlight and a chip are drawn behind the text by the painter: they move nothing
                 Mark::Highlight(_) | Mark::Choice(_) => {}
             }

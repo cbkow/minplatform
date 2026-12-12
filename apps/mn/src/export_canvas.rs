@@ -178,7 +178,7 @@ pub fn canvas_svg(els: &[&Element], width: f64, src: &mut dyn Source, note: &mut
                             s += &format!("<rect x=\"{:.1}\" y=\"{y:.1}\" width=\"{:.1}\" height=\"{bh:.1}\" rx=\"2\" fill=\"{}\"/>", r.x0 + 16.0 + indent, w.max(8.0), if matches!(blk.kind, Kind::Heading { .. }) { "#8a8a8a" } else { "#444444" }); y += bh + 5.0; }
                         y += 5.0; if y > r.y1 - 8.0 { break } }
                     s.push('\n'); } }
-            _ => { let it: Item = src.item(&e.record, Mode::Paper, Opts { paths: false, video_notes: false });
+            _ => { let it: Item = src.item(&e.record, Mode::Paper, Opts { paths: false, video_notes: false, light: false });
                 match it.shots.first().and_then(|sh| sh.pic.as_ref()) {
                     Some(p) => { let (pw, ph) = (p.w.max(1) as f64, p.h.max(1) as f64); let f = (r.width() / pw).min(r.height() / ph); let (w, hh) = (pw * f, ph * f);
                         s += &format!("<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"#000\"/><image x=\"{:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"{hh:.1}\" preserveAspectRatio=\"none\" xlink:href=\"data:{};base64,{}\"/>\n", r.x0, r.y0, r.width(), r.height(), r.center().x - w / 2.0, r.center().y - hh / 2.0, p.mime, b64(&p.bytes)); }

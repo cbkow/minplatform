@@ -111,6 +111,9 @@ impl Collection {
         db.execute_batch(DDL)?;
         // a file whose canvases were made before a card could be locked (row 327) gets the column
         { let has: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('canvas_elements') WHERE name = 'locked'", [], |r| r.get(0))?; if has == 0 { db.execute_batch("ALTER TABLE canvas_elements ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;")?; } }
+        // a file from before a note had a paper (row 643) gets the column. The format's version is NOT raised: an
+        // earlier minNotes opens the file, leaves the column alone and shows every note dark
+        { let has: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('documents') WHERE name = 'paper'", [], |r| r.get(0))?; if has == 0 { db.execute_batch("ALTER TABLE documents ADD COLUMN paper TEXT NOT NULL DEFAULT '';")?; } }
         let c = Collection { db, pending: vec![] };
         if !existed { c.stamp()?; }
         Ok(c)
@@ -214,6 +217,14 @@ impl Collection {
         let rows: Vec<(String, String, String)> = s.query_map([parent.map(|p| p.to_string())], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
         rows.into_iter().map(|(id, kind, title)| Ok(Entry { id: id_of(&id)?, parent, kind: DocKind::parse(&kind), title })).collect()
     }
+    /// A note's paper (row 643): "" is the dark page, "light" the light one. A file read as it lies (someone else's
+    /// copy in a merge) may be from before the column: every note of it is dark.
+    pub fn paper(&self, id: BlockId) -> String { self.db.query_row("SELECT paper FROM documents WHERE id = ?1", [id.to_string()], |r| r.get(0)).unwrap_or_default() }
+    pub fn set_paper(&self, id: BlockId, paper: &str) -> Result<(), Error> { self.db.execute("UPDATE documents SET paper = ?2, modified = ?3 WHERE id = ?1", params![id.to_string(), paper, now_ms()])?; Ok(()) }
+    fn papers(&self) -> std::collections::HashMap<String, String> {
+        let Ok(mut s) = self.db.prepare("SELECT id, paper FROM documents") else { return Default::default() };
+        s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
     /// The first line of a note's first block (what an unnamed note is called by), or "" when it has none.
     pub fn first_line(&self, note: BlockId) -> Result<String, Error> {
         let t: Option<String> = self.db.query_row("SELECT text FROM note_blocks WHERE doc = ?1 AND parent IS NULL AND kind NOT IN ('media', 'divider', 'columns', 'table') ORDER BY rank, rowid LIMIT 1", [note.to_string()], |r| r.get(0)).optional()?;
@@ -306,6 +317,7 @@ impl Collection {
         let (t_order, t) = index(theirs.entries()?);
         let note = |c: Option<&Collection>, e: Option<&Entry>| -> Result<Doc, Error> { match (c, e) { (Some(c), Some(e)) if e.kind == DocKind::Note => c.load_note(e.id), _ => Ok(Doc::new()) } };
         let mut report = MergeReport::default();
+        let (pb, pm, pt) = (base.as_ref().map(|c| c.papers()).unwrap_or_default(), self.papers(), theirs.papers());
 
         // who survives: deleted on one side and untouched on the other (its title, its folder, its blocks) is gone
         let mut alive: HashSet<BlockId> = HashSet::new();
@@ -362,6 +374,12 @@ impl Collection {
                 tx.execute("INSERT INTO documents (id, parent, rank, kind, title, created, modified) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
                             ON CONFLICT(id) DO UPDATE SET parent = ?2, rank = ?3, title = ?5", params![id.to_string(), e.parent.map(|x| x.to_string()), rank.as_str(), e.kind.name(), e.title, now])?;
             }
+        }
+        // a note's paper: the side's that changed it, mine where both did; a note only they have keeps theirs
+        for id in &alive {
+            let k = id.to_string(); let (mine, their) = (pm.get(&k), pt.get(&k));
+            let v = match (mine, their) { (Some(a), Some(c)) => if pb.get(&k).is_none_or(|o| o != a) { a } else { c }, (None, Some(c)) => c, _ => continue };
+            if mine != Some(v) { tx.execute("UPDATE documents SET paper = ?2 WHERE id = ?1", params![k, v])?; }
         }
         tx.commit()?;
         for (id, doc) in std::mem::take(&mut self.pending) { self.save_note(id, &doc)?; }
@@ -558,6 +576,22 @@ mod tests {
     }
 
     /// Rows 272 + 285 end to end: two people open one file; one saves; the other's save merges.
+    #[test]
+    fn a_notes_paper_is_kept_merged_and_absent_in_an_earlier_file() {
+        let d = scratch("paper"); std::fs::create_dir_all(&d).unwrap(); let at = |n: &str| d.join(n);
+        let (n1, n2) = { let c = Collection::open(&at("work.mnd")).unwrap(); let n = (c.create(None, DocKind::Note, "One").unwrap(), c.create(None, DocKind::Note, "Two").unwrap());
+            assert_eq!(c.paper(n.0), ""); for f in ["base.mnd", "mine.mnd", "theirs.mnd"] { c.publish(&at(f)).unwrap(); } n };
+        let mut mine = Collection::open(&at("mine.mnd")).unwrap(); mine.set_paper(n2, "light").unwrap();
+        let n3 = { let t = Collection::open(&at("theirs.mnd")).unwrap(); t.set_paper(n1, "light").unwrap(); let n3 = t.create(None, DocKind::Note, "Three").unwrap(); t.set_paper(n3, "light").unwrap(); t.publish(&at("theirs-saved.mnd")).unwrap(); n3 };
+        mine.merge_from(Some(&at("base.mnd")), &at("theirs-saved.mnd")).unwrap();
+        assert_eq!([mine.paper(n1), mine.paper(n2), mine.paper(n3)], ["light", "light", "light"].map(String::from));
+        // someone saved with a minNotes from before the column: their file has none, and nothing of mine is lost
+        { let db = Connection::open(at("theirs-saved.mnd")).unwrap(); db.execute_batch("ALTER TABLE documents DROP COLUMN paper;").unwrap(); }
+        mine.merge_from(Some(&at("base.mnd")), &at("theirs-saved.mnd")).unwrap();
+        assert_eq!([mine.paper(n1), mine.paper(n2)], ["light", "light"].map(String::from));
+        // and such a file gets the column when it is opened
+        drop(mine); let c = Collection::open(&at("theirs-saved.mnd")).unwrap(); assert_eq!(c.paper(n1), ""); c.set_paper(n1, "light").unwrap(); assert_eq!(c.paper(n1), "light");
+    }
     #[test]
     fn a_save_over_someone_elses_save_merges_notes_and_the_tree() {
         let d = scratch("merge"); let file = d.join("share/notes.mnd");

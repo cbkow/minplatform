@@ -38,6 +38,8 @@ pub struct Page { pub id: BlockId, pub parent: Option<BlockId>, pub title: Strin
 pub struct Job {
     /// in the collection's order; every exported page's ancestors are among them
     pub pages: Vec<Page>, pub dest: PathBuf, pub opts: Opts,
+    /// the notes on light paper (row 643): their pages are light
+    pub light: std::collections::HashSet<BlockId>,
     /// PDFs and attached files are copied in and linked
     pub files: bool,
     /// videos get a playable copy and a player (row 340)
@@ -241,6 +243,8 @@ pub fn write(job: &Job, src: &mut dyn Source, mut videos: Option<&mut dyn Videos
     let pages = job.exported(); let several = pages.len() != 1;
     // the look, once
     let mut css = qcv_notes::export::font_faces(fonts); css += qcv_notes::export::TOKENS; css += CSS; css += &super::syntax_css(&mn_layout::syntax::DARK); css += SITE_CSS;
+    // a note on light paper is a light page (row 643); the list of notes beside it stays the site's
+    css += &format!("html.light main{{{}}}html.light{{background:#fff}}html.light main{{background:var(--base);color:var(--g800)}}\n{}", super::LIGHT_TOKENS, super::syntax_css(&mn_layout::syntax::LIGHT).replace("pre .y", "html.light pre .y"));
     css += &format!("@media print{{\n{}\n{PRINT}{}{SITE_PRINT}}}\n", qcv_notes::export::PRINT_TOKENS, super::syntax_css(&mn_layout::syntax::LIGHT));
     std::fs::write(dest.join("assets/site.css"), css).map_err(|e| io("The stylesheet", e))?;
     if job.pages.iter().any(|x| matches!(x.kind, Kind::Canvas(_))) { std::fs::write(dest.join("assets/canvas.css"), format!("{CANVAS_CSS}{CANVAS_SITE_CSS}")).map_err(|e| io("The stylesheet", e))?; }
@@ -256,7 +260,7 @@ pub fn write(job: &Job, src: &mut dyn Source, mut videos: Option<&mut dyn Videos
         let pg = &job.pages[*i]; let title = if pg.title.trim().is_empty() { "Untitled" } else { pg.title.as_str() };
         let mut linked = Linked { inner: &mut *src, dest, pre, on: job.files, done: &mut copied, taken: &mut names, p, lock, videos: if job.videos { videos.as_deref_mut().map(|v| v as &mut dyn Videos) } else { None }, plans: &mut plans, queue: &mut queue };
         let (canvas, body) = match &pg.kind {
-            Kind::Note(doc) => { let w = Walk::new(doc.walk(), job.opts); let mut b = String::new(); html_blocks(&w, doc.children(None), &Col::default(), &mut linked, &mut b);
+            Kind::Note(doc) => { super::on_light(job.light.contains(&pg.id)); let w = Walk::new(doc.walk(), job.opts); let mut b = String::new(); html_blocks(&w, doc.children(None), &Col::default(), &mut linked, &mut b); super::on_light(false);
                 text.insert(pg.id.to_string(), words(doc));
                 let copies = b.contains("<button class=\"copy\"");
                 (false, format!("<main>\n<header class=\"doc\"><div class=\"titles\"><div class=\"name\">{}</div><div class=\"meta\"><span>Exported {}</span></div></div></header>\n<article>\n{b}</article>\n</main>\n{LIGHTBOX}{}", esc(title), esc(&job.when), if copies { COPY_SCRIPT } else { "" })) }
@@ -268,7 +272,7 @@ pub fn write(job: &Job, src: &mut dyn Source, mut videos: Option<&mut dyn Videos
         let plays = body.contains(" data-video=\""); players |= plays;
         let body = externalise(&body, dest, pre, &mut seen, lock, p)?;
         let mut scripts = vec![]; if plays { scripts.push("assets/video.js"); } if several { scripts.push("assets/site.js"); }
-        std::fs::write(dest.join(&href[&pg.id]), page(title, pre, canvas, several, &pg.id.to_string(), &body, &scripts, lock)?).map_err(|e| io(&format!("\u{201c}{title}\u{201d}"), e))?;
+        std::fs::write(dest.join(&href[&pg.id]), { let html = page(title, pre, canvas, several, &pg.id.to_string(), &body, &scripts, lock)?; if job.light.contains(&pg.id) { html.replacen("<html lang=\"en\">", "<html lang=\"en\" class=\"light\">", 1) } else { html } }).map_err(|e| io(&format!("\u{201c}{title}\u{201d}"), e))?;
         p.states[*i].store(DONE, Relaxed); wake();
     }
     // what every page's list and search show - sealed with a password, with what a page needs to ask for it
@@ -616,7 +620,7 @@ mod tests {
     fn several_notes_become_pages_with_one_look_a_list_and_each_picture_once() {
         std::fs::write(std::env::temp_dir().join("mn-site-test-plan.pdf"), b"%PDF").unwrap();
         let (f, a, b) = (BlockId::new(), BlockId::new(), BlockId::new()); let pic = K::Media { descriptor: "{\"src\":\"a.png\"}".into() };
-        let job = Job { dest: dir("several"), opts: Opts::default(), files: true, videos: true, password: None, name: "Show & Tell".into(), when: "now".into(), cards: HashMap::new(), pages: vec![
+        let job = Job { dest: dir("several"), opts: Opts::default(), files: true, videos: true, password: None, name: "Show & Tell".into(), when: "now".into(), cards: HashMap::new(), light: Default::default(), pages: vec![
             Page { id: f, parent: None, title: "Shots".into(), kind: Kind::Folder },
             Page { id: a, parent: Some(f), title: "Shot 010 / notes".into(), kind: Kind::Note(note(&[(K::Paragraph, "the quick brown fox"), (pic.clone(), ""), (K::Media { descriptor: "{\"kind\":\"pdf\"}".into() }, "")])) },
             Page { id: b, parent: Some(f), title: "Shot 010 / notes".into(), kind: Kind::Note(note(&[(K::Code { lang: "rs".into() }, "let a = 1;"), (pic, "")])) }] };
@@ -634,7 +638,7 @@ mod tests {
     #[test]
     fn one_note_is_the_index_and_only_our_own_folder_is_replaced() {
         let a = BlockId::new(); let d = dir("one");
-        let job = Job { dest: d.clone(), opts: Opts::default(), files: false, videos: false, password: None, name: "C".into(), when: "now".into(), cards: HashMap::new(), pages: vec![Page { id: a, parent: None, title: "Only".into(), kind: Kind::Note(note(&[(K::Paragraph, "alone")])) }] };
+        let job = Job { dest: d.clone(), opts: Opts::default(), files: false, videos: false, password: None, name: "C".into(), when: "now".into(), cards: HashMap::new(), light: Default::default(), pages: vec![Page { id: a, parent: None, title: "Only".into(), kind: Kind::Note(note(&[(K::Paragraph, "alone")])) }] };
         write(&job, &mut Fake, None, &vec![], &Progress::new(1), &|| {}).unwrap();
         let index = std::fs::read_to_string(d.join("index.html")).unwrap();
         assert!(index.contains("alone") && index.contains("href=\"assets/site.css\"") && !index.contains("site.js") && !d.join("notes").exists() && !d.join("assets/data.js").exists());
@@ -657,7 +661,7 @@ mod tests {
             fn make(&mut self, _: &Path, _: &Clip, out: &Path, _: &AtomicBool, done: &dyn Fn(f32)) -> Result<(), String> { self.0 += 1; done(0.5); std::fs::write(out, b"mp4").map_err(|e| e.to_string()) } }
         for n in ["mn-site-test-hdr.mov", "mn-site-test-clip.mov"] { std::fs::write(std::env::temp_dir().join(n), b"x").unwrap(); }
         let d = dir("video"); let vid = |s: &str| K::Media { descriptor: format!("{{\"kind\":\"video\",\"src\":\"{s}\"}}") };
-        let job = Job { dest: d.clone(), opts: Opts::default(), files: false, videos: true, password: None, name: "C".into(), when: "now".into(), cards: HashMap::new(), pages: vec![Page { id: BlockId::new(), parent: None, title: "Only".into(), kind: Kind::Note(note(&[(vid("clip"), ""), (vid("hdr"), ""), (vid("clip"), "")])) }] };
+        let job = Job { dest: d.clone(), opts: Opts::default(), files: false, videos: true, password: None, name: "C".into(), when: "now".into(), cards: HashMap::new(), light: Default::default(), pages: vec![Page { id: BlockId::new(), parent: None, title: "Only".into(), kind: Kind::Note(note(&[(vid("clip"), ""), (vid("hdr"), ""), (vid("clip"), "")])) }] };
         let mut m = Maker(0); let p = Progress::new(1); write(&job, &mut Vids, Some(&mut m), &vec![], &p, &|| {}).unwrap();
         let page = std::fs::read_to_string(d.join("index.html")).unwrap(); let rows = p.videos.lock().unwrap().clone();
         assert_eq!((m.0, rows.len(), rows[0].state, rows[1].state, rows[1].why.as_str()), (1, 2, DONE, SKIPPED, "An HDR picture"));
@@ -689,7 +693,7 @@ mod tests {
         let d = dir("sealed"); let (a, b) = (BlockId::new(), BlockId::new());
         let pages = || vec![Page { id: a, parent: None, title: "Budget overrun".into(), kind: Kind::Note(note(&[(K::Paragraph, "the client is unhappy"), (K::Media { descriptor: "{\"src\":\"a.png\"}".into() }, ""), (K::Media { descriptor: "{\"kind\":\"video\"}".into() }, "")])) },
             Page { id: b, parent: None, title: "Second".into(), kind: Kind::Note(note(&[(K::Paragraph, "more")])) }];
-        let job = |pw: Option<&str>| Job { dest: d.clone(), opts: Opts::default(), files: false, videos: true, password: pw.map(str::to_string), name: "Top Secret".into(), when: "now".into(), cards: HashMap::new(), pages: pages() };
+        let job = |pw: Option<&str>| Job { dest: d.clone(), opts: Opts::default(), files: false, videos: true, password: pw.map(str::to_string), name: "Top Secret".into(), when: "now".into(), cards: HashMap::new(), light: Default::default(), pages: pages() };
         let mut m = Maker(0); write(&job(Some("pw one")), &mut Vids, Some(&mut m), &vec![], &Progress::new(2), &|| {}).unwrap();
         // nothing that can be read says what the notes are: not a file's name, not a file's text (the stylesheet and the scripts are everyone's)
         let mut files = vec![]; fn all(p: &Path, out: &mut Vec<PathBuf>) { for e in std::fs::read_dir(p).unwrap().flatten() { if e.path().is_dir() { all(&e.path(), out) } else { out.push(e.path()) } } } all(&d, &mut files);
@@ -714,7 +718,7 @@ mod tests {
     #[test]
     fn a_stop_ends_the_export_between_pages() {
         let d = dir("stop"); let pages = (0..3).map(|i| Page { id: BlockId::new(), parent: None, title: format!("n{i}"), kind: Kind::Note(note(&[(K::Paragraph, "x")])) }).collect();
-        let job = Job { dest: d.clone(), opts: Opts::default(), files: false, videos: false, password: None, name: "C".into(), when: "now".into(), cards: HashMap::new(), pages };
+        let job = Job { light: Default::default(), dest: d.clone(), opts: Opts::default(), files: false, videos: false, password: None, name: "C".into(), when: "now".into(), cards: HashMap::new(), pages };
         let p = Progress::new(3); p.stop.store(true, Relaxed);
         assert_eq!(write(&job, &mut Fake, None, &vec![], &p, &|| {}), Err("Stopped".into())); assert_eq!((p.count(DONE), dest_state(&d)), (0, Dest::Ours));
         let _ = std::fs::remove_dir_all(&d);

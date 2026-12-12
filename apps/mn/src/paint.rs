@@ -14,18 +14,29 @@ use crate::media::{Media, View};
 // text fields' own.
 fn c(k: min_theme::Color) -> Color { min_ui::paint::color(k) }
 use min_theme::tokens as t;
-pub fn page() -> Color { c(t::BACKGROUND_BASE_COLOR) }
-pub fn selection() -> Color { c(t::FIELD_SELECTION_COLOR) }
-pub fn caret() -> Color { c(t::FIELD_CARET_COLOR) }
-pub fn text() -> Color { c(t::NEUTRAL_CONTENT_COLOR_DEFAULT) }
-pub fn link() -> Color { c(t::ACCENT_CONTENT_COLOR_DEFAULT) }
+// A note's page can be LIGHT (row 643; the interface stays dark): the window says which before it paints a frame, and
+// each of the page's colours has its light value here - the export's light set (white, #f4f4f4, #dadada, #6d6d6d, #222).
+thread_local! { static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+pub fn set_light(on: bool) { LIGHT.with(|l| l.set(on)) }
+pub fn light() -> bool { LIGHT.with(|l| l.get()) }
+fn on(dark: min_theme::Color, light_rgb: u32) -> Color { if light() { Color::from_rgb8((light_rgb >> 16) as u8, (light_rgb >> 8) as u8, light_rgb as u8) } else { c(dark) } }
+pub fn page() -> Color { on(t::BACKGROUND_BASE_COLOR, 0xffffff) }
+pub fn selection() -> Color { on(t::FIELD_SELECTION_COLOR, 0xc9d8ff) }
+pub fn caret() -> Color { on(t::FIELD_CARET_COLOR, 0x1b1b1b) }
+pub fn text() -> Color { on(t::NEUTRAL_CONTENT_COLOR_DEFAULT, 0x222222) }
+pub fn link() -> Color { on(t::ACCENT_CONTENT_COLOR_DEFAULT, 0x2b59e0) }
 pub fn subdued() -> Color { dim() }
-fn dim() -> Color { c(t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT) }
-fn line() -> Color { c(t::DIVIDER_COLOR) }
+/// The interface's own ground and text, whatever the page is: for what lies over the page and is not of it.
+pub fn ui_page() -> Color { c(t::BACKGROUND_BASE_COLOR) }
+pub fn ui_text() -> Color { c(t::NEUTRAL_CONTENT_COLOR_DEFAULT) }
+fn dim() -> Color { on(t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT, 0x6d6d6d) }
+fn line() -> Color { on(t::DIVIDER_COLOR, 0xdadada) }
 /// A video strip's line to scrub on: the players' light line (QCView's glass bars, canon row 618) - the divider's grey was faint.
-fn strip_line() -> Color { Color::WHITE.multiply_alpha(0.34) }
-fn panel() -> Color { c(t::BACKGROUND_LAYER_2_COLOR) }
-fn header() -> Color { c(t::BACKGROUND_LAYER_1_COLOR) }
+fn strip_line() -> Color { if light() { Color::BLACK.multiply_alpha(0.22) } else { Color::WHITE.multiply_alpha(0.34) } }
+/// A raised part of the page (a table's handles, its bars for one more row or column).
+pub fn raised() -> Color { panel() }
+fn panel() -> Color { on(t::BACKGROUND_LAYER_2_COLOR, 0xf4f4f4) }
+fn header() -> Color { on(t::BACKGROUND_LAYER_1_COLOR, 0xf8f8f8) }
 pub fn accent() -> Color { c(t::ACCENT_BACKGROUND_COLOR_DEFAULT) }
 fn conflict() -> Color { c(t::NOTICE_VISUAL_COLOR) }
 
@@ -141,7 +152,7 @@ pub fn video_card(scene: &mut Scene, fonts: &mut Fonts, media: &mut Media, descr
     let Some(strip) = strip else { return }; let (play, track) = video_strip(strip, s, video_reserve(false, me.as_ref(), true, s));
     scene.fill(Fill::NonZero, Affine::IDENTITY, panel(), None, &RoundedRect::from_rect(strip, 6.0 * s));
     strip_buttons(scene, fonts, strip, play, playing, s);
-    let t = fonts.layout(&crate::video::timecode(at, fps), Family::Mono, (12.0 * s) as f32, 400.0, c(t::NEUTRAL_CONTENT_COLOR_DEFAULT)); draw_layout(scene, &t, Affine::translate((strip.x0 + 86.0 * s, strip.center().y - t.height() as f64 / 2.0)));
+    let t = fonts.layout(&crate::video::timecode(at, fps), Family::Mono, (12.0 * s) as f32, 400.0, text()); draw_layout(scene, &t, Affine::translate((strip.x0 + 86.0 * s, strip.center().y - t.height() as f64 / 2.0)));
     if track.width() > 8.0 * s { let x = track.x0 + track.width() * (at.clamp(0, frames - 1) as f64 / (frames - 1).max(1) as f64);
         fill(scene, track, strip_line()); fill(scene, Rect::new(track.x0, track.y0, x, track.y1), accent());
         for n in notes.iter() { let nx = track.x0 + track.width() * (n.frame.clamp(0, frames - 1) as f64 / (frames - 1).max(1) as f64); fill(scene, Rect::new(nx - s, strip.center().y - 5.0 * s, nx + s, strip.center().y + 5.0 * s), note_mark(n.addressed)); }
@@ -246,7 +257,7 @@ pub fn note(scene: &mut Scene, doc: &Doc, layout: &NoteLayout, fonts: &mut Fonts
                     // its ground: the plate a canvas card's strip has (the owner 2026-11-26: on the bare page the controls had nothing behind them)
                     scene.fill(Fill::NonZero, Affine::IDENTITY, panel(), None, &RoundedRect::from_rect(Rect::new(strip.x0, strip.y0 + 2.0 * s, strip.x1, strip.y1 - 2.0 * s), 6.0 * s));
                     strip_buttons(scene, fonts, strip, play, playing, s);
-                    let t = fonts.layout(&crate::video::timecode(at, fps), Family::Mono, (12.0 * s) as f32, 400.0, c(t::NEUTRAL_CONTENT_COLOR_DEFAULT)); draw_layout(scene, &t, Affine::translate((strip.x0 + 86.0 * s, strip.center().y - t.height() as f64 / 2.0)));
+                    let t = fonts.layout(&crate::video::timecode(at, fps), Family::Mono, (12.0 * s) as f32, 400.0, text()); draw_layout(scene, &t, Affine::translate((strip.x0 + 86.0 * s, strip.center().y - t.height() as f64 / 2.0)));
                     if track.width() > 8.0 * s { let x = track.x0 + track.width() * (at.clamp(0, frames - 1) as f64 / (frames - 1).max(1) as f64);
                         fill(scene, track, strip_line()); fill(scene, Rect::new(track.x0, track.y0, x, track.y1), accent());
                         // a tick for every note of the clip
@@ -283,7 +294,7 @@ pub fn note(scene: &mut Scene, doc: &Doc, layout: &NoteLayout, fonts: &mut Fonts
                         if under || band.y0 > r.y0 {
                             let (ink_c, dim_c) = if under { (text(), text().multiply_alpha(0.6)) } else { (Color::WHITE, Color::WHITE.multiply_alpha(0.75)) };
                             // (under the strip: the strip's own plate, rounded as it is - the owner 2026-11-26; over a picture's foot: a dark band)
-                            if under { fill(scene, band, c(t::BACKGROUND_LAYER_1_COLOR)); scene.fill(Fill::NonZero, Affine::IDENTITY, panel(), None, &RoundedRect::from_rect(Rect::new(band.x0, band.y0 + 2.0 * s, band.x1, band.y1 - 2.0 * s), 6.0 * s)); } else { fill(scene, band, Color::BLACK.multiply_alpha(0.62)); }
+                            if under { fill(scene, band, header()); scene.fill(Fill::NonZero, Affine::IDENTITY, panel(), None, &RoundedRect::from_rect(Rect::new(band.x0, band.y0 + 2.0 * s, band.x1, band.y1 - 2.0 * s), 6.0 * s)); } else { fill(scene, band, Color::BLACK.multiply_alpha(0.62)); }
                             let line_y = if under { band.y0 + 13.0 * s } else { band.center().y };
                             let mut x = band.x0 + 10.0 * s;
                             if *done { if let Some(ic) = fonts.icon("check", (12.0 * s) as f32, ink_c) { draw_layout(scene, &ic, Affine::translate((x, line_y - ic.height() as f64 / 2.0))); x += ic.width() as f64 + 6.0 * s; } }
@@ -409,7 +420,7 @@ pub fn note(scene: &mut Scene, doc: &Doc, layout: &NoteLayout, fonts: &mut Fonts
                             Mark::Highlight(c) => { if let Some(c) = mn_layout::tint(c) { fill(scene, q, c) } }
                             Mark::Choice(payload) => { let v: serde_json::Value = serde_json::from_str(payload).unwrap_or_default(); let sel = v.get("v").and_then(|x| x.as_str()).unwrap_or("");
                                 let c = v.get("o").and_then(|o| o.as_array()).and_then(|o| o.iter().find(|x| x.get("id").and_then(|i| i.as_str()) == Some(sel))).and_then(|o| o.get("c")).and_then(|c| c.as_str()).and_then(hex).unwrap_or(header());
-                                let c = listed(sel).unwrap_or(c); scene.fill(Fill::NonZero, Affine::IDENTITY, c, None, &RoundedRect::from_rect(q.inflate(5.0 * s, 0.0), 9.0 * s)); }
+                                let c = listed(sel).unwrap_or(c); let c = if light() { c.multiply_alpha(0.38) } else { c }; scene.fill(Fill::NonZero, Affine::IDENTITY, c, None, &RoundedRect::from_rect(q.inflate(5.0 * s, 0.0), 9.0 * s)); }
                             Mark::Code => scene.fill(Fill::NonZero, Affine::IDENTITY, panel(), None, &RoundedRect::from_rect(q.inflate(2.0 * s, 0.0), 3.0 * s)),
                             _ => {}
                         }

@@ -124,6 +124,7 @@ impl crate::App {
                 "gathergo" => { if let Some(w) = self.files.gather.as_mut() { w.go(); } }
                 "site" => { if self.files.site.is_none() { self.site_open(); } self.site_start(tail.into()); }
                 // the caret's column made a kind (1 choice, 2 check, 3 timecode), as its menu does, without the question
+                "paper" => { self.set_paper(tail.trim() == "light"); }
                 "columnkind" => { self.column_kind(num(0) as u8, true); }
                 // what is open exported to a file (0 HTML, 1 Markdown, 2 Word, 3 PDF, 4 the canvas's poster), without the system's panel
                 "export" => { let (n, path) = tail.split_once(' ').unwrap_or((&tail, "")); self.export(n.parse().unwrap_or(0), Some(path.into())); }

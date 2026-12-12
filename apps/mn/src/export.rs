@@ -26,8 +26,9 @@ pub use canvas::{canvas_html, canvas_poster};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Opts { /// where each referenced file is on this machine, under its name
     pub paths: bool, /// a video's notes (its frames, drawings, words) under it
-    pub video_notes: bool }
-impl Default for Opts { fn default() -> Self { Opts { paths: true, video_notes: true } } }
+    pub video_notes: bool, /// the note is on light paper (row 643): set for the note at hand, not a saved choice
+    pub light: bool }
+impl Default for Opts { fn default() -> Self { Opts { paths: true, video_notes: true, light: false } } }
 
 /// An encoded picture.
 pub struct Pic { pub bytes: Vec<u8>, pub mime: &'static str, pub ext: &'static str, pub w: u32, pub h: u32 }
@@ -69,7 +70,13 @@ impl<'a> Walk<'a> {
     fn new(blocks: impl IntoIterator<Item = &'a Block>, opts: Opts) -> Self { Walk { all: blocks.into_iter().map(|b| (b.id, b)).collect(), opts } }
     fn kids(&self, id: BlockId) -> &[BlockId] { self.all.get(&id).map(|b| b.children.as_slice()).unwrap_or(&[]) }
 }
-fn hex_of(c: &str) -> String { mn_layout::NAMED.iter().find(|(n, _)| *n == c).map(|(_, h)| h.to_string()).unwrap_or_else(|| c.to_string()) }
+thread_local! { static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// What is written from here on, on this thread, is for light paper (row 643): a named colour of the text is the
+/// light paper's. An export sets it for a note and takes it back.
+pub(crate) fn on_light(on: bool) { LIGHT.with(|l| l.set(on)) }
+/// The light paper's tokens for a page shown on screen (a print has always used them), its links and its selection.
+pub(crate) const LIGHT_TOKENS: &str = "--base:#fff;--l1:#fff;--l2:#f4f4f4;--g100:#f4f4f4;--g200:#e6e6e6;--g300:#dadada;--g400:#c6c6c6;--g500:#8f8f8f;--g600:#6d6d6d;--g700:#464646;--g800:#222;--g900:#000;--accent-hi:#2b59e0;--sel:#c9d8ff";
+fn hex_of(c: &str) -> String { if LIGHT.with(|l| l.get()) { if let Some((_, h)) = mn_layout::NAMED_LIGHT.iter().find(|(n, _)| *n == c) { return h.to_string() } } mn_layout::NAMED.iter().find(|(n, _)| *n == c).map(|(_, h)| h.to_string()).unwrap_or_else(|| c.to_string()) }
 /// `#RRGGBB` as `r,g,b`.
 fn rgb(c: &str) -> Option<String> { let h = hex_of(c); let h = h.trim_start_matches('#'); if h.len() < 6 { return None } let n = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok(); Some(format!("{},{},{}", n(0)?, n(2)?, n(4)?)) }
 /// The chosen option of a chip's payload: (id, colour).
@@ -211,11 +218,13 @@ pub fn fonts() -> Fonts { use min_theme::fonts as f; vec![(f::FAMILY_SANS, 400, 
 
 /// The note as one HTML file. `blocks`: every block; `tops`: the ones at the top, in order. `exported`: the time, as shown.
 pub fn html<'a>(blocks: impl IntoIterator<Item = &'a Block>, tops: &[BlockId], title: &str, exported: &str, opts: Opts, fonts: &Fonts, src: &mut dyn Source) -> String {
-    let w = Walk::new(blocks, opts); let mut body = String::new(); html_blocks(&w, tops, &Col::default(), src, &mut body);
+    on_light(opts.light); let w = Walk::new(blocks, opts); let mut body = String::new(); html_blocks(&w, tops, &Col::default(), src, &mut body); on_light(false);
     let mut o = String::with_capacity(body.len() + 256 * 1024);
     o += "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"generator\" content=\"minNotes\">\n";
     o += &format!("<title>{}</title>\n<style>\n", esc(title));
     o += &qcv_notes::export::font_faces(fonts); o += qcv_notes::export::TOKENS; o += CSS; o += &syntax_css(&mn_layout::syntax::DARK);
+    // a note on light paper is a light page (row 643): the light tokens and the code's light colours, after the dark ones
+    if opts.light { o += &format!(":root{{{LIGHT_TOKENS}}}\n{}", syntax_css(&mn_layout::syntax::LIGHT)); }
     o += &format!("@media print{{\n{}\n{PRINT}{}}}\n", qcv_notes::export::PRINT_TOKENS, syntax_css(&mn_layout::syntax::LIGHT));
     o += "</style></head><body>\n<main>\n";
     o += &format!("<header class=\"doc\"><div class=\"titles\"><div class=\"name\">{}</div><div class=\"meta\"><span>Exported {}</span></div></div></header>\n<article>\n", esc(title), esc(exported));
@@ -614,13 +623,24 @@ mod tests {
         assert!(m.contains("- top\n  - under\n1. first\n2. second\n- [/] doing\n- [x] done\n\n````rust\nlet a = `x`;\n```\n````\n\n> said  \n> so\n\n---\n\nsee [here](<https://example.org/a b>) now\n"), "{m}");
     }
     #[test]
+    fn a_note_on_light_paper_is_a_light_page_with_the_light_papers_colours() {
+        let mut d = Doc::new(); let id = BlockId::new(); d.insert(None, 0, id, Kind::Paragraph, "red words").unwrap();
+        let mut sp = mn_doc::Spans::new(); sp.put(0, 3, Mark::Color("red".into())); d.set_spans(id, sp).unwrap();
+        let dark = html(d.walk(), d.children(None), "n", "today", Opts::default(), &vec![], &mut Fake);
+        let light = html(d.walk(), d.children(None), "n", "today", Opts { light: true, ..Opts::default() }, &vec![], &mut Fake);
+        assert!(dark.contains("color:#FF5768") && !dark.contains(LIGHT_TOKENS));
+        assert!(light.contains("color:#D12F45") && light.contains(&format!(":root{{{LIGHT_TOKENS}}}")), "the light page's tokens and the light paper's red");
+        // and the next export on this thread is dark again
+        assert!(html(d.walk(), d.children(None), "n", "today", Opts::default(), &vec![], &mut Fake).contains("color:#FF5768"));
+    }
+    #[test]
     fn html_nests_lists_escapes_and_layers_the_drawings() {
         let d = doc(vec![
             (Kind::Paragraph, "a <b> & c", vec![(0, 1, Mark::Highlight("yellow".into())), (2, 5, Mark::Color("#FF0000".into()))]),
             (Kind::Bullet { depth: 0 }, "top", vec![]), (Kind::Bullet { depth: 1 }, "under", vec![]), (Kind::Task { depth: 0, state: 2 }, "done", vec![]),
             (Kind::Media { descriptor: "{\"src\":\"x\"}".into() }, "", vec![]), (Kind::Media { descriptor: "{\"kind\":\"video\"}".into() }, "", vec![]),
         ]);
-        let h = html(d.walk(), d.children(None), "My <note>", "today", Opts { paths: false, video_notes: true }, &vec![], &mut Fake);
+        let h = html(d.walk(), d.children(None), "My <note>", "today", Opts { paths: false, video_notes: true, light: false }, &vec![], &mut Fake);
         assert!(h.contains("<title>My &lt;note&gt;</title>") && h.contains("<mark style=\"background:rgba(255,236,89,.3)\">a</mark> <span style=\"color:#FF0000\">&lt;b&gt;</span> &amp; c"), "{h}");
         assert!(h.contains("<ul><li>top<ul><li>under</li></ul>\n</li>\n<li class=\"task s2\"><span class=\"box\"></span>done</li></ul>"), "{h}");
         assert!(h.contains("<figure class=\"pic\"><div class=\"thumb wide\"") && h.contains("data:image/png;base64,AQID") && h.contains("<svg class=\"ink\" viewBox=\"0 0 4 2\""));

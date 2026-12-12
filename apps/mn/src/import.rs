@@ -47,6 +47,8 @@ pub fn family(path: &Path) -> Option<Family> {
 pub struct Done {
     /// the note's name: the file's, without its extension
     pub title: String, pub clip: Clip,
+    /// a document made for white paper (Word, a spreadsheet, OpenDocument, RTF): its note starts on light paper (row 643)
+    pub light: bool,
     /// pictures the document names that were not found (they are left out)
     pub lost: usize,
     /// the largest table's rows and cells, when it is over [`CAP`]
@@ -161,6 +163,7 @@ pub fn read(path: &Path, places: &Places) -> Result<Done, String> {
     let folder = path.parent().unwrap_or(Path::new("."));
     let opts = crate::paste::Opts { colours: true, local: true };
     let rich = matches!(fam, Family::Markdown | Family::Html | Family::Rtf);
+    let light = matches!(fam, Family::Docx | Family::Xlsx | Family::Odt | Family::Ods | Family::Rtf);
     let mut clip: Clip = match fam {
         Family::Markdown => crate::paste::from_markdown_with(&text, true),
         Family::Html => crate::paste::from_html_with(&text, opts),
@@ -177,7 +180,7 @@ pub fn read(path: &Path, places: &Places) -> Result<Done, String> {
     if rich { lost += keep_pictures(&mut clip, folder, places); }
     if clip.is_empty() { return Err("Nothing in the file could be read as a note.".into()) }
     let big = clip.iter().filter_map(|t| size(t)).filter(|s| s.1 > CAP).max_by_key(|s| s.1);
-    Ok(Done { title: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), clip, lost, big })
+    Ok(Done { title: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), clip, lost, big, light })
 }
 
 /// The blocks as a note.
