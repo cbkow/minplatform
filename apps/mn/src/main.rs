@@ -850,7 +850,8 @@ impl App {
         if on { if self.ed.preedit().is_some() { let _ = self.ed.set_preedit("", None, 0); } self.note_words_end(true); self.autosave(); self.files.tool = None; self.files.link = None; self.files.picker = None; self.files.picker_chip = None; self.files.picker_lang = None; self.files.resize = None; self.grab = None; if self.ed.in_blocks() { self.ed.toggle_blocks(); } }
         self.reading = on; self.ed.locked = on; self.refused_seen = self.ed.refused;
         if let Some(p) = self.store.as_ref().and_then(|st| st.session.as_ref()).map(|s| s.original().to_path_buf()) { if std::env::var_os("MN_NO_DIALOGS").is_none() { reading_keep(&p, on); } }
-        self.notice = Some((if on { "Reading \u{2014} the note cannot be changed".to_string() } else { "Editing".to_string() }, Instant::now() + std::time::Duration::from_secs(3)));
+        // the toolbar's band says it (its lock, its line) for as long as it lasts; the footer says it only when the band is put away
+        if self.bar.hidden { self.notice = Some((if on { "Reading mode: the note is locked".to_string() } else { "Editing".to_string() }, Instant::now() + std::time::Duration::from_secs(3))); }
         self.layout = None; self.set_cursor(); if let Some(g) = &self.gpu { g.window.request_redraw(); }
     }
     fn leaving(&mut self) {
