@@ -6,6 +6,12 @@ use min_theme::tokens as t;
 use min_ui::{fonts::draw_layout, paint::color, Family, Fonts};
 use mn_layout::board::{self, Board, Detail, Placed};
 
+// A board follows its note's paper (row 643): on light paper the lanes are the page's raised grey, the cards white,
+// and what is pointed at a step darker.
+fn tone(dark: min_theme::Color, light: u32) -> peniko::Color { if crate::paint::light() { peniko::Color::from_rgb8((light >> 16) as u8, (light >> 8) as u8, light as u8) } else { color(dark) } }
+fn lane_c() -> peniko::Color { tone(t::BACKGROUND_LAYER_1_COLOR, 0xf1f1f1) }
+fn card_c() -> peniko::Color { tone(t::BACKGROUND_LAYER_2_COLOR, 0xffffff) }
+fn over() -> peniko::Color { tone(t::ACTION_BUTTON_BACKGROUND_COLOR_HOVER, 0xe4e4e4) }
 fn hex(s: &str) -> Option<peniko::Color> { let h = s.trim().trim_start_matches('#'); if h.len() != 6 { return None } let v = u32::from_str_radix(h, 16).ok()?; Some(peniko::Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8)) }
 fn fill(scene: &mut vello::Scene, r: Rect, radius: f64, c: peniko::Color) { scene.fill(peniko::Fill::NonZero, Affine::IDENTITY, c, None, &RoundedRect::from_rect(r, radius)); }
 
@@ -42,15 +48,15 @@ pub fn hit(b: &Board, p: &Placed, origin: (f64, f64), fixed_x: f64, s: f64, x: f
 pub fn paint(scene: &mut vello::Scene, fonts: &mut Fonts, b: &Board, p: &Placed, origin: (f64, f64), fixed_x: f64, visible_w: f64, clip: Rect, s: f64, group: &str, hover: Hit, drop: Option<(usize, usize)>, lifted: Option<mn_doc::BlockId>, cover: &mut dyn FnMut(&str, f64, f64) -> Option<peniko::ImageBrush>) {
     scene.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &clip);
     let at = |r: Rect| Rect::new(origin.0 + r.x0 * s, origin.1 + r.y0 * s, origin.0 + r.x1 * s, origin.1 + r.y1 * s);
-    let (text, sub) = (color(t::NEUTRAL_CONTENT_COLOR_DEFAULT), color(t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT));
+    let (text, sub) = (crate::paint::text(), crate::paint::subdued());
     // the bar: what the board is grouped by; the way back to the table
     let label = fonts.layout_fit(&format!("Board \u{2014} by {group}"), Family::Sans, (12.0 * s) as f32, 500.0, sub, (visible_w - 140.0 * s).max(40.0)); draw_layout(scene, &label, Affine::translate((fixed_x + 2.0 * s, origin.1 + (board::BAR * s - 6.0 * s - label.height() as f64) / 2.0)));
     { let r = to_table(visible_w / s); let r = Rect::new(fixed_x + r.x0 * s, origin.1 + r.y0 * s, fixed_x + r.x1 * s, origin.1 + r.y1 * s);
-        fill(scene, r, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, color(if hover == Hit::ToTable { t::BACKGROUND_LAYER_2_COLOR } else { t::BACKGROUND_LAYER_1_COLOR }));
+        fill(scene, r, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, if hover == Hit::ToTable { tone(t::BACKGROUND_LAYER_2_COLOR, 0xe4e4e4) } else { lane_c() });
         let l = fonts.layout("Show as Table", Family::Sans, (12.0 * s) as f32, 500.0, text); draw_layout(scene, &l, Affine::translate((r.center().x - l.width() as f64 / 2.0, r.center().y - l.height() as f64 / 2.0))); }
     for (i, ((lane, cards), data)) in p.lanes.iter().zip(&b.lanes).enumerate() {
         let lr = at(*lane); if lr.x1 < clip.x0 || lr.x0 > clip.x1 { continue }
-        fill(scene, lr, t::CORNER_RADIUS_LARGE_DEFAULT as f64 * s, color(t::BACKGROUND_LAYER_1_COLOR));
+        fill(scene, lr, t::CORNER_RADIUS_LARGE_DEFAULT as f64 * s, lane_c());
         // the lane's head: its colour's dot, its name, how many
         let hy = lr.y0 + board::HEAD * s / 2.0; let mut x = lr.x0 + (board::LANE_PAD + 6.0) * s;
         scene.fill(peniko::Fill::NonZero, Affine::IDENTITY, hex(&data.color).unwrap_or(color(t::DISABLED_CONTENT_COLOR)), None, &kurbo::Circle::new((x + 4.0 * s, hy), 4.0 * s)); x += 16.0 * s;
@@ -61,7 +67,7 @@ pub fn paint(scene: &mut vello::Scene, fonts: &mut Fonts, b: &Board, p: &Placed,
             // where a dragged card would land: a line of the accent colour above this card
             if drop == Some((i, k)) { fill(scene, Rect::new(r.x0, r.y0 - (board::CARD_GAP / 2.0 + 1.0) * s, r.x1, r.y0 - (board::CARD_GAP / 2.0 - 1.0) * s), s, color(t::ACCENT_BACKGROUND_COLOR_DEFAULT)); }
             let gone = lifted == Some(card.row);
-            fill(scene, r, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, color(if hover == Hit::Card(i, k) && !gone { t::ACTION_BUTTON_BACKGROUND_COLOR_HOVER } else { t::BACKGROUND_LAYER_2_COLOR }));
+            fill(scene, r, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, if hover == Hit::Card(i, k) && !gone { over() } else { card_c() });
             if gone { continue }   // the card being dragged leaves its place empty
             if let Some(c) = hex(&card.edge) { scene.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &RoundedRect::from_rect(r, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s)); fill(scene, Rect::new(r.x0, r.y0, r.x0 + 3.0 * s, r.y1), 0.0, c); scene.pop_layer(); }
             let mut y = r.y0; let (x0, w) = (r.x0 + board::CARD_PAD * s, r.width() - 2.0 * board::CARD_PAD * s);
@@ -70,7 +76,7 @@ pub fn paint(scene: &mut vello::Scene, fonts: &mut Fonts, b: &Board, p: &Placed,
                 let rec: serde_json::Value = serde_json::from_str(d).unwrap_or_default(); let (iw, ih) = (rec.get("w").and_then(|v| v.as_f64()).unwrap_or(16.0).max(1.0), rec.get("h").and_then(|v| v.as_f64()).unwrap_or(9.0).max(1.0));
                 // the picture fills the cover's place (cropped to it about its middle)
                 let k = (pic.width() / iw).max(pic.height() / ih); let (dw, dh) = (iw * k, ih * k); let dst = Rect::new(pic.center().x - dw / 2.0, pic.center().y - dh / 2.0, pic.center().x + dw / 2.0, pic.center().y + dh / 2.0);
-                match cover(d, dw, dh) { Some(b) => min_ui::paint::image(scene, &b, dst), None => fill(scene, pic, 0.0, color(t::BACKGROUND_LAYER_1_COLOR)) }
+                match cover(d, dw, dh) { Some(b) => min_ui::paint::image(scene, &b, dst), None => fill(scene, pic, 0.0, tone(t::BACKGROUND_LAYER_1_COLOR, 0xe4e4e4)) }
                 scene.pop_layer(); scene.pop_layer(); y += ch + 8.0 * s; } else { y += board::CARD_PAD * s; }
             let title = fonts.layout_fit(&card.title, Family::Sans, (13.0 * s) as f32, 500.0, text, w); draw_layout(scene, &title, Affine::translate((x0, y + (board::TITLE * s - title.height() as f64) / 2.0))); y += board::TITLE * s;
             for d in &card.details { let mid = y + board::LINE * s / 2.0;
@@ -87,7 +93,7 @@ pub fn paint(scene: &mut vello::Scene, fonts: &mut Fonts, b: &Board, p: &Placed,
         // the foot: a card is added to this lane here; a card dragged past the last lands here
         let foot_y = cards.last().map(|c| c.y1 + board::CARD_GAP).unwrap_or(lane.y0 + board::HEAD); let fr = at(Rect::new(lane.x0 + board::LANE_PAD, foot_y, lane.x1 - board::LANE_PAD, foot_y + board::FOOT - 6.0));
         if drop == Some((i, cards.len())) { fill(scene, Rect::new(fr.x0, fr.y0 - (board::CARD_GAP / 2.0 + 1.0) * s, fr.x1, fr.y0 - (board::CARD_GAP / 2.0 - 1.0) * s), s, color(t::ACCENT_BACKGROUND_COLOR_DEFAULT)); }
-        if hover == Hit::Add(i) { fill(scene, fr, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, color(t::BACKGROUND_LAYER_2_COLOR)); }
+        if hover == Hit::Add(i) { fill(scene, fr, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, tone(t::BACKGROUND_LAYER_2_COLOR, 0xe4e4e4)); }
         if let Some(g) = fonts.icon("plus", (14.0 * s) as f32, if hover == Hit::Add(i) { text } else { sub }) { draw_layout(scene, &g, Affine::translate((fr.center().x - g.width() as f64 / 2.0, fr.center().y - g.height() as f64 / 2.0))); }
     }
     scene.pop_layer();
