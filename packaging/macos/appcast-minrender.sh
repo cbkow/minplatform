@@ -43,3 +43,7 @@ feed, item, mark = sys.argv[1:4]; s = open(feed, encoding="utf-8").read()
 open(feed, "w", encoding="utf-8").write(s.replace(mark, mark + "\n" + open(item, encoding="utf-8").read().rstrip("\n"), 1))
 PY
 rm -f "$ITEM"; echo "added $VERSION to $APPCAST ($LEN bytes) - review, then commit it to publish"
+# The site's home page (home.html beside the feed) shows the version and builds the download's address from it: set it to
+# the version just added. A copy of the feed, as the update proof uses, has no page beside it.
+HOME_PAGE="$(dirname "$APPCAST")/home.html"
+if [ -f "$HOME_PAGE" ]; then python3 "$ROOT/packaging/macos/set-home-version.py" "$HOME_PAGE" "$VERSION" || true; fi
