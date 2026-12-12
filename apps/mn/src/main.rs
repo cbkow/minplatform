@@ -602,7 +602,7 @@ impl App {
             scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::raised(), None, &kurbo::RoundedRect::from_rect(ui.col, 7.0 * s));
             for (r, icon) in [(ui.row, "dots-six-vertical"), (ui.col, "dots-six")] { if let Some(i) = g.fonts.icon(icon, (16.0 * s) as f32, paint::subdued()) { min_ui::fonts::draw_layout(scene, &i, kurbo::Affine::translate((r.center().x - i.width() as f64 / 2.0, r.center().y - i.height() as f64 / 2.0))); } }
             if let Some((r, _)) = ui.board { scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::raised(), None, &kurbo::RoundedRect::from_rect(r, min_theme::tokens::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s));
-                let lb = g.fonts.layout("Show as Board", min_ui::Family::Sans, (12.0 * s) as f32, 500.0, min_ui::paint::color(min_theme::tokens::NEUTRAL_CONTENT_COLOR_DEFAULT)); min_ui::fonts::draw_layout(scene, &lb, kurbo::Affine::translate((r.center().x - lb.width() as f64 / 2.0, r.center().y - lb.height() as f64 / 2.0))); }
+                let lb = g.fonts.layout("Show as Board", min_ui::Family::Sans, (12.0 * s) as f32, 500.0, paint::text()); min_ui::fonts::draw_layout(scene, &lb, kurbo::Affine::translate((r.center().x - lb.width() as f64 / 2.0, r.center().y - lb.height() as f64 / 2.0))); }
             for r in [ui.add_row, ui.add_col] { scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, paint::raised(), None, &kurbo::RoundedRect::from_rect(r, 3.0 * s));
                 if let Some(i) = g.fonts.icon("plus", (10.0 * s) as f32, paint::subdued()) { min_ui::fonts::draw_layout(scene, &i, kurbo::Affine::translate((r.center().x - i.width() as f64 / 2.0, r.center().y - i.height() as f64 / 2.0))); } }
         }
