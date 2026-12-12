@@ -3320,7 +3320,7 @@ dependencies = [
 
 [[package]]
 name = "mn"
-version = "3.0.4"
+version = "3.0.5"
 dependencies = [
  "arboard",
  "base64 0.22.1",
