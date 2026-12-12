@@ -189,7 +189,14 @@ impl Toolbar {
         paint::rect(scene, self.rect, t::BAND_BACKGROUND_COLOR);
         self.read.paint(scene, fonts, self.scale, now);
         paint::hline(scene, self.rect.x0, self.rect.x1, self.rect.y1 - t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_COLOR);
-        if self.reading { paint::hline(scene, self.rect.x0, self.rect.x1, self.rect.y1 - t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_COLOR); return }
+        if self.reading {
+            paint::hline(scene, self.rect.x0, self.rect.x1, self.rect.y1 - t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_COLOR);
+            // the band says why its tools are gone, quietly, for as long as the note is locked (the footer's line passes)
+            let room = (self.read.rect.x0 - self.rect.x0 - 2.0 * t::SPACING_200 as f64 * self.scale).max(0.0);
+            let l = fonts.layout_fit("Reading \u{2014} the note cannot be changed", min_ui::Family::Sans, (12.0 * self.scale) as f32, 400.0, paint::color(t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT), room);
+            min_ui::fonts::draw_layout(scene, &l, kurbo::Affine::translate((self.rect.x0 + t::SPACING_200 as f64 * self.scale, self.rect.center().y - l.height() as f64 / 2.0)));
+            return
+        }
         for g in &self.groups { g.paint(scene, fonts, self.scale, now); }
         // the two colours of the text are SWATCHES, as the drawing colour is (the user 2026-11-12): Type is a disc of the
         // type's colour with the letter A on it (the default: the text's own colour); Background is a disc of the colour
