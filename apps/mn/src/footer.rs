@@ -8,15 +8,16 @@ use min_ui::{action_button::{ActionButton, Response}, action_group::ActionGroup,
 use vello::Scene;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Do { Pin, Reading, Find, Undo, Redo, Save, Sidebar, /// the readout was pressed while it stands for something that can be shown
+pub enum Do { Pin, /// this note's paper, light or dark (row 643) - where Reading was until it went to the toolbar
+    Paper, Find, Undo, Redo, Save, Sidebar, /// the readout was pressed while it stands for something that can be shown
     Readout }
-const ORDER: [Do; 6] = [Do::Pin, Do::Reading, Do::Find, Do::Undo, Do::Redo, Do::Save];
+const ORDER: [Do; 6] = [Do::Pin, Do::Paper, Do::Find, Do::Undo, Do::Redo, Do::Save];
 
 pub struct Shown<'a> { pub text: &'a str, /// the readout is a warning (a save that failed)
     pub warn: bool, /// the readout can be pressed (a copy under way whose window is put away)
     pub link: bool, /// the find bar is open
     pub finding: bool, pub has_note: bool, pub has_file: bool, pub sidebar_open: bool, pub can_undo: bool, pub can_redo: bool, pub unsaved: bool, pub saving: bool, /// reading (row 358); `locked`: and it cannot be left (a page of the guide)
-    pub reading: bool, pub locked: bool, /// the window is kept above the others (row 366)
+    pub light: bool, pub can_paper: bool, /// the window is kept above the others (row 366)
     pub pinned: bool }
 
 pub struct Footer { /// the sidebar's button, alone at the left end: there whether the sidebar is open or folded (row 300)
@@ -28,7 +29,7 @@ impl Footer {
         let b = |icon: &'static str, tip: String, on: bool| ActionButton::new(icon, &tip).enabled(on);
         let group = ActionGroup::new(vec![
             b("push-pin", if cfg!(target_os = "macos") { "Always on Top (\u{2325}\u{2318}T)".to_string() } else { "Always on Top (Ctrl+Alt+T)".to_string() }, true),
-            b("book-open", format!("Reading: the note cannot be changed ({})", key("R")), true),
+            b("sun", "Light paper for this note".to_string(), true),
             b("magnifying-glass", format!("Find in this note ({})", key("F")), true),
             b("arrow-counter-clockwise", format!("Undo ({})", key("Z")), true), b("arrow-clockwise", format!("Redo ({})", key("Shift+Z")), true),
             b("floppy-disk", format!("Save ({})", key("S")), true),
@@ -51,7 +52,7 @@ impl Footer {
         self.text = s.text.to_string(); self.warn = s.warn; self.link = s.link;
         if let Some(b) = self.side.buttons.first_mut() { b.enabled = s.has_file; b.selected = s.has_file && s.sidebar_open; }
         for (b, what) in self.group.buttons.iter_mut().zip(ORDER) {
-            let (enabled, selected) = match what { Do::Sidebar | Do::Readout => (false, false), Do::Reading => (s.has_file && !s.locked, s.reading), Do::Pin => (true, s.pinned), Do::Find => (s.has_note, s.finding), Do::Undo => (s.has_note && s.can_undo, false), Do::Redo => (s.has_note && s.can_redo, false),
+            let (enabled, selected) = match what { Do::Sidebar | Do::Readout => (false, false), Do::Paper => (s.can_paper, s.light), Do::Pin => (true, s.pinned), Do::Find => (s.has_note, s.finding), Do::Undo => (s.has_note && s.can_undo, false), Do::Redo => (s.has_note && s.can_redo, false),
                 // lit while something is not in the document yet
                 Do::Save => (s.has_file && !s.saving, s.unsaved) };
             b.enabled = enabled; b.selected = selected && enabled;

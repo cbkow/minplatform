@@ -15,7 +15,8 @@ pub enum Tool {
     Paragraph, Heading, Bullet, Numbered, Task, Quote, CodeBlock, Outdent, Indent,
     Bold, Italic, Underline, Strike, Code, /// the two colour chips: Type (the text's colour) and Background (behind it)
     Color, Highlight, Link, ClearFormat,
-    Table, Columns, Divider, Image, File, Chip, /// a canvas's frame tool (row 327)
+    Table, Columns, Divider, Image, File, Chip, /// reading (row 358): the note cannot be changed - the band's last button, the one that stays while it is on
+    Reading, /// a canvas's frame tool (row 327)
     Frame,
     /// the second set (rows 301, 316): shown while a video block is the current one - QCView's seven tools for drawing
     /// on the frame, the pen's colour and width, and the frame's note (add, its words, addressed, delete)
@@ -44,7 +45,7 @@ impl Tool {
             Tool::DrawArrow => ("arrow-up-right", None, "Arrow", ""), Tool::DrawLine => ("line-segment", None, "Line", ""), Tool::DrawErase => ("eraser", None, "Erase a drawing", ""),
             Tool::PenColor => ("", None, "The colour of what is drawn", ""), Tool::PenThinner => ("minus", None, "Thinner line", ""), Tool::PenThicker => ("plus", None, "Thicker line", ""),
             Tool::NoteText => ("chat-text", None, "Write a note on this frame", ""), Tool::NoteDone => ("check-circle", None, "Mark the note addressed", ""), Tool::NoteDelete => ("trash", None, "Delete the note", ""),
-            Tool::Table => ("table", None, if cfg!(target_os = "macos") { "Table (Tab: the next cell; \u{2318}\u{21b5}: a row below)" } else { "Table (Tab: the next cell; Ctrl+Enter: a row below)" }, ""), Tool::Columns => ("columns", None, "Columns \u{2014} a column beside this block (again: one more)", ""), Tool::Divider => ("minus", None, "Divider", ""), Tool::Image => ("image", None, "Picture", ""), Tool::File => ("paperclip", None, "File", ""), Tool::Frame => ("frame-corners", None, "Frame", ""), Tool::Chip => ("tag", None, "Choice", ""),
+            Tool::Reading => ("book-open", None, "Reading: the note cannot be changed", "R"), Tool::Table => ("table", None, if cfg!(target_os = "macos") { "Table (Tab: the next cell; \u{2318}\u{21b5}: a row below)" } else { "Table (Tab: the next cell; Ctrl+Enter: a row below)" }, ""), Tool::Columns => ("columns", None, "Columns \u{2014} a column beside this block (again: one more)", ""), Tool::Divider => ("minus", None, "Divider", ""), Tool::Image => ("image", None, "Picture", ""), Tool::File => ("paperclip", None, "File", ""), Tool::Frame => ("frame-corners", None, "Frame", ""), Tool::Chip => ("tag", None, "Choice", ""),
         }
     }
     fn tooltip(self) -> String {
@@ -70,8 +71,9 @@ pub struct Shown<'a> { pub state: &'a mn_edit::State, /// a canvas is open (pict
 
 pub struct Toolbar { /// the three sets - the text's, a video block's, a canvas's (the one shown now is in `groups` / `tools` / `right_from`, its place here empty)
     sets: [(Vec<ActionGroup>, Vec<Vec<Tool>>, usize); 4], cur: usize, video: Option<VideoShown>, ink: Option<InkShown>, groups: Vec<ActionGroup>, tools: Vec<Vec<Tool>>, /// the groups from here on sit at the right end when everything fits on one row
-    right_from: usize, pub rect: Rect, tooltips: Tooltips, pub hidden: bool, /// reading (row 358): the band is put away whatever `hidden` says
-    pub reading: bool, scale: f64, /// the colours in effect at the caret for the two chips (Type, Background)
+    right_from: usize, pub rect: Rect, tooltips: Tooltips, pub hidden: bool, /// reading (row 358): the band's tools are put away and its Reading button stays, lit - the way back
+    pub reading: bool, /// reading can be turned on or off here (a collection is open, and not on a page of the guide)
+    pub can_read: bool, read: ActionGroup, scale: f64, /// the colours in effect at the caret for the two chips (Type, Background)
     chips: [Option<peniko::Color>; 2] }
 
 impl Toolbar {
@@ -99,14 +101,19 @@ impl Toolbar {
         let mut pgroups = make(&page);
         for (b, tip) in pgroups[0].buttons.iter_mut().zip(["Pick a stroke (V) \u{2014} drag to move it, Delete to remove it; again to stop", "Pen (P) \u{2014} draws on the picture or the page; again to stop", "Pen path \u{2014} click for corners, drag for curves (Enter ends it, its first point closes it)", "Line (L)", "Arrow (A)", "Rectangle (R)", "Oval (O)", "Eraser (E) \u{2014} rubs out what it passes over"]) { b.tooltip = tip.to_string(); }
         for (b, tip) in pgroups[2].buttons.iter_mut().zip(["Pen colour \u{2014} or the picked stroke's", "Thinner line", "Thicker line"]) { b.tooltip = tip.to_string(); }
-        Toolbar { sets: [Default::default(), (make(&video), video.clone(), 3), (cgroups, canvas.clone(), 4), (pgroups, page.clone(), 3)], cur: 0, video: None, ink: None, groups, right_from: sets.len(), tools: sets, rect: Rect::ZERO, tooltips: Tooltips::default(), hidden: false, reading: false, scale: 1.0, chips: [None, None] }
+        Toolbar { sets: [Default::default(), (make(&video), video.clone(), 3), (cgroups, canvas.clone(), 4), (pgroups, page.clone(), 3)], cur: 0, video: None, ink: None, groups, right_from: sets.len(), tools: sets, rect: Rect::ZERO, tooltips: Tooltips::default(), hidden: false, reading: false, can_read: false, read: ActionGroup::new(vec![ActionButton::new("book-open", &Tool::Reading.tooltip())]).compact(), scale: 1.0, chips: [None, None] }
     }
     /// Places the band from `x0` to `x1` at `y`; returns its height (0 when hidden). The groups flow left to right and
     /// wrap; when they all fit on one row the last groups move to the right end.
     pub fn layout(&mut self, fonts: &mut Fonts, x0: f64, x1: f64, y: f64, scale: f64) -> f64 {
         self.scale = scale;
-        if self.hidden || self.reading { self.rect = Rect::new(x0, y, x1, y); for g in &mut self.groups { for b in &mut g.buttons { b.rect = Rect::ZERO; } g.rect = Rect::ZERO; } return 0.0 }
+        if self.hidden || self.reading { for g in &mut self.groups { for b in &mut g.buttons { b.rect = Rect::ZERO; } g.rect = Rect::ZERO; } }
+        if self.hidden { self.rect = Rect::new(x0, y, x1, y); for b in &mut self.read.buttons { b.rect = Rect::ZERO; } self.read.rect = Rect::ZERO; return 0.0 }
         let (row, pad, gap) = (t::TRANSPORT_BAR_HEIGHT as f64 * scale, t::SPACING_100 as f64 * scale, t::SPACING_200 as f64 * scale);
+        // Reading sits alone at the right end of the first row, in every set; the tools flow in the room left of it
+        let rw = self.read.layout(fonts, 0.0, 0.0, scale); let rh = self.read.rect.height(); self.read.layout(fonts, x1 - pad - rw, y + (row - rh) / 2.0, scale);
+        if self.reading { self.rect = Rect::new(x0, y, x1, y + row); return row }
+        let x1_all = x1; let x1 = x1 - rw - gap;
         let widths: Vec<f64> = self.groups.iter_mut().map(|g| g.layout(fonts, 0.0, 0.0, scale)).collect();
         let button_h = self.groups.first().map(|g| g.rect.height()).unwrap_or(row);
         let total: f64 = widths.iter().sum::<f64>() + gap * (widths.len().saturating_sub(1)) as f64;
@@ -119,7 +126,7 @@ impl Toolbar {
             g.layout(fonts, cx, cy + (row - button_h) / 2.0, scale);
             cx += widths[i] + gap;
         }
-        self.rect = Rect::new(x0, y, x1, cy + row);
+        self.rect = Rect::new(x0, y, x1_all, cy + row);
         self.rect.height()
     }
     /// Lights and enables the buttons from where the caret is and what the collection's state is.
@@ -129,6 +136,7 @@ impl Toolbar {
         let which = if s.video.is_some() { 1 } else if let Some(i) = s.ink { if i.page { 3 } else { 2 } } else { 0 }; let swapped = which != self.cur;
         if swapped { let put = (std::mem::take(&mut self.groups), std::mem::take(&mut self.tools), self.right_from); let (g, tl, r) = std::mem::take(&mut self.sets[which]); self.sets[self.cur] = put; self.groups = g; self.tools = tl; self.right_from = r; self.cur = which; }
         self.video = s.video; self.ink = s.ink;
+        if let Some(b) = self.read.buttons.first_mut() { b.enabled = self.can_read; b.selected = self.reading && self.can_read; }
         if let (Some(v), 2 | 3) = (s.ink, which) { for (g, set) in self.groups.iter_mut().zip(&self.tools) { for (b, tool) in g.buttons.iter_mut().zip(set) { b.enabled = !matches!(tool, Tool::PtSelect | Tool::PtAdd | Tool::PtRemove | Tool::PtConvert) || v.path; b.selected = Some(*tool) == v.tool; } } return swapped }
         if let Some(v) = s.video { for (g, set) in self.groups.iter_mut().zip(&self.tools) { for (b, tool) in g.buttons.iter_mut().zip(set) {
             b.enabled = match tool { Tool::NoteDone | Tool::NoteDelete => v.on_note, Tool::PtSelect | Tool::PtAdd | Tool::PtRemove | Tool::PtConvert => v.path, _ => true };
@@ -160,23 +168,27 @@ impl Toolbar {
     }
     /// Where a tool's button is (the anchor of what it opens).
     pub fn rect_of(&self, tool: Tool) -> Rect { self.groups.iter().zip(&self.tools).find_map(|(g, set)| set.iter().position(|x| *x == tool).map(|i| g.buttons[i].rect)).unwrap_or(Rect::ZERO) }
-    pub fn hit(&self, x: f64, y: f64) -> bool { !(self.hidden || self.reading) && self.rect.contains(kurbo::Point::new(x, y)) }
+    pub fn hit(&self, x: f64, y: f64) -> bool { !self.hidden && self.rect.contains(kurbo::Point::new(x, y)) }
     /// A pointer event: the tools pressed, and whether the event was the band's.
     pub fn event(&mut self, e: &Event, now: Instant) -> (Vec<Tool>, bool) {
-        if self.hidden || self.reading { return (vec![], false) }
+        if self.hidden { return (vec![], false) }
         let mut out = vec![];
-        for (g, set) in self.groups.iter_mut().zip(&self.tools) { for (i, r) in g.event(e, now) { if r == Response::Clicked { out.push(set[i]); } } }
+        if !self.reading { for (g, set) in self.groups.iter_mut().zip(&self.tools) { for (i, r) in g.event(e, now) { if r == Response::Clicked { out.push(set[i]); } } } }
+        for (_, r) in self.read.event(e, now) { if r == Response::Clicked { out.push(Tool::Reading); } }
         if matches!(e, Event::Down { .. }) { self.tooltips.pressed(now); }
-        let over = self.groups.iter().enumerate().flat_map(|(gi, g)| g.buttons.iter().enumerate().map(move |(bi, b)| (gi, bi, b))).find(|(_, _, b)| b.hovered()).map(|(gi, bi, b)| ((gi * 100 + bi) as u64, b.rect, b.tooltip.clone()));
+        let over = self.groups.iter().enumerate().flat_map(|(gi, g)| g.buttons.iter().enumerate().map(move |(bi, b)| (gi, bi, b))).find(|(_, _, b)| b.hovered()).map(|(gi, bi, b)| ((gi * 100 + bi) as u64, b.rect, b.tooltip.clone()))
+            .or_else(|| self.read.buttons.first().filter(|b| b.hovered()).map(|b| (9_999, b.rect, b.tooltip.clone())));
         self.tooltips.hover(over.as_ref().map(|(k, r, s)| (*k, *r, s.as_str())), now);
         (out, e.pos().is_some_and(|(x, y)| self.hit(x, y)))
     }
-    pub fn tick(&mut self, now: Instant) -> bool { self.tooltips.tick(now) || self.groups.iter().any(|g| g.animating(now)) }
+    pub fn tick(&mut self, now: Instant) -> bool { self.tooltips.tick(now) || self.groups.iter().any(|g| g.animating(now)) || self.read.animating(now) }
     pub fn next_change(&self, now: Instant) -> Option<Instant> { self.tooltips.next_change(now) }
     pub fn paint(&self, scene: &mut Scene, fonts: &mut Fonts, now: Instant) {
-        if self.hidden || self.reading { return }
+        if self.hidden { return }
         paint::rect(scene, self.rect, t::BAND_BACKGROUND_COLOR);
+        self.read.paint(scene, fonts, self.scale, now);
         paint::hline(scene, self.rect.x0, self.rect.x1, self.rect.y1 - t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_COLOR);
+        if self.reading { paint::hline(scene, self.rect.x0, self.rect.x1, self.rect.y1 - t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_COLOR); return }
         for g in &self.groups { g.paint(scene, fonts, self.scale, now); }
         // the two colours of the text are SWATCHES, as the drawing colour is (the user 2026-11-12): Type is a disc of the
         // type's colour with the letter A on it (the default: the text's own colour); Background is a disc of the colour
