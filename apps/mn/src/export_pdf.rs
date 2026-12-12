@@ -209,7 +209,7 @@ pub fn pdf(doc: &Doc, title: &str, style: &Style, opts: Opts, metric: bool, src:
                     let row_bg = match doc.get(*row).map(|x| &x.kind) { Some(Kind::Row { bg, .. }) => colour(bg).map(|c| tint(c, 0.3)), _ => None };
                     if let Some(c) = row_bg.or((i < *header_rows as usize).then_some(GROUND)) { p.spans.push(Span { x0: sx(rr.x0), x1: sx(rr.x1), y0: rr.y0 as f32, y1: rr.y1 as f32, fill: Some(c), stroke: None }); }
                     for cell in doc.children(Some(*row)) { let Some(cr) = lay.rect(doc, *cell) else { continue };
-                        let bg = match doc.get(*cell).map(|x| &x.kind) { Some(Kind::Cell { bg, .. }) => colour(bg).map(|c| tint(c, 0.3)), _ => None };
+                        let bg = match doc.get(*cell).map(|x| &x.kind) { Some(Kind::Cell { bg, .. }) => colour(bg).map(|c| tint(c, if bg.len() == 9 { 1.0 } else { 0.3 })), _ => None };
                         p.spans.push(Span { x0: sx(cr.x0), x1: sx(cr.x1), y0: cr.y0 as f32, y1: cr.y1 as f32, fill: bg, stroke: Some(RULE) }); }
                 }
             }

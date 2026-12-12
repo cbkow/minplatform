@@ -161,7 +161,7 @@ pub fn read(path: &Path, places: &Places) -> Result<Done, String> {
     let text = if matches!(fam, Family::Docx | Family::Xlsx | Family::Odt | Family::Ods | Family::Rtf) { String::new() } else { decode(&std::fs::read(path).map_err(|e| e.to_string())?) };
     let mut lost = 0;
     let folder = path.parent().unwrap_or(Path::new("."));
-    let opts = crate::paste::Opts { colours: true, local: true };
+    let opts = crate::paste::Opts { colours: true, local: true, cells: true };
     let rich = matches!(fam, Family::Markdown | Family::Html | Family::Rtf);
     let light = matches!(fam, Family::Docx | Family::Xlsx | Family::Odt | Family::Ods | Family::Rtf);
     let mut clip: Clip = match fam {

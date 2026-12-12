@@ -16,7 +16,22 @@ fn block(kind: Kind, text: String, spans: Spans) -> Block { Block { id: BlockId:
 /// are kept (but not greys: black on white is stamped on whole documents, and a grey says nothing and is lost on a
 /// dark page), and a picture named by a file's path becomes a block (the importer finds and keeps the file).
 #[derive(Clone, Copy, Default)]
-pub struct Opts { pub colours: bool, pub local: bool }
+pub struct Opts { pub colours: bool, pub local: bool,
+    /// a table's cells keep their fill and their text's colour (row 644): in a sheet colour carries meaning. Pasted
+    /// running text still loses its colours.
+    pub cells: bool }
+
+/// A cell's fill as the file stores one that is drawn as it is (`#rrggbbff`; a fill of six digits is an earlier
+/// file's, drawn as a tint): any colour but white and what is clear - a grey is a fill too.
+fn fill_colour(v: &str) -> Option<String> {
+    let v = v.trim().to_ascii_lowercase();
+    let rgb: [u8; 3] = if let Some(i) = v.find("rgb") { let inner = v[i..].split_once('(')?.1.split(')').next()?; let n: Vec<f64> = inner.split([',', ' ', '/']).filter(|x| !x.is_empty()).filter_map(|x| x.trim_end_matches('%').parse::<f64>().ok()).collect();
+            if n.len() < 3 || n.get(3).is_some_and(|a| *a == 0.0) { return None } [n[0].clamp(0.0, 255.0) as u8, n[1].clamp(0.0, 255.0) as u8, n[2].clamp(0.0, 255.0) as u8] }
+        else { let h = v.split_whitespace().next()?.strip_prefix('#')?; let d: Vec<u8> = h.chars().filter_map(|c| c.to_digit(16).map(|d| d as u8)).collect();
+            match (h.len(), d.len()) { (3, 3) => [d[0] * 17, d[1] * 17, d[2] * 17], (6, 6) | (8, 8) => [d[0] * 16 + d[1], d[2] * 16 + d[3], d[4] * 16 + d[5]], _ => return None } };
+    if rgb == [255, 255, 255] { return None }
+    Some(format!("#{:02x}{:02x}{:02x}ff", rgb[0], rgb[1], rgb[2]))
+}
 
 /// A CSS colour as `#rrggbb`; None for what is no colour here (transparent, a grey, something unread).
 fn colour(v: &str) -> Option<String> {
@@ -125,11 +140,15 @@ fn marks_of(name: &str, at: &[(String, String)], colours: bool) -> (Vec<Mark>, b
 struct Cur { kind: Option<Kind>, text: String, spans: Spans }
 /// One table being read: its rows, each a header-or-not and its cells' blocks.
 #[derive(Default)]
-struct Table { rows: Vec<(bool, Vec<Clip>)>, in_head: bool }
+struct Table { rows: Vec<(bool, Vec<Clip>)>, in_head: bool,
+    /// beside `rows`: each cell's fill and how many columns and rows it spans; the columns' widths as `col`s gave them
+    meta: Vec<Vec<(String, usize, usize)>>, widths: Vec<Option<u32>> }
 #[derive(Default)]
 struct Reader {
     /// where finished blocks go: the result, or the cell being read (one entry per open cell)
     sinks: Vec<Clip>, cur: Cur, inline: Vec<(String, Vec<Mark>, bool)>, lists: Vec<bool>, item: Option<Kind>, quote: usize, heading: Option<u8>, pre: usize, pre_lang: String, tables: Vec<Table>, word_list: Option<u8>, opts: Opts,
+    /// the cells that are open, innermost last: each one's fill and spans
+    cells: Vec<(String, usize, usize)>,
 }
 impl Reader {
     fn active(&self) -> Vec<Mark> {
@@ -204,11 +223,29 @@ impl Reader {
             "table" => { self.flush(); self.tables.push(Table::default()); }
             "thead" => if let Some(t) = self.tables.last_mut() { t.in_head = true },
             "tbody" | "tfoot" => if let Some(t) = self.tables.last_mut() { t.in_head = false },
-            "tr" => { self.flush(); if let Some(t) = self.tables.last_mut() { let head = t.in_head; t.rows.push((head, vec![])); } }
+            "tr" => { self.flush(); if let Some(t) = self.tables.last_mut() { let head = t.in_head; t.rows.push((head, vec![])); t.meta.push(vec![]); } }
+            // a column's width, as a sheet gives it
+            "col" => if let Some(t) = self.tables.last_mut().filter(|t| t.rows.is_empty()) {
+                let w = at.iter().find(|a| a.0 == "width").and_then(|a| a.1.trim().trim_end_matches("px").parse::<f64>().ok())
+                    .or_else(|| at.iter().find(|a| a.0 == "style").and_then(|a| a.1.split(';').find_map(|d| d.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("width")).and_then(|(_, v)| v.trim().trim_end_matches("px").parse::<f64>().ok()))));
+                let span = at.iter().find(|a| a.0 == "span").and_then(|a| a.1.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64);
+                for _ in 0..span { t.widths.push(w.filter(|w| *w >= 8.0).map(|w| (w.round() as u32).clamp(48, 640))); } },
             // a row is a header row while every cell of it is a `th` (or it is in the table's head)
             "td" | "th" => { self.flush(); if self.tables.last().is_some_and(|t| !t.rows.is_empty()) {
                 if let Some(r) = self.tables.last_mut().and_then(|t| t.rows.last_mut()) { if name == "th" && r.1.is_empty() { r.0 = true; } }
-                self.sinks.push(vec![]); self.inline.push((format!("/{name}"), vec![], false)); } }
+                // a sheet's cell says how it looks on itself: its fill, and its text's weight and colour (row 644)
+                let (mut marks, mut bg) = (vec![], String::new());
+                if let Some((_, style)) = at.iter().find(|a| a.0 == "style") { for decl in style.split(';') { let Some((k, v)) = decl.split_once(':') else { continue }; let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_ascii_lowercase());
+                    match k.as_str() {
+                        "font-weight" => if v == "bold" || v == "bolder" || v.parse::<u32>().is_ok_and(|n| n >= 600) { marks.push(Mark::Bold) },
+                        "font-style" => if v.starts_with("italic") { marks.push(Mark::Italic) },
+                        "color" if self.opts.cells => if let Some(c) = css_colour(&v) { marks.push(Mark::Color(c)) },
+                        "background-color" | "background" if self.opts.cells => if let Some(c) = fill_colour(&v) { bg = c },
+                        _ => {} } } }
+                if self.opts.cells && bg.is_empty() { if let Some(c) = at.iter().find(|a| a.0 == "bgcolor").and_then(|a| fill_colour(&a.1)) { bg = c; } }
+                let span = |k: &str| at.iter().find(|a| a.0 == k).and_then(|a| a.1.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64);
+                self.cells.push((bg, span("colspan"), span("rowspan")));
+                self.sinks.push(vec![]); self.inline.push((format!("/{name}"), marks, false)); } }
             _ => { let (m, unbold) = marks_of(name, at, self.opts.colours); self.inline.push((name.to_string(), m, unbold)); }
         }
     }
@@ -224,7 +261,8 @@ impl Reader {
                 // the cell's own entry on the inline stack marks where its sink was opened
                 if let Some(i) = self.inline.iter().rposition(|x| x.0 == format!("/{name}")) { self.inline.truncate(i); let cell = self.sinks.pop().unwrap_or_default();
                     let in_head = self.tables.last().is_some_and(|t| t.in_head);
-                    if let Some(r) = self.tables.last_mut().and_then(|t| t.rows.last_mut()) { if name == "td" && !in_head { r.0 = false; } r.1.push(cell); } } }
+                    let meta = self.cells.pop().unwrap_or((String::new(), 1, 1));
+                    if let Some(t) = self.tables.last_mut() { if let Some(m) = t.meta.last_mut() { m.push(meta); } if let Some(r) = t.rows.last_mut() { if name == "td" && !in_head { r.0 = false; } r.1.push(cell); } } } }
             "tr" => self.flush(),
             "table" => { self.flush(); if let Some(t) = self.tables.pop() { self.table(t); } }
             _ => if let Some(i) = self.inline.iter().rposition(|x| x.0 == name) { self.inline.truncate(i); },
@@ -233,23 +271,41 @@ impl Reader {
     /// A finished table: a Table block of rows of cells - unless it has one column (layout), or sits inside another
     /// table's cell (a cell holds no table): then its content follows as blocks.
     fn table(&mut self, t: Table) {
-        let cols = t.rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
-        if cols < 2 || !self.tables.is_empty() { for (_, cells) in t.rows { for cell in cells { for tree in cell { self.push(tree); } } } return }
-        let tree = table_tree(t.rows, vec![ColumnSpec::default(); cols]); self.push(tree);
+        // a cell that spans columns or rows keeps its content in its first place; the places it covers are empty
+        // cells with its fill (a table here has no merged cells)
+        let (mut rows, mut fills): (Vec<(bool, Vec<Clip>)>, Vec<Vec<String>>) = (vec![], vec![]); let mut carry: Vec<(usize, String)> = vec![];
+        for ((head, cells), meta) in t.rows.into_iter().zip(t.meta) {
+            let (mut out, mut bgs): (Vec<Clip>, Vec<String>) = (vec![], vec![]);
+            let covered = |out: &mut Vec<Clip>, bgs: &mut Vec<String>, carry: &mut Vec<(usize, String)>| { while let Some(c) = carry.get_mut(out.len()).filter(|c| c.0 > 0) { c.0 -= 1; bgs.push(c.1.clone()); out.push(vec![]); } };
+            for (cell, (bg, cs, rs)) in cells.into_iter().zip(meta.into_iter().chain(std::iter::repeat((String::new(), 1, 1)))) {
+                covered(&mut out, &mut bgs, &mut carry);
+                if rs > 1 { let at = out.len(); if carry.len() < at + cs { carry.resize(at + cs, (0, String::new())); } for c in &mut carry[at..at + cs] { *c = (rs - 1, bg.clone()); } }
+                out.push(cell); bgs.push(bg.clone()); for _ in 1..cs { out.push(vec![]); bgs.push(bg.clone()); }
+            }
+            covered(&mut out, &mut bgs, &mut carry);
+            rows.push((head, out)); fills.push(bgs);
+        }
+        let cols = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
+        if cols < 2 || !self.tables.is_empty() { for (_, cells) in rows { for cell in cells { for tree in cell { self.push(tree); } } } return }
+        let mut columns = vec![ColumnSpec::default(); cols]; for (c, w) in columns.iter_mut().zip(&t.widths) { c.width = *w; }
+        let tree = table_tree_with(rows, columns, &fills); self.push(tree);
     }
 }
 
 /// Rows of cells (each a header row or not, each cell its blocks) as a Table's tree: the table, then every row with
 /// its cells and their leaves. A row short of cells is filled; an empty cell holds an empty paragraph.
-pub fn table_tree(rows: Vec<(bool, Vec<Clip>)>, columns: Vec<ColumnSpec>) -> Vec<Block> {
+pub fn table_tree(rows: Vec<(bool, Vec<Clip>)>, columns: Vec<ColumnSpec>) -> Vec<Block> { table_tree_with(rows, columns, &[]) }
+/// As [`table_tree`], each cell with its fill (`fills` beside `rows`; "" or a missing one: none).
+pub fn table_tree_with(rows: Vec<(bool, Vec<Clip>)>, columns: Vec<ColumnSpec>, fills: &[Vec<String>]) -> Vec<Block> {
     let cols = columns.len();
     let header_rows = rows.iter().take_while(|r| r.0).count().min(rows.len().saturating_sub(1)).min(255) as u8;
     let mut table = block(Kind::Table { header_rows, columns }, String::new(), Spans::new()); let mut all: Vec<Block> = vec![];
-    for (_, mut cells) in rows {
+    for (ri, (_, mut cells)) in rows.into_iter().enumerate() {
         cells.resize_with(cols, Vec::new);
         let mut row = block(Kind::row(), String::new(), Spans::new()); row.parent = Some(table.id); table.children.push(row.id); let mut under: Vec<Block> = vec![];
-        for cell_trees in cells {
-            let mut cell = block(Kind::cell(), String::new(), Spans::new()); cell.parent = Some(row.id); row.children.push(cell.id); let mut inner: Vec<Block> = vec![];
+        for (ci, cell_trees) in cells.into_iter().enumerate() {
+            let bg = fills.get(ri).and_then(|r| r.get(ci)).cloned().unwrap_or_default();
+            let mut cell = block(Kind::Cell { bg, fg: String::new() }, String::new(), Spans::new()); cell.parent = Some(row.id); row.children.push(cell.id); let mut inner: Vec<Block> = vec![];
             // a cell holds leaves; a list item's depth has no meaning there but is kept
             for mut tree in cell_trees { if tree.len() != 1 { continue } let mut b = tree.remove(0); b.parent = Some(cell.id); cell.children.push(b.id); inner.push(b); }
             if inner.is_empty() { let mut p = block(Kind::Paragraph, String::new(), Spans::new()); p.parent = Some(cell.id); cell.children.push(p.id); inner.push(p); }
@@ -424,6 +480,37 @@ mod tests {
         assert!(matches!(&c[3][0].kind, Kind::Media { descriptor } if descriptor.contains("https://example.com/b.jpg") && descriptor.contains("\"h\":300")));
         let c = from_markdown("Text ![a chart](https://example.com/chart.png \"t\") goes on, ![local](./x.png) too.");
         assert_eq!(c.len(), 2); assert_eq!(c[0][0].text, "Text goes on, local too."); assert!(matches!(&c[1][0].kind, Kind::Media { descriptor } if descriptor.contains("chart.png")));
+    }
+    #[test]
+    fn a_sheets_table_keeps_its_cells_fills_colours_widths_and_spans() {
+        let html = "<google-sheets-html-origin><table><colgroup><col width=\"100\"><col width=\"900\"><col></colgroup><tbody>\
+            <tr><td colspan=\"2\" rowspan=\"2\" style=\"background-color:#214f4a;font-weight:bold;color:#ffffff;\">Group</td><td style=\"background-color:#ffffff;color:#000000;\">plain</td></tr>\
+            <tr><td style=\"background-color:#e4eef5;color:#0a53a8;\">16x9</td></tr>\
+            <tr><td>a</td><td style=\"background-color:rgb(243, 243, 243)\">grey</td><td>c</td></tr></tbody></table>";
+        let cell = |c: &Clip, r: usize, k: usize| -> (String, String, Vec<Mark>) { let t = &c[0]; let row = t.iter().filter(|b| matches!(b.kind, Kind::Row { .. })).nth(r).unwrap(); let cell = t.iter().find(|b| b.id == row.children[k]).unwrap();
+            let p = t.iter().find(|b| b.id == cell.children[0]).unwrap(); (match &cell.kind { Kind::Cell { bg, .. } => bg.clone(), _ => String::new() }, p.text.clone(), p.spans.as_slice().iter().map(|s| s.mark.clone()).collect()) };
+        let c = from_html_with(html, Opts { cells: true, ..Default::default() });
+        let Kind::Table { columns, .. } = &c[0][0].kind else { panic!("a table") }; assert_eq!(columns.iter().map(|c| c.width).collect::<Vec<_>>(), [Some(100), Some(640), None]);
+        // the spanning cell holds its words; the places it covers are empty cells with its fill, in this row and the next
+        assert_eq!(cell(&c, 0, 0), ("#214f4aff".into(), "Group".into(), vec![Mark::Bold]), "white text is no colour here");
+        assert_eq!(cell(&c, 0, 1).0, "#214f4aff"); assert_eq!(cell(&c, 0, 1).1, "");
+        assert_eq!(cell(&c, 0, 2), (String::new(), "plain".into(), vec![]), "white is no fill, black no colour");
+        assert_eq!((cell(&c, 1, 0).0.as_str(), cell(&c, 1, 1).0.as_str()), ("#214f4aff", "#214f4aff"));
+        assert_eq!(cell(&c, 1, 2), ("#e4eef5ff".into(), "16x9".into(), vec![Mark::Color("#0a53a8".into())]));
+        assert_eq!(cell(&c, 2, 1).0, "#f3f3f3ff", "a grey is a fill");
+        // pasted without the cells' colours (the default): the same table, no fills, no colours
+        let plain = from_html(html); assert_eq!(cell(&plain, 1, 2), (String::new(), "16x9".into(), vec![]));
+    }
+    /// The owner's own sheet, as it was on the clipboard (MN_PASTE_SAMPLE names the HTML; never a tracked file).
+    #[test]
+    fn a_real_sheet_from_the_clipboard_reads() {
+        let Some(p) = std::env::var_os("MN_PASTE_SAMPLE") else { return }; let html = std::fs::read_to_string(p).unwrap();
+        let c = from_html_with(&html, Opts { cells: true, ..Default::default() }); let t = &c[0];
+        let Kind::Table { columns, .. } = &t[0].kind else { panic!("a table") };
+        let rows: Vec<&Block> = t.iter().filter(|b| matches!(b.kind, Kind::Row { .. })).collect();
+        let filled = t.iter().filter(|b| matches!(&b.kind, Kind::Cell { bg, .. } if !bg.is_empty())).count();
+        let coloured = t.iter().filter(|b| b.spans.as_slice().iter().any(|s| matches!(s.mark, Mark::Color(_)))).count();
+        println!("sample: {} trees, {} columns {:?}, {} rows, {} cells per row {:?}, {filled} filled cells, {coloured} coloured texts", c.len(), columns.len(), columns.iter().map(|c| c.width).collect::<Vec<_>>(), rows.len(), rows.len(), rows.iter().map(|r| r.children.len()).collect::<std::collections::BTreeSet<_>>());
     }
     #[test]
     fn a_table_of_data_is_a_table_and_a_table_of_one_column_is_its_content() {

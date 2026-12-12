@@ -103,7 +103,7 @@ fn table(w: &Walk, t: &Block, header_rows: usize, columns: &[ColumnSpec], width:
             let (cbg, cfg) = match cells.get(i).and_then(|c| w.all.get(c)).map(|c| &c.kind) { Some(Kind::Cell { bg, fg }) => (bg.as_str(), fg.as_str()), _ => ("", "") };
             let pick = |a: &str, b: &str, c: &str| if !a.is_empty() { a.to_string() } else if !b.is_empty() { b.to_string() } else { c.to_string() };
             let (bg, fg) = (pick(cbg, rbg, spec.map(|s| s.bg.as_str()).unwrap_or("")), pick(cfg, rfg, spec.map(|s| s.fg.as_str()).unwrap_or("")));
-            let shade = tint(&bg, 0.3).or(header.then(|| "F4F4F4".to_string()));
+            let shade = tint(&bg, if bg.len() == 9 { 1.0 } else { 0.3 }).or(header.then(|| "F4F4F4".to_string()));
             out.body += &format!("<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/>{}</w:tcPr>", tw[i], shade.map(|s| format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{s}\"/>")).unwrap_or_default());
             let before = out.body.len();
             let cell = Ctx { style: if header { "CellHead" } else { "Cell" }, align: spec.map(|s| s.align).unwrap_or(0), color: ink6(&fg), width: tw[i] - 200 };

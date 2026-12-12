@@ -195,7 +195,7 @@ fn html_table(w: &Walk, t: &Block, header_rows: usize, columns: &[ColumnSpec], s
     out.push_str("<div class=\"tablewrap\"><table class=\"grid\"><colgroup>");
     for i in 0..n { match columns.get(i).and_then(|c| c.width) { Some(px) => out.push_str(&format!("<col style=\"width:{px}px\">")), None => out.push_str("<col>") } }
     out.push_str("</colgroup>\n");
-    let style = |bg: &str, fg: &str, align: u8| { let mut s = String::new(); if let Some(c) = rgb(bg) { s += &format!("background:rgba({c},.22);"); } if !fg.is_empty() { s += &format!("color:{};", esc(&hex_of(fg))); } match align { 1 => s += "text-align:center;", 2 => s += "text-align:right;", _ => {} } if s.is_empty() { s } else { format!(" style=\"{s}\"") } };
+    let style = |bg: &str, fg: &str, align: u8| { let mut s = String::new(); if bg.len() == 9 { if let Some(c) = rgb(bg) { s += &format!("background:rgb({c});"); } } else if let Some(c) = rgb(bg) { s += &format!("background:rgba({c},.22);"); } if !fg.is_empty() { s += &format!("color:{};", esc(&hex_of(fg))); } match align { 1 => s += "text-align:center;", 2 => s += "text-align:right;", _ => {} } if s.is_empty() { s } else { format!(" style=\"{s}\"") } };
     for (ri, r) in t.children.iter().enumerate() {
         let header = ri < header_rows; let (rbg, rfg) = match w.all.get(r).map(|r| &r.kind) { Some(Kind::Row { bg, fg }) => (bg.as_str(), fg.as_str()), _ => ("", "") };
         if ri == 0 && header { out.push_str("<thead>"); } if ri == header_rows { out.push_str(if ri > 0 { "</thead><tbody>" } else { "<tbody>" }); }

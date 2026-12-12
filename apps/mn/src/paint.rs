@@ -383,7 +383,8 @@ pub fn note(scene: &mut Scene, doc: &Doc, layout: &NoteLayout, fonts: &mut Fonts
                     if let Some(c) = row_bg.or((i < *header_rows as usize).then_some(header())) { fill(scene, rr, c); }
                     for cell in doc.children(Some(*row)) {
                         let Some(cr) = layout.rect(doc, *cell) else { continue }; let cr = cr + kurbo::Vec2::new(ox, oy);
-                        if let Some(Kind::Cell { bg, .. }) = doc.get(*cell).map(|x| &x.kind) { if let Some(c) = hex(bg) { fill(scene, cr, c); } }
+                        // a fill written with its strength (a pasted sheet's, row 644) is drawn as it is on light paper and as a tint on dark, where the text on it is light
+                        if let Some(Kind::Cell { bg, .. }) = doc.get(*cell).map(|x| &x.kind) { if let Some(c) = hex(bg) { fill(scene, cr, if bg.len() == 9 && !light() { c.multiply_alpha(mn_layout::TINT) } else { c }); } }
                         scene.stroke(&Stroke::new(s.max(1.0)), Affine::IDENTITY, line(), None, &cr);
                     }
                 }
