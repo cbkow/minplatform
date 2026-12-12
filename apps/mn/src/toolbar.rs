@@ -193,7 +193,7 @@ impl Toolbar {
             paint::hline(scene, self.rect.x0, self.rect.x1, self.rect.y1 - t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_THICKNESS as f64 * self.scale, t::DIVIDER_COLOR);
             // the band says why its tools are gone, quietly, for as long as the note is locked (the footer's line passes)
             let room = (self.read.rect.x0 - self.rect.x0 - 2.0 * t::SPACING_200 as f64 * self.scale).max(0.0);
-            let l = fonts.layout_fit("Reading \u{2014} the note cannot be changed", min_ui::Family::Sans, (12.0 * self.scale) as f32, 400.0, paint::color(t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT), room);
+            let l = fonts.layout_fit("Reading mode: the note is locked", min_ui::Family::Sans, (12.0 * self.scale) as f32, 400.0, paint::color(t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT).multiply_alpha(0.5), room);
             min_ui::fonts::draw_layout(scene, &l, kurbo::Affine::translate((self.rect.x0 + t::SPACING_200 as f64 * self.scale, self.rect.center().y - l.height() as f64 / 2.0)));
             return
         }
