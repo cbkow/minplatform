@@ -411,7 +411,7 @@ impl App {
         self.search_step();
         // the paper of what is shown (row 643): the painter is told, and a layout shaped for the other paper is made again
         { let light = self.paper_light(); if light != paint::light() { paint::set_light(light); self.layout = None; self.sync_paper_checks(); } }
-        self.beside_ready(); let beside_ok = !self.blank && self.files.studio.as_ref().is_none_or(|st| st.docked) && !self.guide_shown();
+        self.beside_ready(); let beside_ok = !self.blank && !self.guide_shown();
         let Some(g) = self.gpu.as_mut() else { return };
         let t = Instant::now();
         let (w, h) = g.presenter.size(); let s = g.window.scale_factor(); let now = Instant::now();
@@ -663,7 +663,7 @@ impl App {
             sb.paint(scene, &mut g.fonts, self.guide.as_ref().and_then(|g| g.shown).or(self.files.canvas.as_ref().map(|c| c.id)).or(self.store.as_ref().map(|st| st.note)), &changed, now); if sb.rail.animating(now) || sb.tick(now) { g.window.request_redraw(); }
             if let Some((y, x0)) = sb.drop_line { let c = sb.rail.content_rect(); scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, min_ui::paint::color(min_theme::tokens::ACCENT_BACKGROUND_COLOR_DEFAULT), None, &Rect::new(x0, y - s, c.x1 - 6.0 * s, y + s)); }
             sb.paint_tooltip(scene, &mut g.fonts, view, now); }
-        // the PDF studio (row 362): over the page AND the sidebar, between the band's place and the footer
+        // the PDF's view (rows 362, 657): in the page's place, between the band and the footer - the sidebar and the summary beside the page stay in reach
         if let Some(host) = self.files.studio.as_ref().map(|st| st.host) {
             let rec: serde_json::Value = match host { studio::Host::Block(id) => match self.ed.doc.get(id).map(|b| &b.kind) { Some(Kind::Media { descriptor }) => serde_json::from_str(descriptor).ok(), _ => None }, studio::Host::Card(id) => self.files.canvas.as_ref().and_then(|cv| cv.els.iter().find(|e| e.id == id)).and_then(|e| serde_json::from_str(&e.record).ok()) }.unwrap_or_default();
             let rec_w = rec.get("w").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -675,7 +675,7 @@ impl App {
                 if let (Some(g), Some((pg, fr))) = (gest, spage) { if pg == page && fr.width() > 0.0 { if let Some(l) = g.live(pen, pen_w * s * rec_w / fr.width()) { lines.push(l); } } }
                 let picked = psel.zip(spage).filter(|(_, sp)| sp.0 == page).and_then(|((_, sid), _)| lines.iter().filter(|l| l.s.id == *sid || more.contains(&l.s.id)).map(ink::bounds).reduce(|a, b| a.union(b)));
                 (lines, rec_w, picked) };
-            let area = Rect::new(if self.files.studio.as_ref().is_some_and(|st| st.docked) { self.side_w } else { 0.0 }, self.top, w as f64, if self.foot.rect.height() > 0.0 { self.foot.rect.y0 } else { h as f64 });
+            let area = Rect::new(self.side_w, self.top, w as f64, if self.foot.rect.height() > 0.0 { self.foot.rect.y0 } else { h as f64 });
             // (a picture's view is handed the picture as the note has it - made for the size it is shown at here)
             let own = match self.files.studio.as_ref().filter(|st| st.picture) { Some(st) => { let d = rec.to_string(); let k = st.percent() / 100.0; let (pw, ph) = (rec.get("w").and_then(|v| v.as_f64()).unwrap_or(1.0) * k, rec.get("h").and_then(|v| v.as_f64()).unwrap_or(1.0) * k);
                 match self.media.view(&d, pw.max(64.0), ph.max(64.0)) { media::View::Ready { brush, .. } => Some(brush.clone()), _ => None } } None => None };
@@ -886,7 +886,8 @@ impl App {
         if cur != self.files.deck_at {
             self.files.deck_at = cur; self.deck_close();
             // a PDF entry (row 655): the PDF's view in the page's place, on the entry's own PDF block; any other entry has none of it
-            if self.files.studio.as_ref().is_some_and(|st| st.docked) { self.files.studio = None; self.files.gest = None; self.files.psel = None; self.files.spage = None; self.files.pick = None; }
+            // (and a PDF or a picture of a note opened large, row 657, goes with its note: another entry was chosen)
+            if self.files.studio.is_some() { self.files.studio = None; self.files.gest = None; self.files.psel = None; self.files.spage = None; self.files.pick = None; }
             if cur.is_some_and(|id| self.store.as_ref().is_some_and(|st| matches!(st.col.entry(id), Ok(Some(e)) if e.kind == mn_store::DocKind::Pdf))) {
                 let block = self.ed.doc.children(None).iter().copied().find(|b| matches!(self.ed.doc.get(*b).map(|b| &b.kind), Some(Kind::Media { descriptor }) if descriptor.contains("\"kind\":\"pdf\"")));
                 if let Some(b) = block { self.studio_open(studio::Host::Block(b)); if let Some(st) = self.files.studio.as_mut() { st.docked = true; } self.layout = None; }
@@ -3445,6 +3446,8 @@ impl App {
     }
     fn place_open(&mut self, u: &str) {
         let Some((note, block, words)) = place::parse(u) else { return };
+        // a PDF or a picture of a note opened large lies over the note the link leads into: it is left first (a PDF entry's own view stays - the link goes to its page)
+        if self.files.studio.as_ref().is_some_and(|st| !st.docked) { self.studio_close(); }
         let told = |me: &mut App, t: &str| { me.notice = Some((t.to_string(), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &me.gpu { g.window.request_redraw(); } };
         let Some(st) = self.store.as_ref() else { return };
         if !matches!(st.col.entry(note), Ok(Some(e)) if e.kind.has_doc()) { told(self, "The note this link points to is not in this collection"); return }
@@ -3670,7 +3673,7 @@ impl App {
                 let k = match key { Key::Named(NamedKey::PageDown) => "PageDown", Key::Named(NamedKey::PageUp) => "PageUp", Key::Named(NamedKey::ArrowDown) => "Down", Key::Named(NamedKey::ArrowUp) => "Up", Key::Named(NamedKey::ArrowRight) => "Right", Key::Named(NamedKey::ArrowLeft) => "Left", Key::Named(NamedKey::Home) => "Home", Key::Named(NamedKey::End) => "End", Key::Character(c) if c == " " => "Space", _ => "" };
                 if !cmd { if let Some(d) = self.files.deck.as_mut() { d.key(k); } } if let Some(g) = &self.gpu { g.window.request_redraw(); } return } }
         // the PDF studio (row 362): Escape leaves it, the keys that scroll scroll it, and NOTHING else reaches the note hidden under it (but Save, Reading, the window's own keys)
-        if self.files.studio.is_some() && !self.modal() && !self.ctx.is_open() && !(self.files.studio.as_ref().is_some_and(|st| st.docked) && self.sidebar.as_ref().is_some_and(|sb| sb.typing())) {
+        if self.files.studio.is_some() && !self.modal() && !self.ctx.is_open() && !self.sidebar.as_ref().is_some_and(|sb| sb.typing()) {
             // find through the PDF (row 367d): Cmd+F opens its field; while it has the keys they are its own (Enter: the next place; Escape: it closes)
             if cmd && !alt && matches!(key, Key::Character(c) if c.to_lowercase() == "f") { if let (Some(st), Some(g)) = (self.files.studio.as_mut(), self.gpu.as_mut()) { st.find_open(&mut g.fonts); g.window.request_redraw(); } return }
             if cmd && !alt && matches!(key, Key::Character(c) if c.to_lowercase() == "g") { if let Some(st) = self.files.studio.as_mut() { st.find_step(!shift); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
@@ -4275,7 +4278,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. } => if let Some(g) = &self.gpu {
                 let s = g.window.scale_factor();
                 if !self.ctx.is_open() && !self.modal() && self.files.studio.is_none() { let at = self.pointer; if let Some(d) = self.files.deck.as_mut().filter(|d| d.hit(at.0, at.1)) { let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y as f64 * 60.0 * s, MouseScrollDelta::PixelDelta(p) => p.y, _ => 0.0 }; if d.wheel(at.0, at.1, -dy, Instant::now()) { g.window.request_redraw(); } return } }
-                if !self.ctx.is_open() && !self.modal() { let at = self.pointer; if let Some(st) = self.files.studio.as_mut().filter(|st| !st.docked || st.area().contains(kurbo::Point::new(at.0, at.1))) { let (dx, dy) = match delta { MouseScrollDelta::LineDelta(x, y) => (x as f64 * 60.0 * s, y as f64 * 60.0 * s), MouseScrollDelta::PixelDelta(p) => (p.x, p.y), _ => (0.0, 0.0) };
+                if !self.ctx.is_open() && !self.modal() { let at = self.pointer; if let Some(st) = self.files.studio.as_mut().filter(|st| st.area().contains(kurbo::Point::new(at.0, at.1))) { let (dx, dy) = match delta { MouseScrollDelta::LineDelta(x, y) => (x as f64 * 60.0 * s, y as f64 * 60.0 * s), MouseScrollDelta::PixelDelta(p) => (p.x, p.y), _ => (0.0, 0.0) };
                     if self.mods.1 { st.zoom_by((1.0 + dy / 300.0).clamp(0.5, 2.0), self.pointer); } else if self.mods.0 { st.wheel(-dy, 0.0); } else { st.wheel_at(self.pointer.0, self.pointer.1, -dx, -dy); } g.window.request_redraw(); return } }
                 if self.ctx.scrolls() { let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y as f64 * 60.0 * s, MouseScrollDelta::PixelDelta(p) => p.y, _ => 0.0 }; self.ctx.wheel(-dy); g.window.request_redraw(); return }
                 if let Some(w) = self.files.maps.as_mut() { let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y as f64 * 60.0 * s, MouseScrollDelta::PixelDelta(p) => p.y, _ => 0.0 }; w.wheel(-dy); g.window.request_redraw(); return }
@@ -4429,7 +4432,7 @@ impl ApplicationHandler for App {
                 if !self.ctx.is_open() && !self.pal.is_open() && !self.modal() && self.files.studio.is_none() { if let (Some(d), Some(g)) = (self.files.deck.as_mut(), self.gpu.as_mut()) { if d.hit(position.x, position.y) { let o = d.event(&e, &mut g.fonts, Instant::now()); self.deck_out(o); return } } }
                 if self.beside_event(&e) { return }
                 // a note's row pressed while a canvas is open may be dragged onto it: it becomes a card where it is let go (row 322, stage 2)
-                if state == ElementState::Pressed && !self.modal() && !self.ctx.is_open() && self.files.studio.as_ref().is_none_or(|st| st.docked) { self.files.row_drag = self.sidebar.as_ref().filter(|sb| sb.rail.hit(position.x, position.y) && !sb.typing()).and_then(|sb| sb.id_at(position.x, position.y)).filter(|id| self.sidebar.as_ref().is_some_and(|sb| !sb.is_guide(*id))).map(|id| (id, (position.x, position.y), false)); }
+                if state == ElementState::Pressed && !self.modal() && !self.ctx.is_open() { self.files.row_drag = self.sidebar.as_ref().filter(|sb| sb.rail.hit(position.x, position.y) && !sb.typing()).and_then(|sb| sb.id_at(position.x, position.y)).filter(|id| self.sidebar.as_ref().is_some_and(|sb| !sb.is_guide(*id))).map(|id| (id, (position.x, position.y), false)); }
                 if state == ElementState::Released { if let Some((id, _, moved)) = self.files.row_drag.take() { if moved { if let Some(sb) = self.sidebar.as_mut() { sb.pressed_row = None; sb.drop_row = None; sb.drop_line = None; }
                     let is_note = self.sidebar.as_ref().and_then(|sb| sb.row(id)).is_some_and(|r| r.kind == mn_store::DocKind::Note);
                     if let Some(cv) = self.files.canvas.as_mut().filter(|c| is_note && self.files.card.is_none() && c.rect.contains(kurbo::Point::new(position.x, position.y))) { cv.add_note(id, Some((position.x, position.y))); }

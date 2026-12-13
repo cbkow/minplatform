@@ -1,5 +1,6 @@
 //! THE PDF STUDIO (row 362; spec `docs/phase3/step-pdf-studio.md`): ONE PDF block of a note, or PDF card of a canvas,
-//! shown large - every page in a column that scrolls - over the window's page and sidebar. It is the same block: its
+//! shown large - every page in a column that scrolls - in the PAGE's place (row 657; it lay over the sidebar too until
+//! then), the sidebar and the summary beside the page in reach. It is the same block: its
 //! file, its drawings. Nothing new is stored, the tree does not change, and the note or canvas under it is not touched
 //! (its scroll, its camera, its editor stay as they are).
 //!
