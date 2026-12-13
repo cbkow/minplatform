@@ -42,18 +42,19 @@ fn list(doc: &Doc, note: BlockId, parent: Option<BlockId>, out: &mut Vec<serde_j
     }
 }
 
-fn listed(col: &Collection, notes: &[(BlockId, Option<(PathBuf, usize)>)]) -> Result<Vec<serde_json::Value>, String> {
+pub fn listed(col: &Collection, notes: &[(BlockId, Option<(PathBuf, usize)>)]) -> Result<Vec<serde_json::Value>, String> {
     let mut out = vec![];
     for (id, from) in notes {
         let Some(e) = col.entry(*id).map_err(|e| e.to_string())? else { continue }; if !e.kind.has_doc() { continue }
         let doc = col.load_note(*id).map_err(|e| e.to_string())?; let mut blocks = vec![]; list(&doc, *id, None, &mut blocks);
-        let mut v = serde_json::json!({ "id": id.to_string(), "title": e.title, "link": crate::place::make(*id, None), "blocks": blocks });
+        let kind = match e.kind { DocKind::Summary => "summary", DocKind::Page => "page", DocKind::Pdf => "pdf", _ => "note" };
+        let mut v = serde_json::json!({ "id": id.to_string(), "title": e.title, "kind": kind, "link": crate::place::make(*id, None), "blocks": blocks });
         if let Some((p, lost)) = from { v["from"] = p.to_string_lossy().into_owned().into(); v["pictures_not_found"] = (*lost).into(); }
         out.push(v);
     }
     Ok(out)
 }
-fn every_note(col: &Collection, parent: Option<BlockId>, out: &mut Vec<(BlockId, Option<(PathBuf, usize)>)>) -> Result<(), String> {
+pub fn every_note(col: &Collection, parent: Option<BlockId>, out: &mut Vec<(BlockId, Option<(PathBuf, usize)>)>) -> Result<(), String> {
     for e in col.list(parent).map_err(|e| e.to_string())? { match e.kind { DocKind::Note | DocKind::Page | DocKind::Summary | DocKind::Pdf => out.push((e.id, None)), DocKind::Folder => every_note(col, Some(e.id), out)?, _ => {} } }
     Ok(())
 }
@@ -65,22 +66,35 @@ pub fn import(path: &Path, files: &[PathBuf]) -> Result<(Collection, Vec<(BlockI
     // nothing is waiting to be saved here: a picture goes straight to the folder the collection keeps its media in
     let base = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let places = crate::media::Places::at(Some(base.clone())).staged_in(base.join(crate::media::SIDE));
+    let (made, failed) = import_into(&mut col, &places, None, files)?;
+    Ok((col, made, failed))
+}
+/// These files become entries of a collection, under `parent`, as File > Import makes them: what was made, and what could not be read.
+#[allow(clippy::type_complexity)]
+pub fn import_into(col: &mut Collection, places: &crate::media::Places, parent: Option<BlockId>, files: &[PathBuf]) -> Result<(Vec<(BlockId, Option<(PathBuf, usize)>)>, Vec<String>), String> {
     let (mut made, mut failed) = (vec![], vec![]);
     for f in files {
-        match crate::import::read(f, &places) {
+        match crate::import::read(f, places) {
             Err(e) => failed.push(format!("{}: {e}", f.display())),
             Ok(mut done) => {
                 if done.big.is_some() { crate::import::cut(&mut done.clip); failed.push(format!("{}: a very large table was cut to its first rows", f.display())); }
                 let doc = crate::import::doc_of(&done.clip);
                 // a document whose first lines link to a deck's own page is that deck's words: its entry is a page, shown as the deck (row 653)
                 let page = doc.children(None).iter().take(4).any(|b| doc.get(*b).is_some_and(|b| b.spans.as_slice().iter().any(|sp| matches!(&sp.mark, mn_doc::Mark::Link(u) if u.starts_with(crate::place::FILE) && u.ends_with("/index.html")))));
-                let id = col.create(None, if done.pdf { DocKind::Pdf } else if page { DocKind::Page } else { DocKind::Note }, &done.title).and_then(|id| col.save_note(id, &doc).map(|_| id)).map_err(|e| e.to_string())?;
+                let id = col.create(parent, if done.pdf { DocKind::Pdf } else if page { DocKind::Page } else { DocKind::Note }, &done.title).and_then(|id| col.save_note(id, &doc).map(|_| id)).map_err(|e| e.to_string())?;
                 if done.light { let _ = col.set_paper(id, "light"); }
                 made.push((id, Some((f.clone(), done.lost))));
             }
         }
     }
-    Ok((col, made, failed))
+    Ok((made, failed))
+}
+/// What was made becomes a summary (row 654) at the head of the collection's list, in the order made.
+pub fn head_as_summary(col: &Collection, made: &[(BlockId, Option<(PathBuf, usize)>)], summary: bool) -> Result<(), String> {
+    if summary { for m in made { col.set_kind(m.0, DocKind::Summary).map_err(|e| e.to_string())?; } }
+    let ids: Vec<BlockId> = made.iter().map(|m| m.0).collect();
+    if let Some(head) = col.list(None).map_err(|e| e.to_string())?.into_iter().map(|e| e.id).find(|id| !ids.contains(id)) { for id in &ids { col.move_entry(*id, None, Some(head)).map_err(|e| e.to_string())?; } }
+    Ok(())
 }
 
 /// The command line's job, when it names one: `Some(exit code)`.
@@ -94,8 +108,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         let summary = at("--job-summary").is_some(); let first = summary || at("--job-first").is_some();
         let r = import(&path, &v).and_then(|(col, made, failed)| {
             // `--job-first`: what was made goes to the head of the collection's list, in the files' order (a summary above what it sums up)
-            if summary { for m in &made { col.set_kind(m.0, DocKind::Summary).map_err(|e| e.to_string())?; } }
-            if first { let ids: Vec<BlockId> = made.iter().map(|m| m.0).collect(); if let Some(head) = col.list(None).map_err(|e| e.to_string())?.into_iter().map(|e| e.id).find(|id| !ids.contains(id)) { for id in &ids { col.move_entry(*id, None, Some(head)).map_err(|e| e.to_string())?; } } }
+            if first { head_as_summary(&col, &made, summary)?; }
             Ok((listed(&col, &made)?, failed)) }); (path, r)
     } else if let Some(i) = at("--job-list") {
         let Some(path) = rest(i).into_iter().next() else { eprintln!("--job-list <collection.mnd>"); return Some(2) };

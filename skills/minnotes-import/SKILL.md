@@ -12,12 +12,40 @@ from the list of blocks minNotes prints.
 Everything mechanical is in `scripts/job.py` (standard library, run with `python3`). Do not rebuild its steps by hand,
 and never type a `minnotes:` link yourself: the script copies links from minNotes' list.
 
-## Before anything else: two questions
+## Before anything else: three questions
 
-Ask both in one message, at the start of EVERY run. There is no stored default for either.
+Ask them in one message, at the start of EVERY run. There is no stored default for any. Skip a question the request
+has already answered ("summarise what I have open" answers 1 and 3 and makes 2 moot).
 
-1. **What to import**: a Drive folder, file names, links, or files on disk.
-2. **Summary of asks: yes or no.**
+1. **Where**: a NEW collection, or the collection OPEN in minNotes now.
+2. **What to import**: a Drive folder, file names, links, or files on disk - or nothing, when the open collection is
+   only to be summarised.
+3. **Summary of asks: yes or no.**
+
+## The open collection
+
+When the answer to 1 is the open collection, the running minNotes does the work: what is not saved there yet counts,
+and what is made shows at once. Step 2 below is replaced by
+
+```
+python3 scripts/job.py attach
+```
+
+which prints the job's paths as `place` does. Exit 6: no collection is open - ask the user to open it. Exit 7: several
+are open - it lists them; ask which and pass that path to `attach`. Exit 8: the collection was never saved - ask the
+user to save it first.
+
+- **Adding documents**: steps 1, 3 and 4 as below. They go into a folder named for the import ("Import 2026-12-13");
+  nothing that was in the collection is moved, changed or removed. After step 4 the list holds EVERY document of the
+  collection, so a summary (step 5) covers what was there and what was added.
+- **Summarising only**: no steps 1, 3 or 4. Run `python3 scripts/job.py list <job.json>`, then step 5.
+- A summary is ADDED at the head of the collection, with the day in its name; an earlier summary is kept. Say so, and
+  that the user can delete the old one. Earlier summaries are not among the lines a new one is written from.
+- Step 6 is not needed: the collection is open. Tell the user the changes are in minNotes and NOT yet saved to the
+  file - saving is theirs.
+- Canvases are not listed or summarised.
+- Exit 9 from any step: the open minNotes did not answer - it is older than walk bundle b161 / minNotes 3.0.5, or a
+  question is open in its window.
 
 ## Steps
 
@@ -168,5 +196,5 @@ here.
 
 ## Which minNotes is used
 
-`MINNOTES_BIN` when set, else the newest walk bundle from b159 on, else the installed minNotes from 3.0.5 on. Older
+`MINNOTES_BIN` when set, else the newest walk bundle from b161 on, else the installed minNotes from 3.0.5 on. Older
 versions have no import without a window and are refused.

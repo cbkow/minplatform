@@ -833,6 +833,51 @@ impl App {
     /// The studio is left: the note or the canvas under it is as it was (nothing of theirs was moved).
     fn studio_close(&mut self) { if self.files.studio.take().is_some() { self.scroll = self.files.studio_scroll; self.follow = false;   // (a drawing made there is a change to the note, and a change brings the caret into view: the note is put back where it was)
             self.files.gest = None; self.files.psel = None; self.files.spage = None; self.files.pick = None; self.set_cursor(); if let Some(g) = &self.gpu { g.window.request_redraw(); } } }
+    // ── a request to the OPEN collection (row 656): an assistant's skill asks the running application to list what is
+    // in it or to import files into it - so what is not saved yet counts, and what is made is seen at once. The request is
+    // a file left in the session's own folder (`job-request.json`); the answer is written where the request says.
+    fn job_poll(&mut self) {
+        static DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+        static WATCH: std::sync::Once = std::sync::Once::new();
+        let dir = self.store.as_ref().and_then(|st| st.session.as_ref()).map(|s| s.dir().to_path_buf());
+        if let Ok(mut d) = DIR.lock() { if *d != dir { *d = dir.clone(); } }
+        // (a helper looks for the request, so an idle window costs nothing: the loop is woken when one is there)
+        WATCH.call_once(|| { let _ = std::thread::Builder::new().name("mn-job-watch".into()).spawn(|| loop { std::thread::sleep(std::time::Duration::from_millis(400));
+            let there = DIR.lock().ok().and_then(|d| d.clone()).is_some_and(|d| d.join("job-request.json").is_file()); if there { if let Some(p) = WAKE.get() { p.wake_up(); } } }); });
+        let Some(file) = dir.map(|d| d.join("job-request.json")).filter(|f| f.is_file()) else { return };
+        if self.modal() || self.files.import.is_some() { return }   // a question is open, or a file is being read: the request waits
+        let req: serde_json::Value = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(); let _ = std::fs::remove_file(&file);
+        let Some(out) = req.get("out").and_then(|v| v.as_str()).map(std::path::PathBuf::from) else { return };
+        let answer = match self.job_request(&req) { Ok(v) => v, Err(e) => serde_json::json!({ "error": e }) };
+        let tmp = out.with_extension("tmp"); if std::fs::write(&tmp, serde_json::to_string_pretty(&answer).unwrap_or_default()).and_then(|_| std::fs::rename(&tmp, &out)).is_err() { eprintln!("job: the answer could not be written to {}", out.display()); }
+        if let Some(g) = &self.gpu { g.window.request_redraw(); }
+    }
+    fn job_request(&mut self, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+        self.note_words_end(true); self.autosave();   // what is typed and not kept yet is the note's
+        let places = self.media.places();
+        let st = self.store.as_mut().ok_or("no collection is open")?;
+        let original = st.session.as_ref().filter(|s| s.original().parent() != Some(s.dir())).map(|s| s.original().to_path_buf()).ok_or("the collection has never been saved: save it first, so there is a folder to keep its sources beside")?;
+        let (notes, failed) = match req.get("do").and_then(|v| v.as_str()) {
+            Some("list") => { let mut all = vec![]; job::every_note(&st.col, None, &mut all)?; (job::listed(&st.col, &all)?, vec![]) }
+            Some("import") => {
+                let files: Vec<std::path::PathBuf> = req.get("files").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|f| f.as_str()).map(std::path::PathBuf::from).collect()).unwrap_or_default();
+                let summary = req.get("summary").and_then(|v| v.as_bool()).unwrap_or(false);
+                // the files go into a folder of the import's name at the collection's end (made when it is not there); a summary goes to the head of the list
+                let parent = match req.get("folder").and_then(|v| v.as_str()).filter(|n| !n.trim().is_empty() && !summary) { None => None,
+                    Some(name) => Some(match st.col.list(None).map_err(|e| e.to_string())?.into_iter().find(|e| e.kind == mn_store::DocKind::Folder && e.title == name) { Some(e) => e.id, None => st.col.create(None, mn_store::DocKind::Folder, name).map_err(|e| e.to_string())? }) };
+                let (made, failed) = job::import_into(&mut st.col, &places, parent, &files)?;
+                if summary { job::head_as_summary(&st.col, &made, true)?; }
+                st.unpublished = true; st.edited_since_stage = true; for m in &made { self.changed.insert(m.0); }
+                if let Some(sb) = self.sidebar.as_mut() { sb.set_tree(&st.col); }
+                let notes = job::listed(&st.col, &made)?;
+                self.notice = Some((match (summary, made.len()) { (true, _) => "A summary was added".to_string(), (_, 1) => "1 document was imported".to_string(), (_, n) => format!("{n} documents were imported") }, Instant::now() + std::time::Duration::from_secs(8)));
+                if let (true, Some(first)) = (summary, made.first().map(|m| m.0)) { self.summary_show(first, None); }
+                (notes, failed)
+            }
+            other => return Err(format!("the request asks for something this minNotes does not do: {other:?}")),
+        };
+        Ok(serde_json::json!({ "collection": original.to_string_lossy(), "notes": notes, "not_imported": failed }))
+    }
     // ── the deck view (rows 652, 653) ──
     /// The open entry is looked at when it changes: a page (`DocKind::Page`) has its deck shown in the page's place,
     /// at the slide a link to a place asked for (or the one the caret's block belongs to); any other entry has none.
@@ -3969,6 +4014,7 @@ impl ApplicationHandler for App {
         if cfg!(windows) { self.redraw(); if let Some(g) = self.gpu.as_ref() { g.window.set_visible(true); g.window.request_redraw(); } }
     }
     fn about_to_wait(&mut self, el: &dyn ActiveEventLoop) {
+        self.job_poll();
         // what the deck's page told is acted on as it comes (its wake-up brings the loop here), not at the next frame someone else asks for:
         // the page is sized and its pictures set moving when it has loaded, without waiting for the pointer to move
         self.deck_told();

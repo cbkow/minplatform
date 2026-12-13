@@ -9,6 +9,14 @@
   job.py write <job.json> <asks.json>           writes Summary.md with real links and imports it as a note
   job.py open <job.json>                        opens the collection in minNotes
 
+For a collection that is OPEN in minNotes (canon row 656) the running application does the work, asked through a
+file left in its session's folder - so what is not saved yet counts, and what is made is seen at once:
+  job.py opened                                 the collections open in minNotes now
+  job.py attach [<collection.mnd>]              a job on an open collection: prints its paths (Sources/<import>/ is new)
+  job.py list <job.json>                        lists every document of the collection into list.json (no import)
+`import`, `lines` and `write` then work as above; `import` adds what is in the job's Sources to a folder of the
+import's name and touches nothing that was there.
+
 A job is a folder: <name>/<name>.mnd, "minNotes Media" beside it (minNotes' own), Sources/ with the files as they
 were downloaded, Decks/<deck>/ with each deck as HTML (made by tools/deck-html/convert.mjs), and .job/ with job.json,
 list.json and the summary's parts. `since` is a time in seconds, taken
@@ -40,7 +48,7 @@ def minnotes():
     best = None
     for d in walks.glob("b*/minNotes.app/Contents/MacOS/minNotes"):
         m = re.fullmatch(r"b(\d+)", d.parents[3].name)
-        if m and int(m.group(1)) >= 159 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
+        if m and int(m.group(1)) >= 161 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
     if best: return str(best[1])
     app = Path("/Applications/minNotes.app")
     if app.exists():
@@ -63,6 +71,71 @@ def place(args):
     job = {"name": root.name, "folder": str(root), "collection": str(root / f"{root.name}.mnd"), "sources": str(root / "Sources")}
     at = root / ".job" / "job.json"; at.write_text(json.dumps(job, indent=1))
     print(json.dumps({**job, "job": str(at)}, indent=1))
+
+
+SESSIONS = Path(os.environ.get("MN_SESSIONS_DIR") or Path.home() / "Library/Application Support/minNotes/sessions")
+
+
+def live():
+    """The collections open in minNotes now: a session folder whose lock is held by a running minNotes."""
+    import fcntl
+    out = []
+    for d in sorted(SESSIONS.iterdir()) if SESSIONS.exists() else []:
+        lock, origin = d / "lock", d / "origin"
+        if not lock.is_file() or not origin.is_file(): continue
+        with open(lock) as f:
+            try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(f, fcntl.LOCK_UN); continue   # nobody holds it: a leftover
+            except OSError: pass
+        path = Path(origin.read_text().split("\n", 2)[2].strip())
+        out.append({"session": str(d), "collection": str(path), "saved": path.parent != d})
+    return out
+
+
+def opened(args):
+    print(json.dumps(live(), indent=1))
+
+
+def attach(args):
+    ls = live(); want = str(Path(args[0]).resolve()) if args else None
+    if want: ls = [l for l in ls if str(Path(l["collection"]).resolve()) == want]
+    if not ls: die("No collection is open in minNotes." if not want else f"That collection is not open in minNotes: {want}", 6)
+    if len(ls) > 1: die("More than one collection is open; name one:\n" + "\n".join(l["collection"] for l in ls), 7)
+    l = ls[0]
+    if not l["saved"]: die("The open collection has never been saved. Save it in minNotes first (File > Save), so there is a folder to keep its sources beside.", 8)
+    col = Path(l["collection"]); root = col.parent; name = free(root / "Sources" / f"Import {time.strftime('%Y-%m-%d')}").name
+    (root / "Sources" / name).mkdir(parents=True); (root / ".job").mkdir(exist_ok=True)
+    job = {"name": col.stem, "folder": str(root), "collection": str(col), "sources": str(root / "Sources" / name), "session": l["session"], "import_folder": name}
+    at = root / ".job" / "job.json"; at.write_text(json.dumps(job, indent=1))
+    print(json.dumps({**job, "job": str(at)}, indent=1))
+
+
+def ask(job, req):
+    """A request to the running minNotes that has the collection open; its answer."""
+    d = Path(job["session"])
+    if not any(l["session"] == str(d) for l in live()): die("The collection is no longer open in minNotes. Open it, then run `attach` again.", 6)
+    out = Path(job["folder"]) / ".job" / f"answer-{os.getpid()}.json"; out.unlink(missing_ok=True)
+    tmp = d / "job-request.tmp"; tmp.write_text(json.dumps({**req, "out": str(out)})); tmp.rename(d / "job-request.json")
+    end = time.time() + float(os.environ.get("JOB_WAIT", "180"))
+    while not out.exists():
+        if time.time() > end:
+            (d / "job-request.json").unlink(missing_ok=True)
+            die("The open minNotes did not answer. It may be older than this skill needs (walk bundle b161, or 3.0.5), or a question is open in its window.", 9)
+        time.sleep(0.2)
+    a = json.loads(out.read_text()); out.unlink(missing_ok=True)
+    if a.get("error"): die(f"minNotes: {a['error']}")
+    return a
+
+
+def relist(job):
+    out = Path(job["folder"]) / ".job" / "list.json"
+    if job.get("session"): out.write_text(json.dumps(ask(job, {"do": "list"})))
+    else: run_minnotes(["--job-list", job["collection"], "--job-out", str(out)])
+    return out
+
+
+def do_list(args):
+    job = load(args[0]); d = json.loads(relist(job).read_text())
+    print(json.dumps({"list": str(Path(job["folder"]) / ".job" / "list.json"), "notes": [{"title": n["title"], "kind": n.get("kind", "note"), "blocks": len(n["blocks"])} for n in d["notes"]]}, indent=1))
 
 
 def norm(s):
@@ -161,15 +234,18 @@ def do_import(args):
     job = load(args[0]); src = Path(job["sources"]); out = Path(job["folder"]) / ".job" / "list.json"
     files = sorted(p for p in src.iterdir() if p.suffix.lower() in KINDS and not p.name.startswith("."))
     later = sorted(p.name for p in src.iterdir() if p.suffix.lower() in LATER)
-    if Path(job["collection"]).exists(): die(f"The collection is there already: {job['collection']}")
+    if not job.get("session") and Path(job["collection"]).exists(): die(f"The collection is there already: {job['collection']}")
     t = time.time(); decks = []
     for p in sorted(p for p in src.iterdir() if p.suffix.lower() in DECKS and not p.name.startswith(".")):
         f, told = deck(job, p); decks.append(told)
         if f: files.append(f)
     files.sort(key=lambda p: p.stem.lower())
     if not files: die("Sources holds nothing minNotes imports." + (f" {json.dumps(decks)}" if decks else ""))
-    run_minnotes(["--job-import", job["collection"]] + [str(p) for p in files] + ["--job-out", str(out)])
-    d = json.loads(out.read_text())
+    if job.get("session"):   # the open collection: the running minNotes imports into a folder of the import's name; the list is then of ALL its documents
+        d = ask(job, {"do": "import", "files": [str(p) for p in files], "folder": job["import_folder"]}); relist(job)
+    else:
+        run_minnotes(["--job-import", job["collection"]] + [str(p) for p in files] + ["--job-out", str(out)])
+        d = json.loads(out.read_text())
     print(json.dumps({"seconds": round(time.time() - t, 1), "list": str(out), "decks": decks, "kept_not_imported": later, "not_imported": d.get("not_imported", []),
                       "notes": [{"title": n["title"], "blocks": len(n["blocks"]), "pictures_not_found": n.get("pictures_not_found", 0)} for n in d["notes"]]}, indent=1))
 
@@ -184,6 +260,7 @@ def numbered(job):
     """Every listed block of every note, numbered from 1 across the job, in reading order."""
     d = json.loads((Path(job["folder"]) / ".job" / "list.json").read_text()); out = []
     for n in d["notes"]:
+        if n.get("kind") == "summary": continue   # a summary is not one of the documents it sums up
         slide = None; unit = "slide"   # in a deck's or a PDF's entry: the slide or page a block is under
         for b in n["blocks"]:
             m = re.match(r"(Slide|Page) (\d+)\b", b.get("text", "")) if b["kind"] == "heading" else None
@@ -239,18 +316,22 @@ def write(args):
                 words = l["text"] if len(l["text"]) <= 90 else l["text"][:90].rsplit(" ", 1)[0] + " …"
                 out.append(f"- [{esc(note)}{where}]({l['link']}): {esc(words)}")
         out.append("")
-    md = Path(job["folder"]) / ".job" / "Summary.md"; md.write_text("\n".join(out))
-    run_minnotes(["--job-import", job["collection"], str(md), "--job-summary", "--job-out", str(md.with_suffix(".json"))])   # the summary heads the list
+    # (in an open collection an earlier summary is kept: the new one carries the day in its name)
+    md = Path(job["folder"]) / ".job" / ("Summary.md" if not job.get("session") else free(Path(job["folder"]) / ".job" / f"Summary {time.strftime('%Y-%m-%d')}.md").name); md.write_text("\n".join(out))
+    if job.get("session"): ask(job, {"do": "import", "files": [str(md)], "summary": True})   # the open collection: added at the head, shown beside the page
+    else: run_minnotes(["--job-import", job["collection"], str(md), "--job-summary", "--job-out", str(md.with_suffix(".json"))])   # the summary heads the list
     print(json.dumps({"summary": str(md), "asks": len(asks), "links": sum(len(set(a["lines"])) for a in asks)}, indent=1))
 
 
 def open_(args):
-    job = load(args[0]); b = Path(minnotes()); app = b.parents[2]
+    job = load(args[0])
+    if job.get("session"): print(f"already open in minNotes: {job['collection']}"); return
+    b = Path(minnotes()); app = b.parents[2]
     beside = ["--beside", "Summary"] if (Path(job["folder"]) / ".job" / "Summary.md").exists() else []   # the summary beside the page (minNotes row 649)
     subprocess.run(["/usr/bin/open", "-n", str(app), "--args", job["collection"]] + beside, check=True); print(f"opened {job['collection']}")
 
 
 if __name__ == "__main__":
-    cmds = {"place": place, "collect": collect, "add": add, "import": do_import, "lines": lines, "write": write, "open": open_}
+    cmds = {"place": place, "collect": collect, "add": add, "import": do_import, "lines": lines, "write": write, "open": open_, "opened": opened, "attach": attach, "list": do_list}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds: die(__doc__, 2)
     cmds[sys.argv[1]](sys.argv[2:])

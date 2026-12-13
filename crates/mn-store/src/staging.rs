@@ -90,6 +90,8 @@ impl Session {
         Ok(Session { original, dir: left.dir.clone(), stamp, _lock: lock })
     }
     pub fn original(&self) -> &Path { &self.original }
+    /// The session's own folder on this machine (where a request to the open collection is left, canon row 656).
+    pub fn dir(&self) -> &Path { &self.dir }
     /// Where files added to the collection (dropped pictures) wait on this machine until a save puts them beside the
     /// document (rows 293, 310): the document's place is touched only at open and at a save.
     pub fn media_dir(&self) -> PathBuf { self.dir.join("media") }
