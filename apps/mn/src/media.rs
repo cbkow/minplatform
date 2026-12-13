@@ -382,7 +382,7 @@ impl Places {
     /// The Qt app's rule (spec §3): a picture on a network share stays there and is referenced; any other is COPIED
     /// into the collection - here into the session's waiting place, to go beside the document at the next save. The
     /// copy is named after the file with eight digits of its content's hash, so the same picture is kept once.
-    fn keep(&self, path: &Path) -> Result<serde_json::Value, String> {
+    pub(crate) fn keep(&self, path: &Path) -> Result<serde_json::Value, String> {
         use std::io::{Read, Write};
         let p = path.to_string_lossy();
         if min_paths::classify::is_network_source(&p) && !min_paths::classify::is_volatile_source(&p, &[]) { return Ok(self.reference(path)) }

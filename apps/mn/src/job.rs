@@ -90,10 +90,12 @@ pub fn import(path: &Path, files: &[PathBuf]) -> Result<(Collection, Vec<(BlockI
     Ok((col, made, failed))
 }
 
-/// A PDF entry's document: the PDF's block (the file referenced where it lies), then a section a page - "Page N" and
+/// A PDF entry's document: the PDF's block (the file kept with the collection), then a section a page - "Page N" and
 /// the page's words, lines joined into paragraphs. A page without words (a scan, a picture) has no section.
 fn pdf_doc(path: &Path, places: &crate::media::Places) -> Result<mn_doc::Doc, String> {
-    use mn_doc::{Doc, Kind}; let record = places.record(path)?; let (pages, _, _) = crate::pdf::info(path)?;
+    use mn_doc::{Doc, Kind};
+    // the file goes WITH the collection (a copy in its media folder), so the job's folder can be moved; a file that cannot be copied is referenced where it lies
+    let record = { let r = places.record(path)?; match (serde_json::from_str::<serde_json::Value>(&r), places.keep(path)) { (Ok(mut v), Ok(kept)) => { if let Some(o) = v.as_object_mut() { o.insert("src".into(), kept); } v.to_string() } _ => r } }; let (pages, _, _) = crate::pdf::info(path)?;
     let mut d = Doc::new(); let mut i = 0; let mut put = |d: &mut Doc, k: Kind, t: &str| { if d.insert(None, i, BlockId::new(), k, t).is_ok() { i += 1; } };
     put(&mut d, Kind::Media { descriptor: record }, "");
     for p in 0..pages.min(2000) {

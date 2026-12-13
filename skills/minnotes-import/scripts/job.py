@@ -40,7 +40,7 @@ def minnotes():
     best = None
     for d in walks.glob("b*/minNotes.app/Contents/MacOS/minNotes"):
         m = re.fullmatch(r"b(\d+)", d.parents[3].name)
-        if m and int(m.group(1)) >= 158 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
+        if m and int(m.group(1)) >= 159 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
     if best: return str(best[1])
     app = Path("/Applications/minNotes.app")
     if app.exists():
