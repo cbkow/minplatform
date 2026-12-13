@@ -19,10 +19,11 @@ use std::path::Path;
 use std::rc::Rc;
 
 /// What differs between hosts: `name` is the message handler's name on macOS; `host` the made-up host the page's
-/// folder is served under on Windows; `web`: what the page embeds from the web is loaded; `data`: where WebView2
+/// folder is served under on Windows; `script`: below; `web`: what the page embeds from the web is loaded; `data`: where WebView2
 /// keeps its profile (Windows).
 #[derive(Clone)]
-pub struct Options { pub name: &'static str, pub host: &'static str, pub web: bool, pub data: std::path::PathBuf }
+pub struct Options { pub name: &'static str, pub host: &'static str, pub web: bool, pub data: std::path::PathBuf, /// a script of the host's, put in the page and in every frame of it before their own
+    pub script: &'static str }
 
 pub type Win = std::sync::Arc<Box<dyn winit31::window::Window>>;
 /// (A page, or a script the host runs in it, tells the host anything else with `window.__minTell(text)`.)
@@ -87,6 +88,7 @@ mod imp {
             .with_back_forward_navigation_gestures(false)
             .with_initialization_script_for_main_only(init(o.name), false)
             .with_initialization_script_for_main_only(link_script(&format!("window.webkit.messageHandlers.{}.postMessage", o.name), ""), false)
+            .with_initialization_script_for_main_only(o.script, false)
             .with_document_title_changed_handler(move |t| p1(format!("title:{t}")))
             .with_on_page_load_handler(move |e, _url| if matches!(e, wry::PageLoadEvent::Finished) { p2("load:finished".into()) })
             // (this is asked for every frame, and tells no frame from the page: the web is let through - it is what a
@@ -163,6 +165,7 @@ mod imp {
             .with_incognito(true)
             .with_initialization_script_for_main_only(INIT, false)
             .with_initialization_script_for_main_only(link_script("window.ipc.postMessage", HOST), false)
+            .with_initialization_script_for_main_only(o.script, false)
             .with_ipc_handler(move |req| p0(req.body().clone()))
             .with_document_title_changed_handler(move |t| p1(format!("title:{t}")))
             .with_on_page_load_handler(move |e, _url| if matches!(e, wry::PageLoadEvent::Finished) { p2("load:finished".into()) })

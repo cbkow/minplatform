@@ -42,17 +42,23 @@ pub fn of(file: &Path) -> Option<(PathBuf, usize)> {
 
 /// Our script in the deck's page, run once it is loaded: the slides' width (to the view's width, a whole slide in the
 /// view, or a width of its own), the way to a slide, and the slide in view told as it changes.
+/// Our script in every frame of the page: a slide (a frame of the deck's page) takes its size from the page as a SCALE
+/// of its own document (not a zoom: under one WebKit holds small text to a least size). A slide drawn large and scaled down by its frame, as the page is written for a browser, has
+/// its moving pictures stopped by WebKit in a narrow view: it reckons what is in view by the frame's place before the
+/// scaling, and holds a picture it takes to be out of sight (found 2026-12-13).
+const FRAME: &str = r#"if (window.top !== window) { window.addEventListener('message', function(e){ if (e.data && typeof e.data.__deckZoom === 'number') { var r = document.documentElement; r.style.transformOrigin = '0 0'; r.style.transform = 'scale(' + e.data.__deckZoom + ')'; r.style.overflow = 'hidden'; } }); }"#;
 const CONTROL: &str = r#"(function(){ if (window.__deck) return; var SW=__W__, SH=__H__, m=document.querySelector('main'); if (!m) return;
- var fr=[].slice.call(document.querySelectorAll('.s iframe')), d={mode:'whole',px:0,cur:0}, tell=function(s){ if (window.__minTell) window.__minTell(s); };
+ var fr=[].slice.call(document.querySelectorAll('.s iframe')), d={mode:'width',px:0,cur:0}, tell=function(s){ if (window.__minTell) window.__minTell(s); };
  d.apply=function(){ var vw=document.documentElement.clientWidth, vh=window.innerHeight;
-  var px = d.mode==='width' ? vw : d.mode==='whole' ? Math.max(120, Math.min(vw, Math.floor((vh-12)*SW/SH))) : d.px; d.px=px;
-  m.style.width=px+'px'; fr.forEach(function(f){ f.style.scale=String(px/SW); });
+  var px = d.mode==='width' ? vw : d.mode==='whole' ? Math.max(120, Math.min(vw, Math.floor((vh-2)*SW/SH))) : d.px; d.px=px;
+  m.style.width=px+'px'; fr.forEach(function(f){ f.style.scale='none'; f.style.width=px+'px'; f.style.height=Math.round(px*SH/SW)+'px'; d.size(f); });
   var o = px>vw+1 ? 'auto' : 'hidden'; document.documentElement.style.overflowX=o; document.body.style.overflowX=o; tell('zoom:'+Math.round(px/SW*100)); };
+ d.size=function(f){ try { f.contentWindow.postMessage({__deckZoom: d.px/SW}, '*'); } catch (x) {} }; fr.forEach(function(f){ f.addEventListener('load', function(){ d.size(f); }); });
  d.go=function(n){ var e=document.getElementById('s'+n); if (e) e.scrollIntoView(); };
  d.set=function(mode,f){ var keep=d.cur||1; if (mode==='by') { d.mode='px'; d.px=Math.max(160, Math.min(SW*4, d.px*f)); } else d.mode=mode; d.apply(); d.go(keep); };
  d.see=function(){ var edge=window.innerHeight*0.3, all=document.querySelectorAll('.s'), best=all.length||1; for (var i=0;i<all.length;i++) { if (all[i].getBoundingClientRect().bottom>edge) { best=i+1; break; } } if (best!==d.cur) { d.cur=best; tell('slide:'+best); } };
  window.addEventListener('scroll', d.see, {passive:true}); window.addEventListener('resize', function(){ if (d.mode!=='px') d.apply(); d.see(); });
- window.__deck=d; d.apply(); setTimeout(d.see, 300); })();"#;
+ document.querySelectorAll('.s').forEach(function(e){ e.style.marginBottom='2px'; }); window.__deck=d; d.apply(); setTimeout(d.see, 300); })();"#;
 
 struct Slide { still: PathBuf, words: String, /// its picture as the note's pictures are asked for, made at the first look
     record: Option<String> }
@@ -76,7 +82,7 @@ impl Deck {
         let mut d = Deck { page, name, slides, size: (dim("width", 1920.0), dim("height", 1080.0)), at: slide.max(1), web: None, why: None, browser, area, s, shown: true, ready: false, percent: 0, bar: ScrollBar::default(), find: None, follow: true };
         d.place(area, s, false);
         if !d.page.is_file() { d.why = Some("its files were not found beside this collection".into()); return d }
-        let o = min_webview::Options { name: "minnotes", host: "minnotes.deck", web: false, data };
+        let o = min_webview::Options { name: "minnotes", host: "minnotes.deck", web: false, data, script: FRAME };
         match min_webview::create(window, d.body(), s, &d.page, &o, wake) { Ok(w) => d.web = Some(w), Err(e) => d.why = Some(e) }
         d
     }
@@ -97,7 +103,7 @@ impl Deck {
     }
     fn run(&self, js: &str) { if let (Some(w), true) = (self.web.as_ref(), self.ready) { w.eval(js); } }
     /// The slide is brought to the top of the view.
-    pub fn show(&mut self, slide: usize) { self.at = slide.clamp(1, self.slides.len().max(1)); self.follow = true; self.run(&format!("window.__deck&&window.__deck.go({})", self.at)); }
+    pub fn show(&mut self, slide: usize) { self.at = slide.clamp(1, self.slides.len().max(1)); self.follow = true; self.run(&format!("(function(n){{var e=document.getElementById('s'+n);if(e)e.scrollIntoView();}})({})", self.at)); }
     pub fn zoom(&mut self, z: Zoom) { match z { Zoom::Width => self.run("window.__deck&&window.__deck.set('width')"), Zoom::Whole => self.run("window.__deck&&window.__deck.set('whole')"), Zoom::By(f) => self.run(&format!("window.__deck&&window.__deck.set('by',{f})")) } }
     /// A key that goes through the slides (pressed while the keys are our window's; in the page they are the page's).
     pub fn key(&mut self, k: &str) -> bool {
