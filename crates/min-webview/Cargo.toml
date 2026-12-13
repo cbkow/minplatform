@@ -1,0 +1,27 @@
+[package]
+name = "min-webview"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+license = "GPL-3.0-or-later"
+description = "The system's own web view (WKWebView, WebView2) as a child of a window of ours, confined to one page's folder; no browser engine is bundled (spike S15)"
+
+[dependencies]
+kurbo = { workspace = true }
+winit31 = { workspace = true }
+raw-window-handle = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wry = { version = "=0.57.2", default-features = false, features = ["os-webview"] }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSString", "NSObject", "NSURL"] }
+objc2-app-kit = { workspace = true, features = ["NSWindow", "NSView", "NSResponder"] }
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "WKScriptMessageHandler", "WKScriptMessage", "WKUserContentController"] }
+
+[target.'cfg(windows)'.dependencies]
+wry = { version = "=0.57.2", default-features = false, features = ["os-webview"] }
+webview2-com = "=0.39.1"
+windows = { workspace = true, features = ["Win32_Foundation"] }

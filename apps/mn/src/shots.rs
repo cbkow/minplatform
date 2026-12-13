@@ -135,6 +135,10 @@ impl crate::App {
                 // a key as the system sends it (macOS): through winit and the text input, and for Cmd through the menu - what `key` and `type` go around
                 "oskey" => { #[cfg(target_os = "macos")] { let (cmd, t) = match tail.strip_prefix("cmd+") { Some(t) => (true, t.to_string()), None => (false, tail.clone()) }; for c in t.chars() { crate::text_element::os_key(&c.to_string(), cmd); } } }
                 "shot" => { let crop = (rest.len() >= 5).then(|| [num(1), num(2) + mh, num(3), num(4)]); self.shots.as_mut().unwrap().pending = Some((rest.first().unwrap_or(&"shot").to_string(), crop, 0)); if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
+                // a file beside the collection opened as its link would (a deck's page or slide: the deck view), by its path from the collection's folder
+                "file" => { let u = format!("{}{}", crate::place::FILE, tail.replace(' ', "%20")); self.beside_file_open(&u); }
+                // the window as the SYSTEM sees it, with a web view's page in it (our own picture has none) - macOS
+                "webshot" => { #[cfg(target_os = "macos")] if let Some(g) = &self.gpu { let n = min_webview::window_number(&g.window); let out = self.shots.as_ref().map(|sh| sh.out.join(format!("{tail}.png"))); if let (true, Some(out)) = (n > 0, out) { let _ = std::process::Command::new("screencapture").args(["-x", "-o", &format!("-l{n}")]).arg(out).status(); } } }
                 "quit" => { self.shots.as_mut().unwrap().done = true; self.shots_quit(el); return }
                 other => eprintln!("shots: unknown command '{other}'"),
             }

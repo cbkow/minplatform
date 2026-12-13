@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 KINDS = {".xlsx", ".docx", ".ods", ".odt", ".rtf", ".md", ".csv", ".tsv", ".txt", ".html"}   # what minNotes imports
 DECKS = {".pptx"}                                                                            # converted first (minNotes row 651)
 LATER = set()                                                                                # kept, not imported
-OPEN_LINE = re.compile(r"^Open (slide \d+|the deck) in the browser$")
+OPEN_LINE = re.compile(r"^(Open (slide \d+|the deck) in the browser|View (slide \d+|the deck))$")
 
 
 def die(msg, code=1):
@@ -40,7 +40,7 @@ def minnotes():
     best = None
     for d in walks.glob("b*/minNotes.app/Contents/MacOS/minNotes"):
         m = re.fullmatch(r"b(\d+)", d.parents[3].name)
-        if m and int(m.group(1)) >= 151 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
+        if m and int(m.group(1)) >= 153 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
     if best: return str(best[1])
     app = Path("/Applications/minNotes.app")
     if app.exists():
@@ -140,7 +140,7 @@ def deck(job, src):
     sizes = [t["size"] for s in d["slides"] for t in s["text"] if t["size"]]; small = min(sizes, default=0) * 1.25
     furniture = {k for k, n in seen.items() if len(d["slides"]) >= 3 and n > len(d["slides"]) / 2}
     furniture = {shape(t["text"]) for s in d["slides"] for t in s["text"] if shape(t["text"]) in furniture and t["size"] <= small}
-    md = [f"[Open the deck in the browser]({link('index.html')})", ""]
+    md = [f"[View the deck]({link('index.html')})", ""]
     for s in d["slides"]:
         if s.get("error"): md += [f"## Slide {s['n']}", "", "This slide could not be drawn.", ""]; continue
         texts = [t for t in s["text"] if shape(t["text"]) not in furniture]
@@ -150,7 +150,7 @@ def deck(job, src):
         md += [f"## Slide {s['n']}" + (f": {esc(head['text'])}" if head else ""), ""]
         for t in texts:
             if t is not head: md += [esc(t["text"]), ""]
-        md += [f"![Slide {s['n']}](file://{urllib.parse.quote(str(out / s['still']))})", "", f"[Open slide {s['n']} in the browser]({link(s['html'])})", ""]
+        md += [f"![Slide {s['n']}](file://{urllib.parse.quote(str(out / s['still']))})", "", f"[View slide {s['n']}]({link(s['html'])})", ""]
     at = root / ".job" / "decks"; at.mkdir(parents=True, exist_ok=True); f = at / f"{src.stem}.md"; f.write_text("\n".join(md))
     return f, {"deck": src.name, "folder": str(out), "slides": len(d["slides"]), "not_drawn": [s["n"] for s in d["slides"] if s.get("error")], "moving_pictures": sum(s.get("gifs", 0) for s in d["slides"]),
                "fonts_not_found": d["fonts"]["not_found"], "fonts_from_the_file": d["fonts"]["file"], "megabytes": round(d.get("media_bytes", 0) / 1e6, 1), "errors": d["errors"]}

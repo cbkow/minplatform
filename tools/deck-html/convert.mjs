@@ -135,7 +135,9 @@ const gifs = async () => { let n = 0; for (const el of document.querySelectorAll
 
 const launch = () => puppeteer.launch({ executablePath: chrome, headless: true, protocolTimeout: 900000, args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--js-flags=--max-old-space-size=12000', `--window-size=${W},${H}`, '--hide-scrollbars', '--allow-file-access-from-files'] });
 const settle = `(async()=>{await document.fonts.ready;await Promise.all([...document.images].map(im=>im.complete?0:new Promise(r=>{im.onload=im.onerror=r;setTimeout(r,15000)})));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))})()`;
-const slide_page = (n, body, styles) => `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>${report.title.replace(/[<&]/g, '')} – ${n}</title>\n<link rel="stylesheet" href="../fonts/fonts.css">\n<style>${base_css}\n${styles}</style></head>\n<body><div id="stage">${body}</div></body></html>\n`;
+// what is written asks nothing of the network, and says so: a page's own policy line holds it to its folder wherever it is opened
+const CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data: blob: 'unsafe-inline'">`;
+const slide_page = (n, body, styles) => `<!doctype html>\n<html lang="en"><head><meta charset="utf-8">${CSP}<title>${report.title.replace(/[<&]/g, '')} – ${n}</title>\n<link rel="stylesheet" href="../fonts/fonts.css">\n<style>${base_css}\n${styles}</style></head>\n<body><div id="stage">${body}</div></body></html>\n`;
 
 // ---- pass 1: draw live, write the slide out ---------------------------------------------------------------------
 let browser = await launch(); const written = new Set(); let count = 0;
@@ -186,7 +188,7 @@ try {
 await browser.close().catch(() => {});
 
 const ok = report.slides.filter(s => !s.error);
-fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>${report.title.replace(/[<&]/g, '')}</title>\n<style>html,body{margin:0;background:#222}main{width:min(100vw,${W}px);margin:0 auto}.s{display:block;width:100%;aspect-ratio:${W}/${H};margin:0 0 12px;overflow:hidden;position:relative}iframe{border:0;width:${W}px;height:${H}px;transform-origin:0 0;position:absolute;left:0;top:0;scale:calc(min(100vw,${W}px)/${W}px)}</style></head>\n<body><main>\n${ok.map(s => `<div class="s" id="s${s.n}"><iframe loading="lazy" src="${s.html}" title="Slide ${s.n}"></iframe></div>`).join('\n')}\n</main></body></html>\n`);
+fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html>\n<html lang="en"><head><meta charset="utf-8">${CSP}<title>${report.title.replace(/[<&]/g, '')}</title>\n<style>html,body{margin:0;background:#222;overflow-x:hidden}main{width:min(100vw,${W}px);margin:0 auto}.s{display:block;width:100%;aspect-ratio:${W}/${H};margin:0 0 12px;overflow:hidden;position:relative}iframe{border:0;width:${W}px;height:${H}px;transform-origin:0 0;position:absolute;left:0;top:0;scale:calc(min(100vw,${W}px)/${W}px)}</style></head>\n<body><main>\n${ok.map(s => `<div class="s" id="s${s.n}"><iframe loading="lazy" src="${s.html}" title="Slide ${s.n}"></iframe></div>`).join('\n')}\n</main></body></html>\n`);
 report.size = { width: W, height: H }; report.media_bytes = [...written].reduce((a, n) => a + fs.statSync(path.join(dir.media, n)).size, 0);
 fs.writeFileSync(path.join(out, 'deck.json'), JSON.stringify(report, null, 1));
 console.log(JSON.stringify({ slides: count, written: ok.length, gifs: ok.reduce((a, s) => a + s.gifs, 0), fonts: report.fonts, media_mb: +(report.media_bytes / 1e6).toFixed(1), errors: report.errors }, null, 1));

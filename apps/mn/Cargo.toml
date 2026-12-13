@@ -22,6 +22,8 @@ mn-store = { path = "../../crates/mn-store" }
 min-present = { path = "../../crates/min-present" }
 min-ui = { path = "../../crates/min-ui" }
 min-theme = { path = "../../crates/min-theme" }
+# a deck written as HTML is shown in the system's own web view (row 652)
+min-webview = { path = "../../crates/min-webview" }
 vello = { workspace = true }
 peniko = { workspace = true }
 kurbo = { workspace = true }

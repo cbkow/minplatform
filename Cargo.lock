@@ -3293,6 +3293,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "min-webview"
+version = "0.1.0"
+dependencies = [
+ "kurbo 0.13.1",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
+ "raw-window-handle",
+ "webview2-com",
+ "windows",
+ "winit 0.31.0-beta.4",
+ "wry",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3339,6 +3355,7 @@ dependencies = [
  "min-theme",
  "min-transcode",
  "min-ui",
+ "min-webview",
  "mn-doc",
  "mn-edit",
  "mn-layout",
