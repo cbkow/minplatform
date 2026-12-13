@@ -1,6 +1,6 @@
 ---
 name: minnotes-import
-description: Import Google Sheets, Docs and Slides (or XLSX, DOCX, PPTX, Markdown and CSV files already on disk) into a new minNotes collection, with their pictures, and optionally write a summary of asks whose lines link to the exact rows and paragraphs. Use when the user asks to bring a job's documents, a Drive folder, a tracker sheet or a brief into minNotes, to "import this into minNotes", or to summarise what a client's documents ask for inside minNotes. macOS only.
+description: Import Google Sheets, Docs and Slides (or XLSX, DOCX, PPTX, PDF, Markdown and CSV files already on disk) into a new minNotes collection, with their pictures, and optionally write a summary of asks whose lines link to the exact rows and paragraphs. Use when the user asks to bring a job's documents, a Drive folder, a tracker sheet or a brief into minNotes, to "import this into minNotes", or to summarise what a client's documents ask for inside minNotes. macOS only.
 ---
 
 # Import documents into minNotes
@@ -25,7 +25,7 @@ Ask both in one message, at the start of EVERY run. There is no stored default f
 
 Search with the Drive connector (`search_files`). Show the user the list you found - title, kind, size when known -
 and which of them will be imported. A file is imported when it is a Google Sheet, a Google Doc, or a file of a kind
-minNotes reads (xlsx, ods, docx, odt, rtf, md, csv, tsv, txt, html), or a deck (Google Slides, pptx). If the request was a named file or folder and the match is
+minNotes reads (xlsx, ods, docx, odt, rtf, md, csv, tsv, txt, html, pdf), or a deck (Google Slides, pptx). If the request was a named file or folder and the match is
 plain, go on; if several things fit, ask which.
 
 Do not read the files' contents through the Docs or Sheets connectors. They return no pictures and cost far more than
@@ -90,6 +90,10 @@ python3 scripts/job.py import <job.json>
 
 Prints each note with its number of blocks and `pictures_not_found`. Report any picture count above zero and
 anything under `not_imported`; do not hide them.
+
+A PDF is an entry of its own: selecting it shows the PDF where a note would be, and its pages' words are kept with
+the entry, so a summary's link ("<name>, page 5") opens the PDF at that page. A PDF of scans has no words to cite: say
+so when one was imported.
 
 A deck is converted first: `Decks/<deck>/` in the job's folder holds it as plain HTML with its animated pictures
 moving. In the collection the deck is an entry of its own, beside the notes: selecting it shows the deck itself, live,
@@ -164,5 +168,5 @@ here.
 
 ## Which minNotes is used
 
-`MINNOTES_BIN` when set, else the newest walk bundle from b157 on, else the installed minNotes from 3.0.5 on. Older
+`MINNOTES_BIN` when set, else the newest walk bundle from b158 on, else the installed minNotes from 3.0.5 on. Older
 versions have no import without a window and are refused.

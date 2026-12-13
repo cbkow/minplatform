@@ -144,7 +144,7 @@ pub fn entries(col: &mn_store::Collection) -> Vec<mn_store::Entry> {
 pub fn descriptors(col: &mn_store::Collection) -> Vec<String> {
     let mut out = vec![];
     for e in entries(col) { match e.kind {
-        mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary => if let Ok(doc) = col.load_note(e.id) { out.extend(doc.walk().iter().filter_map(|b| match &b.kind { mn_doc::Kind::Media { descriptor } => Some(descriptor.clone()), _ => None })); },
+        mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary | mn_store::DocKind::Pdf => if let Ok(doc) = col.load_note(e.id) { out.extend(doc.walk().iter().filter_map(|b| match &b.kind { mn_doc::Kind::Media { descriptor } => Some(descriptor.clone()), _ => None })); },
         mn_store::DocKind::Canvas => if let Ok(c) = col.load_canvas(e.id) { out.extend(c.elements.into_iter().filter(|x| x.kind == "media").map(|x| x.record)); },
         mn_store::DocKind::Folder => {} } }
     out
@@ -156,7 +156,7 @@ pub fn rewrite_collection(col: &mut mn_store::Collection, map: &HashMap<String, 
 pub fn rewrite_collection_with(col: &mut mn_store::Collection, f: &dyn Fn(&str) -> Option<String>, skip: &HashSet<BlockId>) -> Result<usize, String> {
     let mut n = 0;
     for e in entries(col) { if skip.contains(&e.id) { continue } match e.kind {
-        mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary => { let mut doc = col.load_note(e.id).map_err(|x| x.to_string())?;
+        mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary | mn_store::DocKind::Pdf => { let mut doc = col.load_note(e.id).map_err(|x| x.to_string())?;
             let ch: Vec<(BlockId, mn_doc::Kind)> = doc.walk().iter().filter_map(|b| match &b.kind { mn_doc::Kind::Media { descriptor } => f(descriptor).map(|d| (b.id, mn_doc::Kind::Media { descriptor: d })), _ => None }).collect(); if ch.is_empty() { continue }
             n += ch.len(); for (id, k) in ch { doc.set_kind(id, k).map_err(|x| format!("{x:?}"))?; } col.save_note(e.id, &doc).map_err(|x| x.to_string())?; }
         mn_store::DocKind::Canvas => { let mut c = col.load_canvas(e.id).map_err(|x| x.to_string())?; let mut hit = 0;

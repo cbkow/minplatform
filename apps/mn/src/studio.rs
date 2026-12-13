@@ -76,7 +76,8 @@ pub struct Studio {
     texts: HashMap<usize, std::sync::Arc<crate::pdf::PageText>>, /// the text selected: (page, where it began, where it ends), and a drag is extending it
     pub sel: Option<(usize, usize, usize)>, selecting: bool, pub find: Option<Find>,
     back: ActionButton, b_out: ActionButton, b_in: ActionButton, b_fit: ActionButton, opened: Instant, /// the page to begin at, once the file's pages are known
-    pub start: usize,
+    pub start: usize, /// shown in the page's place as a PDF entry's own view (row 655): there is no way back, another entry is chosen
+    pub docked: bool,
 }
 
 fn fill(scene: &mut vello::Scene, r: Rect, c: peniko::Color) { scene.fill(peniko::Fill::NonZero, Affine::IDENTITY, c, None, &r); }
@@ -90,7 +91,7 @@ impl Studio {
         let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(wake);
         let (tx, rx) = channel(); let (stx, srx) = channel();
         if read { let (p, w) = (path.clone(), wake.clone()); let _ = std::thread::Builder::new().name("mn-studio-sizes".into()).spawn(move || { let _ = stx.send(sizes(&p)); w(); }); }
-        Studio { host, path, name, sizes: vec![first], sizes_rx: read.then_some(srx), scroll: 0.0, scroll_x: 0.0, rect: Rect::ZERO, full: Rect::ZERO, strip_scroll: 0.0, smalls: HashMap::new(), smalls_asked: Default::default(), strip_at: usize::MAX, scale: 1.0, zoom: Zoom::Width, zoomed: Instant::now() - std::time::Duration::from_secs(1), picture: false, pics: HashMap::new(), asked: HashMap::new(), failed: HashMap::new(), tx, rx, wake, texts: HashMap::new(), sel: None, selecting: false, find: None,
+        Studio { docked: false, host, path, name, sizes: vec![first], sizes_rx: read.then_some(srx), scroll: 0.0, scroll_x: 0.0, rect: Rect::ZERO, full: Rect::ZERO, strip_scroll: 0.0, smalls: HashMap::new(), smalls_asked: Default::default(), strip_at: usize::MAX, scale: 1.0, zoom: Zoom::Width, zoomed: Instant::now() - std::time::Duration::from_secs(1), picture: false, pics: HashMap::new(), asked: HashMap::new(), failed: HashMap::new(), tx, rx, wake, texts: HashMap::new(), sel: None, selecting: false, find: None,
             back: ActionButton::new("arrow-left", "Back (Esc)"), b_out: ActionButton::new("minus", "Zoom out").size_s(), b_in: ActionButton::new("plus", "Zoom in").size_s(), b_fit: ActionButton::new("arrows-in-simple", "Fit").size_s(), opened: Instant::now(), start: 0 }
     }
     /// A picture's view: one page of the picture's own size; nothing is read here (the caller hands its picture to `paint`).
@@ -222,7 +223,7 @@ impl Studio {
         if let (Event::Down { x, y, .. }, Some(sr)) = (e, self.strip()) { if sr.contains(kurbo::Point::new(*x, *y)) { let (rows, _) = self.strip_rows(); let ly = *y - sr.y0 + self.strip_scroll; if let Some(i) = rows.iter().position(|r| ly >= r.y0 - 4.0 && ly <= r.y1 + SMALL_GAP * self.scale - 4.0) { self.go_to(i); } return false } }
         if self.b_out.event(e, now) == Response::Clicked { self.zoom_by(1.0 / 1.25, mid); } if self.b_in.event(e, now) == Response::Clicked { self.zoom_by(1.25, mid); }
         if self.b_fit.event(e, now) == Response::Clicked { let z = if self.picture || self.zoom == Zoom::Width { Zoom::Whole } else { Zoom::Width }; self.zoom_to(z); }
-        self.back.event(e, now) == Response::Clicked }
+        !self.docked && self.back.event(e, now) == Response::Clicked }
     /// The head's band (Back, the name): a press there is no press on a page.
     pub fn in_head(&self, y: f64) -> bool { y < self.full.y0 + 36.0 * self.scale }
     /// What arrived from the helpers is taken up. True: draw again.
@@ -304,8 +305,8 @@ impl Studio {
         }
         // the head: Back, the file's name, the page of pages
         let rect = self.full; let head = Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + 36.0 * s); fill(scene, head, color(t::BACKGROUND_LAYER_1_COLOR));
-        let (bw, bh) = self.back.measure(fonts, s); self.back.rect = Rect::new(head.x0 + 8.0 * s, head.center().y - bh / 2.0, head.x0 + 8.0 * s + bw, head.center().y + bh / 2.0);
-        let now = Instant::now(); self.back.paint(scene, fonts, s, now); again |= self.back.animating(now);
+        let (bw, bh) = self.back.measure(fonts, s); self.back.rect = Rect::new(head.x0 + 8.0 * s, head.center().y - bh / 2.0, head.x0 + 8.0 * s + if self.docked { 0.0 } else { bw }, head.center().y + bh / 2.0);
+        let now = Instant::now(); if !self.docked { self.back.paint(scene, fonts, s, now); again |= self.back.animating(now); }
         let title = fonts.layout_fit(&self.name, Family::Sans, (13.0 * s) as f32, 500.0, color(t::NEUTRAL_CONTENT_COLOR_DEFAULT), head.width() * 0.6);
         draw_layout(scene, &title, Affine::translate((self.back.rect.x1 + 10.0 * s, head.center().y - title.height() as f64 / 2.0)));
         // the zoom, at the head's right: out, the figure, in, fit

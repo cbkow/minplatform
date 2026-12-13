@@ -179,7 +179,7 @@ impl Window {
         }
         paint::hline(scene, x0, x1, self.list.y0 - 1.0 * s, t::DIVIDER_THICKNESS as f64 * s, t::DIVIDER_COLOR_MEDIUM); paint::hline(scene, x0, x1, self.list.y1, t::DIVIDER_THICKNESS as f64 * s, t::DIVIDER_COLOR_MEDIUM);
         scene.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &self.list);
-        let cb = checkbox::size(s); let icon_of = |k: DocKind| match k { DocKind::Folder => "folder", DocKind::Canvas => "bounding-box", DocKind::Note => "note", DocKind::Page => "presentation", DocKind::Summary => "list-checks" };
+        let cb = checkbox::size(s); let icon_of = |k: DocKind| match k { DocKind::Folder => "folder", DocKind::Canvas => "bounding-box", DocKind::Note => "note", DocKind::Page => "presentation", DocKind::Summary => "list-checks", DocKind::Pdf => "file-pdf" };
         for (r, i) in self.rows.clone() {
             if r.y1 < self.list.y0 || r.y0 > self.list.y1 { continue }
             let cy = r.center().y;

@@ -96,7 +96,7 @@ impl crate::App {
                 "size" => { if let Some(g) = self.gpu.as_mut() { let _ = g.window.request_surface_size(winit::dpi::LogicalSize::new(num(0), num(1) + mh).into()); } self.shots.as_mut().unwrap().wait_until = Some(now + Duration::from_millis(500)); return }
                 "wait" => { self.shots.as_mut().unwrap().wait_until = Some(now + Duration::from_secs_f64(num(0))); return }
                 "open" => self.request_close(crate::Pending::Open(tail.into())),
-                "note" => match self.shots_find(&tail, mn_store::DocKind::Note).or_else(|| self.shots_find(&tail, mn_store::DocKind::Page)).or_else(|| self.shots_find(&tail, mn_store::DocKind::Summary)) { Some(id) => { self.open_note(id); self.blank = false; self.scroll = 0.0; self.layout = None; if let Some(sb) = self.sidebar.as_mut() { sb.selected = Some(id); } } None => eprintln!("shots: no note named '{tail}'") },
+                "note" => match self.shots_find(&tail, mn_store::DocKind::Note).or_else(|| self.shots_find(&tail, mn_store::DocKind::Page)).or_else(|| self.shots_find(&tail, mn_store::DocKind::Summary)).or_else(|| self.shots_find(&tail, mn_store::DocKind::Pdf)) { Some(id) => { self.open_note(id); self.blank = false; self.scroll = 0.0; self.layout = None; if let Some(sb) = self.sidebar.as_mut() { sb.selected = Some(id); } } None => eprintln!("shots: no note named '{tail}'") },
                 "canvas" => match self.shots_find(&tail, mn_store::DocKind::Canvas) { Some(id) => self.open_canvas(id), None => eprintln!("shots: no canvas named '{tail}'") },
                 "saveas" => self.save_as_to(tail.clone().into()),
                 "import" => self.import_files(tail.split('|').map(|p| p.trim().into()).collect()),

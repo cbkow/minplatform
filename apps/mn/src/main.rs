@@ -411,7 +411,7 @@ impl App {
         self.search_step();
         // the paper of what is shown (row 643): the painter is told, and a layout shaped for the other paper is made again
         { let light = self.paper_light(); if light != paint::light() { paint::set_light(light); self.layout = None; self.sync_paper_checks(); } }
-        self.beside_ready(); let beside_ok = !self.blank && self.files.studio.is_none() && !self.guide_shown();
+        self.beside_ready(); let beside_ok = !self.blank && self.files.studio.as_ref().is_none_or(|st| st.docked) && !self.guide_shown();
         let Some(g) = self.gpu.as_mut() else { return };
         let t = Instant::now();
         let (w, h) = g.presenter.size(); let s = g.window.scale_factor(); let now = Instant::now();
@@ -675,7 +675,7 @@ impl App {
                 if let (Some(g), Some((pg, fr))) = (gest, spage) { if pg == page && fr.width() > 0.0 { if let Some(l) = g.live(pen, pen_w * s * rec_w / fr.width()) { lines.push(l); } } }
                 let picked = psel.zip(spage).filter(|(_, sp)| sp.0 == page).and_then(|((_, sid), _)| lines.iter().filter(|l| l.s.id == *sid || more.contains(&l.s.id)).map(ink::bounds).reduce(|a, b| a.union(b)));
                 (lines, rec_w, picked) };
-            let area = Rect::new(0.0, self.top, w as f64, if self.foot.rect.height() > 0.0 { self.foot.rect.y0 } else { h as f64 });
+            let area = Rect::new(if self.files.studio.as_ref().is_some_and(|st| st.docked) { self.side_w } else { 0.0 }, self.top, w as f64, if self.foot.rect.height() > 0.0 { self.foot.rect.y0 } else { h as f64 });
             // (a picture's view is handed the picture as the note has it - made for the size it is shown at here)
             let own = match self.files.studio.as_ref().filter(|st| st.picture) { Some(st) => { let d = rec.to_string(); let k = st.percent() / 100.0; let (pw, ph) = (rec.get("w").and_then(|v| v.as_f64()).unwrap_or(1.0) * k, rec.get("h").and_then(|v| v.as_f64()).unwrap_or(1.0) * k);
                 match self.media.view(&d, pw.max(64.0), ph.max(64.0)) { media::View::Ready { brush, .. } => Some(brush.clone()), _ => None } } None => None };
@@ -840,14 +840,28 @@ impl App {
         let cur = if self.blank || self.files.canvas.is_some() || self.guide_shown() { None } else { self.store.as_ref().map(|st| st.note) };
         if cur != self.files.deck_at {
             self.files.deck_at = cur; self.deck_close();
+            // a PDF entry (row 655): the PDF's view in the page's place, on the entry's own PDF block; any other entry has none of it
+            if self.files.studio.as_ref().is_some_and(|st| st.docked) { self.files.studio = None; self.files.gest = None; self.files.psel = None; self.files.spage = None; self.files.pick = None; }
+            if cur.is_some_and(|id| self.store.as_ref().is_some_and(|st| matches!(st.col.entry(id), Ok(Some(e)) if e.kind == mn_store::DocKind::Pdf))) {
+                let block = self.ed.doc.children(None).iter().copied().find(|b| matches!(self.ed.doc.get(*b).map(|b| &b.kind), Some(Kind::Media { descriptor }) if descriptor.contains("\"kind\":\"pdf\"")));
+                if let Some(b) = block { self.studio_open(studio::Host::Block(b)); if let Some(st) = self.files.studio.as_mut() { st.docked = true; } self.layout = None; }
+            }
             self.files.deck_page = cur.filter(|id| self.store.as_ref().is_some_and(|st| matches!(st.col.entry(*id), Ok(Some(e)) if e.kind == mn_store::DocKind::Page))).and_then(|_| self.deck_page_of_doc());
         }
+        // a link to a place in a PDF entry's words goes to that page
+        if self.files.studio.as_ref().is_some_and(|st| st.docked) { if let Some(n) = self.files.deck_goto.take().and_then(|b| self.pdf_page_of(b)) { if let Some(st) = self.files.studio.as_mut() { st.start = n - 1; st.go_to(n - 1); } if let Some(g) = &self.gpu { g.window.request_redraw(); } } return }
         let Some(page) = self.files.deck_page.clone() else { self.files.deck_goto = None; return };
         let goto = self.files.deck_goto.take();
         if self.files.deck.is_none() || goto.is_some() {
             let from = goto.or(self.ed.selection().map(|x| x.focus.block));
             let n = from.and_then(|b| self.deck_slide_of(b)).unwrap_or(1); self.deck_open(page, n);
         }
+    }
+    /// The page (from 1) a block of a PDF entry's words belongs to: the "Page N" heading before it, as the import writes them.
+    fn pdf_page_of(&self, block: BlockId) -> Option<usize> {
+        let doc = &self.ed.doc; let mut top = block; let mut n = 0; while let (Some(p), true) = (doc.get(top).and_then(|b| b.parent), n < 16) { top = p; n += 1; }
+        let all = doc.children(None); let at = all.iter().position(|x| *x == top)?;
+        all[..=at].iter().rev().find_map(|b| { let b = doc.get(*b)?; if !matches!(b.kind, Kind::Heading { .. }) { return None } b.text.strip_prefix("Page ")?.trim().parse::<usize>().ok().filter(|n| *n >= 1) })
     }
     /// A page's document names its deck in a link of one of its first lines (`minnotes:file/…/index.html`, row 651).
     fn deck_page_of_doc(&self) -> Option<std::path::PathBuf> {
@@ -1538,7 +1552,7 @@ impl App {
                 // an entry on the way to an exported one is kept as a heading
                 if !w.entries[i + 1..].iter().take_while(|x| x.depth > e.depth).any(|x| chosen.contains(&x.id)) { continue } K::Folder
             } else { match e.kind {
-                mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary => K::Note(if e.id == st.note && !self.blank { self.ed.doc.clone() } else { match st.col.load_note(e.id) { Ok(d) => d, Err(_) => continue } }),
+                mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary | mn_store::DocKind::Pdf => K::Note(if e.id == st.note && !self.blank { self.ed.doc.clone() } else { match st.col.load_note(e.id) { Ok(d) => d, Err(_) => continue } }),
                 mn_store::DocKind::Canvas => { let els: Vec<mn_store::Element> = match self.files.canvas.as_ref().filter(|cv| cv.id == e.id) { Some(cv) => cv.ordered().into_iter().cloned().collect(), None => match st.col.load_canvas(e.id) { Ok(c) => canvas::Canvas::new(e.id, c).ordered().into_iter().cloned().collect(), Err(_) => continue } };
                     for x in els.iter().filter(|x| x.kind == "note") { if let Some(id) = BlockId::parse(&x.record) { if let Ok(d) = st.col.load_note(id) { cards.insert(id, (title(id, ""), d)); } } }
                     K::Canvas(els) }
@@ -3482,7 +3496,7 @@ impl App {
                 if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             sidebar::Act::NewCanvas => self.new_entry(mn_store::DocKind::Canvas),
             sidebar::Act::Open(id) if self.guide.as_ref().is_some_and(|g| g.has(id)) => { if self.guide.as_ref().is_some_and(|g| g.folder != id) { self.guide_open(id); } }
-            sidebar::Act::Open(id) => { match self.sidebar.as_ref().and_then(|sb| sb.row(id)).map(|r| r.kind) { Some(mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary) => self.open_note(id), Some(mn_store::DocKind::Canvas) => self.open_canvas(id), _ => {} } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
+            sidebar::Act::Open(id) => { match self.sidebar.as_ref().and_then(|sb| sb.row(id)).map(|r| r.kind) { Some(mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary | mn_store::DocKind::Pdf) => self.open_note(id), Some(mn_store::DocKind::Canvas) => self.open_canvas(id), _ => {} } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             sidebar::Act::Fold(id) => { if let (Some(sb), Some(st)) = (self.sidebar.as_mut(), self.store.as_ref()) { sb.toggle_fold(id); sb.set_tree(&st.col); } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             sidebar::Act::NewNote => self.new_entry(mn_store::DocKind::Note), sidebar::Act::NewFolder => self.new_entry(mn_store::DocKind::Folder),
             sidebar::Act::Renamed(id, name) => self.rename_entry(id, &name) }
@@ -3611,7 +3625,7 @@ impl App {
                 let k = match key { Key::Named(NamedKey::PageDown) => "PageDown", Key::Named(NamedKey::PageUp) => "PageUp", Key::Named(NamedKey::ArrowDown) => "Down", Key::Named(NamedKey::ArrowUp) => "Up", Key::Named(NamedKey::ArrowRight) => "Right", Key::Named(NamedKey::ArrowLeft) => "Left", Key::Named(NamedKey::Home) => "Home", Key::Named(NamedKey::End) => "End", Key::Character(c) if c == " " => "Space", _ => "" };
                 if !cmd { if let Some(d) = self.files.deck.as_mut() { d.key(k); } } if let Some(g) = &self.gpu { g.window.request_redraw(); } return } }
         // the PDF studio (row 362): Escape leaves it, the keys that scroll scroll it, and NOTHING else reaches the note hidden under it (but Save, Reading, the window's own keys)
-        if self.files.studio.is_some() && !self.modal() && !self.ctx.is_open() {
+        if self.files.studio.is_some() && !self.modal() && !self.ctx.is_open() && !(self.files.studio.as_ref().is_some_and(|st| st.docked) && self.sidebar.as_ref().is_some_and(|sb| sb.typing())) {
             // find through the PDF (row 367d): Cmd+F opens its field; while it has the keys they are its own (Enter: the next place; Escape: it closes)
             if cmd && !alt && matches!(key, Key::Character(c) if c.to_lowercase() == "f") { if let (Some(st), Some(g)) = (self.files.studio.as_mut(), self.gpu.as_mut()) { st.find_open(&mut g.fonts); g.window.request_redraw(); } return }
             if cmd && !alt && matches!(key, Key::Character(c) if c.to_lowercase() == "g") { if let Some(st) = self.files.studio.as_mut() { st.find_step(!shift); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
@@ -3626,7 +3640,7 @@ impl App {
                 "a" => { if let Some(st) = self.files.studio.as_mut() { st.select_all(); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
                 _ => {} } } }
             if !self.reading && self.page_key(key) { if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
-            if matches!(key, Key::Named(NamedKey::Escape)) { if self.files.studio.as_ref().is_some_and(|st| st.sel.is_some() || st.find.is_some()) { if let Some(st) = self.files.studio.as_mut() { if st.sel.take().is_none() { st.find_close(); } } if let Some(g) = &self.gpu { g.window.request_redraw(); } return } self.studio_close(); return }
+            if matches!(key, Key::Named(NamedKey::Escape)) { if self.files.studio.as_ref().is_some_and(|st| st.sel.is_some() || st.find.is_some()) { if let Some(st) = self.files.studio.as_mut() { if st.sel.take().is_none() { st.find_close(); } } if let Some(g) = &self.gpu { g.window.request_redraw(); } return } if !self.files.studio.as_ref().is_some_and(|st| st.docked) { self.studio_close(); } return }
             if cmd { if let (Key::Character(c), Some(st)) = (key, self.files.studio.as_mut()) { let mid = (st.rect.center().x, st.rect.center().y); let did = match c.as_str() { "0" => { st.zoom_to(if st.picture { studio::Zoom::Whole } else { studio::Zoom::Width }); true } "9" => { st.zoom_to(studio::Zoom::Whole); true } "=" | "+" => { st.zoom_by(1.25, mid); true } "-" => { st.zoom_by(0.8, mid); true } _ => false }; if did { if let Some(g) = &self.gpu { g.window.request_redraw(); } return } } }
             let pass = cmd && matches!(key, Key::Character(c) if matches!(c.to_lowercase().as_str(), "s" | "r" | "q" | "w" | "o" | "/" | "z"));
             if !pass {
@@ -4215,7 +4229,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. } => if let Some(g) = &self.gpu {
                 let s = g.window.scale_factor();
                 if !self.ctx.is_open() && !self.modal() && self.files.studio.is_none() { let at = self.pointer; if let Some(d) = self.files.deck.as_mut().filter(|d| d.hit(at.0, at.1)) { let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y as f64 * 60.0 * s, MouseScrollDelta::PixelDelta(p) => p.y, _ => 0.0 }; if d.wheel(at.0, at.1, -dy, Instant::now()) { g.window.request_redraw(); } return } }
-                if !self.ctx.is_open() && !self.modal() { if let Some(st) = self.files.studio.as_mut() { let (dx, dy) = match delta { MouseScrollDelta::LineDelta(x, y) => (x as f64 * 60.0 * s, y as f64 * 60.0 * s), MouseScrollDelta::PixelDelta(p) => (p.x, p.y), _ => (0.0, 0.0) };
+                if !self.ctx.is_open() && !self.modal() { let at = self.pointer; if let Some(st) = self.files.studio.as_mut().filter(|st| !st.docked || st.area().contains(kurbo::Point::new(at.0, at.1))) { let (dx, dy) = match delta { MouseScrollDelta::LineDelta(x, y) => (x as f64 * 60.0 * s, y as f64 * 60.0 * s), MouseScrollDelta::PixelDelta(p) => (p.x, p.y), _ => (0.0, 0.0) };
                     if self.mods.1 { st.zoom_by((1.0 + dy / 300.0).clamp(0.5, 2.0), self.pointer); } else if self.mods.0 { st.wheel(-dy, 0.0); } else { st.wheel_at(self.pointer.0, self.pointer.1, -dx, -dy); } g.window.request_redraw(); return } }
                 if self.ctx.scrolls() { let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y as f64 * 60.0 * s, MouseScrollDelta::PixelDelta(p) => p.y, _ => 0.0 }; self.ctx.wheel(-dy); g.window.request_redraw(); return }
                 if let Some(w) = self.files.maps.as_mut() { let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y as f64 * 60.0 * s, MouseScrollDelta::PixelDelta(p) => p.y, _ => 0.0 }; w.wheel(-dy); g.window.request_redraw(); return }
@@ -4369,7 +4383,7 @@ impl ApplicationHandler for App {
                 if !self.ctx.is_open() && !self.pal.is_open() && !self.modal() && self.files.studio.is_none() { if let (Some(d), Some(g)) = (self.files.deck.as_mut(), self.gpu.as_mut()) { if d.hit(position.x, position.y) { let o = d.event(&e, &mut g.fonts, Instant::now()); self.deck_out(o); return } } }
                 if self.beside_event(&e) { return }
                 // a note's row pressed while a canvas is open may be dragged onto it: it becomes a card where it is let go (row 322, stage 2)
-                if state == ElementState::Pressed && !self.modal() && !self.ctx.is_open() && self.files.studio.is_none() { self.files.row_drag = self.sidebar.as_ref().filter(|sb| sb.rail.hit(position.x, position.y) && !sb.typing()).and_then(|sb| sb.id_at(position.x, position.y)).filter(|id| self.sidebar.as_ref().is_some_and(|sb| !sb.is_guide(*id))).map(|id| (id, (position.x, position.y), false)); }
+                if state == ElementState::Pressed && !self.modal() && !self.ctx.is_open() && self.files.studio.as_ref().is_none_or(|st| st.docked) { self.files.row_drag = self.sidebar.as_ref().filter(|sb| sb.rail.hit(position.x, position.y) && !sb.typing()).and_then(|sb| sb.id_at(position.x, position.y)).filter(|id| self.sidebar.as_ref().is_some_and(|sb| !sb.is_guide(*id))).map(|id| (id, (position.x, position.y), false)); }
                 if state == ElementState::Released { if let Some((id, _, moved)) = self.files.row_drag.take() { if moved { if let Some(sb) = self.sidebar.as_mut() { sb.pressed_row = None; sb.drop_row = None; sb.drop_line = None; }
                     let is_note = self.sidebar.as_ref().and_then(|sb| sb.row(id)).is_some_and(|r| r.kind == mn_store::DocKind::Note);
                     if let Some(cv) = self.files.canvas.as_mut().filter(|c| is_note && self.files.card.is_none() && c.rect.contains(kurbo::Point::new(position.x, position.y))) { cv.add_note(id, Some((position.x, position.y))); }

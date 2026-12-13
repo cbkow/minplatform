@@ -55,14 +55,17 @@ pub enum DocKind { Folder, Note, Canvas, /// a page written as HTML beside the c
     /// place lands on, and what a build from before this kind shows (to such a build it is a note).
     Page, /// a note written to sum up the others (canon row 654): read in the column beside the page, where its links are
     /// pressed, and never opened in the page itself. To a build from before this kind it is a note.
-    Summary }
+    Summary, /// a PDF as an entry of its own (canon row 655), shown in the page's place by the PDF's view. Its document is the
+    /// PDF's block - the file, the drawings on its pages - and after it the pages' words, a section a page: what Search
+    /// reads and a link to a place lands on. To a build from before this kind it is a note with a PDF in it.
+    Pdf }
 impl DocKind {
-    fn name(self) -> &'static str { match self { DocKind::Folder => "folder", DocKind::Note => "note", DocKind::Canvas => "canvas", DocKind::Page => "page", DocKind::Summary => "summary" } }
-    fn parse(s: &str) -> DocKind { match s { "folder" => DocKind::Folder, "canvas" => DocKind::Canvas, "page" => DocKind::Page, "summary" => DocKind::Summary, _ => DocKind::Note } }
+    fn name(self) -> &'static str { match self { DocKind::Folder => "folder", DocKind::Note => "note", DocKind::Canvas => "canvas", DocKind::Page => "page", DocKind::Summary => "summary", DocKind::Pdf => "pdf" } }
+    fn parse(s: &str) -> DocKind { match s { "folder" => DocKind::Folder, "canvas" => DocKind::Canvas, "page" => DocKind::Page, "summary" => DocKind::Summary, "pdf" => DocKind::Pdf, _ => DocKind::Note } }
     /// An entry with a note's document: a note, or a page (whose document is its words).
-    pub fn has_doc(self) -> bool { matches!(self, DocKind::Note | DocKind::Page | DocKind::Summary) }
+    pub fn has_doc(self) -> bool { matches!(self, DocKind::Note | DocKind::Page | DocKind::Summary | DocKind::Pdf) }
     /// An entry that is opened in the page's place (a summary is not: it has the column beside the page).
-    pub fn in_page(self) -> bool { matches!(self, DocKind::Note | DocKind::Page) }
+    pub fn in_page(self) -> bool { matches!(self, DocKind::Note | DocKind::Page | DocKind::Pdf) }
 }
 /// One entry of the collection's tree.
 #[derive(Clone, Debug, PartialEq, Eq)]

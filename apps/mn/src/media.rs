@@ -459,7 +459,7 @@ impl Places {
     }
     /// Any dropped file as a block record: a picture `min-image` reads is a picture; anything else is a file chip,
     /// referenced where it is (videos, PDFs and the preview formats get records of their own with their steps).
-    fn record(&self, path: &Path) -> Result<String, String> {
+    pub(crate) fn record(&self, path: &Path) -> Result<String, String> {
         // a folder: a chip that points at it (never copied)
         if path.is_dir() { return Ok(serde_json::json!({ "kind": "file", "dir": true, "src": self.reference(path), "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "ext": "" }).to_string()) }
         if !path.is_file() { return Err("it is not there".into()) }

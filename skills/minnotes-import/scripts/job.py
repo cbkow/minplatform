@@ -18,7 +18,7 @@ import json, os, re, shutil, subprocess, sys, time, urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-KINDS = {".xlsx", ".docx", ".ods", ".odt", ".rtf", ".md", ".csv", ".tsv", ".txt", ".html"}   # what minNotes imports
+KINDS = {".xlsx", ".docx", ".ods", ".odt", ".rtf", ".md", ".csv", ".tsv", ".txt", ".html", ".pdf"}   # what minNotes imports
 DECKS = {".pptx"}                                                                            # converted first (minNotes row 651)
 LATER = set()                                                                                # kept, not imported
 OPEN_LINE = re.compile(r"^(Open (slide \d+|the deck) in the browser|View (slide \d+|the deck))$")
@@ -40,7 +40,7 @@ def minnotes():
     best = None
     for d in walks.glob("b*/minNotes.app/Contents/MacOS/minNotes"):
         m = re.fullmatch(r"b(\d+)", d.parents[3].name)
-        if m and int(m.group(1)) >= 157 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
+        if m and int(m.group(1)) >= 158 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
     if best: return str(best[1])
     app = Path("/Applications/minNotes.app")
     if app.exists():
@@ -184,11 +184,12 @@ def numbered(job):
     """Every listed block of every note, numbered from 1 across the job, in reading order."""
     d = json.loads((Path(job["folder"]) / ".job" / "list.json").read_text()); out = []
     for n in d["notes"]:
-        slide = None   # in a deck's note: the slide a block is under
+        slide = None; unit = "slide"   # in a deck's or a PDF's entry: the slide or page a block is under
         for b in n["blocks"]:
-            m = re.match(r"Slide (\d+)\b", b.get("text", "")) if b["kind"] == "heading" else None
-            if m: slide = int(m.group(1))
-            if b.get("text", "").strip() and not OPEN_LINE.match(b["text"].strip()): out.append({"n": len(out) + 1, "note": n["title"], "note_link": n["link"], "slide": slide, **b})
+            m = re.match(r"(Slide|Page) (\d+)\b", b.get("text", "")) if b["kind"] == "heading" else None
+            if m: slide = int(m.group(2)); unit = m.group(1).lower()
+            if m and unit == "page": continue   # a PDF's "Page N" heading is ours, not the document's
+            if b.get("text", "").strip() and not OPEN_LINE.match(b["text"].strip()): out.append({"n": len(out) + 1, "note": n["title"], "note_link": n["link"], "slide": slide, "unit": unit, **b})
     return out
 
 
@@ -207,7 +208,7 @@ def lines(args):
     note = None
     for l in ls[a - 1:b]:
         if l["note"] != note: note = l["note"]; print(f"\n== {note}")
-        kind = f"row {l['row']}" if l["kind"] == "row" else f"slide {l['slide']}, {l['kind']}" if l.get("slide") else l["kind"]; h = hits(l["text"], flags)
+        kind = f"row {l['row']}" if l["kind"] == "row" else f"{l['unit']} {l['slide']}, {l['kind']}" if l.get("slide") else l["kind"]; h = hits(l["text"], flags)
         text = l["text"] if len(l["text"]) <= 600 else l["text"][:600] + " …"
         print(f"{l['n']} ({kind}){' [' + ', '.join(h) + ']' if h else ''} {text}")
 
@@ -231,10 +232,10 @@ def write(args):
         for n in sorted(set(a["lines"])): by.setdefault(ls[n]["note"], []).append(ls[n])
         for note, group in by.items():
             if len(group) > 8:      # a long run in one document: one line of links, not a page of them
-                out.append(f"- {esc(note)}: " + ", ".join(f"[{'row ' + str(l['row']) if l['kind'] == 'row' else 'slide ' + str(l['slide']) if l.get('slide') else esc(l['text'][:24])}]({l['link']})" for l in group))
+                out.append(f"- {esc(note)}: " + ", ".join(f"[{'row ' + str(l['row']) if l['kind'] == 'row' else l['unit'] + ' ' + str(l['slide']) if l.get('slide') else esc(l['text'][:24])}]({l['link']})" for l in group))
                 continue
             for l in group:
-                where = f", row {l['row']}" if l["kind"] == "row" else f", slide {l['slide']}" if l.get("slide") else ""
+                where = f", row {l['row']}" if l["kind"] == "row" else f", {l['unit']} {l['slide']}" if l.get("slide") else ""
                 words = l["text"] if len(l["text"]) <= 90 else l["text"][:90].rsplit(" ", 1)[0] + " …"
                 out.append(f"- [{esc(note)}{where}]({l['link']}): {esc(words)}")
         out.append("")

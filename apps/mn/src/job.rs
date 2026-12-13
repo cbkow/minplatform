@@ -54,7 +54,7 @@ fn listed(col: &Collection, notes: &[(BlockId, Option<(PathBuf, usize)>)]) -> Re
     Ok(out)
 }
 fn every_note(col: &Collection, parent: Option<BlockId>, out: &mut Vec<(BlockId, Option<(PathBuf, usize)>)>) -> Result<(), String> {
-    for e in col.list(parent).map_err(|e| e.to_string())? { match e.kind { DocKind::Note | DocKind::Page | DocKind::Summary => out.push((e.id, None)), DocKind::Folder => every_note(col, Some(e.id), out)?, _ => {} } }
+    for e in col.list(parent).map_err(|e| e.to_string())? { match e.kind { DocKind::Note | DocKind::Page | DocKind::Summary | DocKind::Pdf => out.push((e.id, None)), DocKind::Folder => every_note(col, Some(e.id), out)?, _ => {} } }
     Ok(())
 }
 
@@ -67,6 +67,13 @@ pub fn import(path: &Path, files: &[PathBuf]) -> Result<(Collection, Vec<(BlockI
     let places = crate::media::Places::at(Some(base.clone())).staged_in(base.join(crate::media::SIDE));
     let (mut made, mut failed) = (vec![], vec![]);
     for f in files {
+        // a PDF is an entry of its own kind (row 655): its block, then its pages' words
+        if f.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+            match pdf_doc(f, &places) { Ok(doc) => { let title = f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let id = col.create(None, DocKind::Pdf, &title).and_then(|id| col.save_note(id, &doc).map(|_| id)).map_err(|e| e.to_string())?; made.push((id, Some((f.clone(), 0)))); }
+                Err(e) => failed.push(format!("{}: {e}", f.display())) }
+            continue
+        }
         match crate::import::read(f, &places) {
             Err(e) => failed.push(format!("{}: {e}", f.display())),
             Ok(mut done) => {
@@ -83,6 +90,24 @@ pub fn import(path: &Path, files: &[PathBuf]) -> Result<(Collection, Vec<(BlockI
     Ok((col, made, failed))
 }
 
+/// A PDF entry's document: the PDF's block (the file referenced where it lies), then a section a page - "Page N" and
+/// the page's words, lines joined into paragraphs. A page without words (a scan, a picture) has no section.
+fn pdf_doc(path: &Path, places: &crate::media::Places) -> Result<mn_doc::Doc, String> {
+    use mn_doc::{Doc, Kind}; let record = places.record(path)?; let (pages, _, _) = crate::pdf::info(path)?;
+    let mut d = Doc::new(); let mut i = 0; let mut put = |d: &mut Doc, k: Kind, t: &str| { if d.insert(None, i, BlockId::new(), k, t).is_ok() { i += 1; } };
+    put(&mut d, Kind::Media { descriptor: record }, "");
+    for p in 0..pages.min(2000) {
+        let Ok(t) = crate::pdf::text(path, p) else { continue }; if t.chars.is_empty() { continue }
+        let words = t.words(0, t.chars.len() - 1); let mut paras: Vec<String> = vec![];
+        for line in words.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let fresh = paras.last().is_none_or(|l| l.ends_with(['.', '?', '!', ':']) || l.chars().count() < 40);
+            if fresh { paras.push(line.to_string()) } else if let Some(l) = paras.last_mut() { l.push(' '); l.push_str(line); } }
+        if paras.is_empty() { continue }
+        put(&mut d, Kind::Heading { level: 2 }, &format!("Page {}", p + 1));
+        for para in paras { put(&mut d, Kind::Paragraph, &para); }
+    }
+    Ok(d)
+}
 /// The command line's job, when it names one: `Some(exit code)`.
 pub fn run(args: &[String]) -> Option<i32> {
     let at = |k: &str| args.iter().position(|a| a == k);
