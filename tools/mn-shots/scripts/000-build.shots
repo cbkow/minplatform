@@ -39,7 +39,7 @@ move 700 500
 move 780 440
 up 800 420
 wait 0.3
-click 488 16
+click 520 16
 wait 0.3
 type Too dark in this corner
 key Enter
@@ -51,14 +51,14 @@ down 900 300
 move 1000 380
 up 1100 430
 wait 0.3
-click 488 16
+click 520 16
 wait 0.3
 type Hold the lantern glow two frames longer
 key Enter
 wait 0.5
 click 1010 724
 wait 0.6
-click 488 16
+click 520 16
 wait 0.3
 type Horizon drifts in the last second
 key Enter

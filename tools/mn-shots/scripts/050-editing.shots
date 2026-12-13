@@ -21,16 +21,16 @@ key Escape
 wait 0.6
 note Delivery specs
 wait 1
-wheel 700 400 590
+wheel 700 400 4000
 wait 0.6
-click 1166 99
+click 1166 200
 wait 0.6
 shot mn3-code-block-language 240 40 1040 520
 key Escape
 wait 0.6
 note Review - Reel 2
 wait 1
-click 600 125
+click 262 125
 wait 0.6
 key cmd+f
 wait 0.4

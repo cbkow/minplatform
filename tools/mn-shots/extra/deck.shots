@@ -1,0 +1,8 @@
+# collections.md: a deck entry. Its page is the system's web view, which the application's own picture does not hold:
+# `webshot` asks the system for the window's picture (title bar included - summary.sh cuts it off). No `shot` in this script.
+size 1280 800
+wait 1.5
+note Look deck
+wait 4
+webshot mn3-deck-entry
+quit

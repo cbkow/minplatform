@@ -1,7 +1,7 @@
 ---
 title: Collect Media & Packages
 permalink: /packages/
-nav_order: 13
+nav_order: 14
 ---
 
 # Collect Media & Packages

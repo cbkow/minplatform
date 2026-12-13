@@ -46,6 +46,7 @@ A file is told by its extension alone.
 | Word, OpenDocument text | `.docx` `.odt` | Headings, lists, formatting, links, pictures, tables with header rows and merged cells |
 | RTF, old Word | `.rtf` `.doc` | macOS only, through the system's converter |
 | Spreadsheet | `.xlsx` `.ods` | A table per sheet |
+| PDF | `.pdf` | An entry of its own, not a note; see [PDFs](#pdfs) |
 | Source code | 38 extensions, see below | One coloured code block |
 
 **Tables from CSV.** A `.csv` may be separated by commas, semicolons or
@@ -61,6 +62,14 @@ are read: one laid over an Excel sheet goes into the cell at its top left
 corner, one placed in a cell goes into that cell, and a floating picture
 of an OpenDocument sheet follows the table. A picture in a cell is shown
 at most 240 pixels wide.
+
+An Excel workbook keeps the looks of its cells: fills, text colours, bold
+and slanted words, column widths, merged cells and web links. A column
+whose cells have a dropdown becomes a choice column, with the dropdown's
+options in order; an option takes its colour from the sheet's rule for
+that value ("equal to", with a colour) when there is one. A dropdown that
+takes its options from a range of cells is not read. The note starts on
+light paper, as one imported from Word does.
 
 **Word documents.** Headings are read by style or outline level, lists by
 the kind of their numbering. A Word document that minNotes exported comes
@@ -132,11 +141,30 @@ In the Tidewater example, dropping `Call sheet.docx` on the
 **Production** folder makes a note **Call sheet** inside it, after
 **Look references**.
 
+## PDFs
+
+An imported PDF becomes an entry of the collection with a PDF icon, shown
+in the page's place; see
+[PDFs and decks](collections.md#pdfs-and-decks).
+
+- The file is copied into the collection's media folder, so the collection
+  can be moved with it.
+- The words of each page are kept with the entry, under the page's number.
+  Search finds them, and a link to a place can lead to a page. A PDF of
+  scans has no words to keep.
+- A PDF dropped on the sidebar is imported the same way. One dropped on
+  the page of a note is a block of that note.
+
+A presentation (PowerPoint, Google Slides) is not read by **File > Import…**:
+it is converted first, by the import assistant; see
+[Import with an Assistant](assistant.md).
+
 ## Other Files Dropped on the Sidebar
 
 Not everything dropped on the sidebar is a document to import.
 
-- **Pictures, videos, PDFs and any other files** become **one** new note,
+- **Pictures, videos and any other files** (a PDF is imported; see
+  [PDFs](#pdfs)) become **one** new note,
   named for the first file, with the files in it as blocks. Folders are
   not walked. The footer says "Made a note of" with the name or the
   number of files.

@@ -108,6 +108,10 @@ To read a PDF through, with every page in one scrolling column, choose
 **Open PDF** from its menu or press the page twice in quick succession; see
 [The Large View](#the-large-view).
 
+A PDF can also be an entry of the collection in its own right, with a row
+in the sidebar and no note around it; see
+[PDFs and decks](collections.md#pdfs-and-decks).
+
 ## Video
 
 A video block shows a still of the clip with its length in the corner.
@@ -251,9 +255,10 @@ exports. The picture or PDF file itself is never changed.
 
 ## The Large View
 
-A PDF or a picture can be shown across the whole window, over the page and
-the sidebar. It is the same block, only larger: the same file and the same
-drawings, and nothing new is stored.
+A PDF or a picture can be shown large, in the page's place. The sidebar
+stays, and a summary beside the page stays too, so a link pressed there
+still leads into the note. It is the same block, only larger: the same file
+and the same drawings, and nothing new is stored.
 
 ![A PDF in the large view, with the strip of small pages](images/mn3-large-view-pdf.png)
 
@@ -267,7 +272,8 @@ drawings, and nothing new is stored.
   from the canvas's menu; see [The Canvas](canvas.md).
 
 **To leave it**, press `Esc` or the **Back** button at the left of the
-view's head. The note is where you left it.
+view's head, or choose another entry in the sidebar. The note is where you
+left it.
 
 ### Pages
 
@@ -409,7 +415,7 @@ clip's own, apart from the note's.
 
 Review notes are not stored in the collection. They are kept beside the
 clip, in a `.qcview` folder, in QCView's own format. Open the same clip in
-[QCView](https://qcview.com) and you see the same notes and drawings;
+[QCView](https://qcview.app) and you see the same notes and drawings;
 notes written there show up in minNotes. Anyone who has the clip and that
 folder has the notes.
 

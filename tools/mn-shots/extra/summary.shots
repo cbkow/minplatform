@@ -1,0 +1,12 @@
+# collections.md: a summary beside the page, a PDF entry (run by summary.sh on its own collection)
+size 1280 800
+wait 1.5
+note Schedule
+wait 1.5
+move 900 600
+shot mn3-summary-beside
+note Delivery spec
+wait 3
+move 1000 700
+shot mn3-pdf-entry
+quit

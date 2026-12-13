@@ -230,6 +230,21 @@ chips and pictures) and as the tab-separated text a spreadsheet reads.
 - A column with a kind takes the value of the pasted text: a choice column
   picks the option of that name or gains a new one.
 
+A table pasted from a sheet (Google Sheets, Excel) keeps the fills of its
+cells, the colours of its text, bold and slanted words, the columns' widths
+and merged cells. A merged cell keeps its words in its first place; the
+places it covered are empty cells with its fill.
+
+After such a paste the footer makes two offers, each a line you press:
+
+- **Light paper for this note**, when the note is dark. Fills made for a
+  white sheet are drawn as they are on light paper and as tints on dark.
+  The offer stays for twenty seconds and is made once a note.
+- **Choice columns**, when columns of the pasted table read like dropdowns:
+  a few short values, each repeated. Pressing the line makes each such
+  column a choice column, its options in the colours their text had.
+  Undo takes it back.
+
 ## Deleting a table
 
 Select all of the table's rows and press `Delete`: with every row selected,

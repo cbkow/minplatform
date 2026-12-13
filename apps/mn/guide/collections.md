@@ -7,7 +7,8 @@ nav_order: 4
 # Collections, Notes & Folders
 
 A **collection** is one `.mnd` file. It holds **notes**, **folders** and
-**canvases**, listed as a tree in the sidebar. Keep the file on a local disk,
+**canvases**, and with them **summaries**, **PDFs** and **decks** as entries
+of their own, all listed as a tree in the sidebar. Keep the file on a local disk,
 a NAS share or a sync folder and open it from macOS or Windows.
 
 A window shows one collection at a time. Opening another collection, or
@@ -44,6 +45,8 @@ names the keys and a third way in: "New Collection… (Ctrl+Alt+N), Open…
 
 The sidebar lists the collection's tree. Each row is a note, a canvas or a
 folder; a canvas has a box icon, a folder a caret when it has something in it.
+A PDF, a deck and a summary each have an icon of their own; see
+[PDFs and decks](#pdfs-and-decks) and [Summaries](#summaries).
 
 - Click a note or a canvas to open it. Clicking a folder selects it and
   opens nothing.
@@ -197,19 +200,40 @@ their own set of tools.
 The **footer** under the page holds what acts on the note and the collection
 as wholes.
 
-![The footer: the sidebar button, the readout, and find, undo, redo and Save](images/mn3-footer.png)
+![The footer: the sidebar and Side Note buttons, the readout, and the pin, paper, find, undo, redo and Save](images/mn3-footer.png)
 
 - At the left end, the sidebar's button; it is lit while the sidebar is open.
+  Beside it, the Side Note button puts the summary beside the page away and
+  brings it back; see [Summaries](#summaries).
 - Next to it, the **readout**: where the collection stands. It reads "Saved",
   "1 note changed — not saved to the document", "Saving…", and so on (the
   full list is in [Saving & Shared Storage](saving.md)). Short notices also
   appear here for a few seconds, such as "Moved 2 blocks to “Kickoff” — Undo
   takes them back".
-- At the right end: Always on Top (the pin), reading (the book), find in
-  this note, undo, redo and Save. The pin is lit while the window is kept
-  on top; see [Always on Top](#always-on-top). The book is lit while the
-  window is in reading; see [Reading and Editing](#reading-and-editing).
+- At the right end: Always on Top (the pin), the note's paper (a sun or a
+  moon), find in this note, undo, redo and Save. The pin is lit while the
+  window is kept on top; see [Always on Top](#always-on-top). The paper
+  button is described under [Light and dark paper](#light-and-dark-paper).
   The Save button is lit while something is not saved to the document yet.
+
+The button for reading (the book) is the last one at the right end of the
+toolbar; see [Reading and Editing](#reading-and-editing).
+
+### Light and dark paper
+
+A note's page is dark or light. The interface around it stays dark.
+
+- The footer's sun button gives the open note light paper; on a light note
+  the button is a moon and gives dark paper back.
+  **View > Light Paper** does the same.
+- The paper is the note's own and is kept in the collection: everyone who
+  opens the collection sees the note on the same paper.
+- A note imported from Word, a spreadsheet, OpenDocument or RTF starts on
+  light paper. So does every new note while **View > New Notes on Light
+  Paper** is ticked.
+- Canvases stay dark.
+- A version of minNotes before 3.0.5 opens the collection and shows every
+  note dark; the choice is kept in the file.
 
 ### Hiding them
 
@@ -265,7 +289,7 @@ One switch serves the whole window:
 
 | Switch | macOS | Windows |
 |---|---|---|
-| The book button in the footer | | |
+| The book button at the right end of the toolbar | | |
 | **View > Reading Mode** | `Cmd+R` | `Ctrl+R` |
 
 The footer confirms with "Reading — the note cannot be changed" or
@@ -273,7 +297,8 @@ The footer confirms with "Reading — the note cannot be changed" or
 
 In reading:
 
-- There is no caret and nothing can be typed. The toolbar is put away.
+- There is no caret and nothing can be typed. The toolbar keeps the book
+  button alone, lit; its other tools are put away.
 - Blocks show no grip, tables no handles, and a picture no outline or
   resize corners.
 - You can still select and copy text, find in the note, search the
@@ -303,6 +328,64 @@ In reading:
 The sidebar is not part of reading: you can make, rename and delete
 entries there in either state.
 
+## PDFs and decks
+
+A PDF or a deck can be an entry of the collection, beside the notes. Its row
+has its own icon, and selecting it shows the document where a note would be.
+The sidebar stays, and so does a summary beside the page.
+
+![A PDF entry open beside a summary](images/mn3-pdf-entry.png)
+
+- **A PDF** opens in the PDF's view: every page in one scrolling column,
+  with the strip of small pages, zoom, find, text you can select and copy,
+  and the drawing tools. It is the view described in
+  [The Large View](media.md#the-large-view), without a way back: you leave
+  it by choosing another entry. Make one with **File > Import…** or by
+  dropping a PDF on the sidebar; see [Import](import.md).
+- **A deck** is a presentation converted to web pages, shown live: its
+  animated pictures move and its text can be selected. At the left is a strip
+  of small slides; click one to go to it. The keys are in
+  [Keyboard Shortcuts](shortcuts.md#a-deck). **Open in Browser**, at the
+  right of the view's head, opens the same pages in your browser. Decks are
+  made by the import assistant; see [Import with an Assistant](assistant.md).
+
+![A deck entry with its strip of small slides, beside a summary](images/mn3-deck-entry.png)
+
+The words of a PDF's pages and of a deck's slides are kept with the entry.
+Searching the collection finds them, and a link to a place can lead to a
+page or a slide.
+
+A PDF dropped on the page of a note is still a block of that note; see
+[Media & Drawing](media.md#pdfs).
+
+## Summaries
+
+A summary is a note written to sum up the others: a list of what the
+documents ask for, each line a link to the place it came from. It is read
+in a column **beside the page**, between the sidebar and the page, so that
+the summary and the document it points into are seen together.
+
+![A summary beside the Schedule note](images/mn3-summary-beside.png)
+
+- Click a summary's row to show it beside the page. It never opens in the
+  page itself.
+- Press a link in the summary to open its place in the page: a paragraph
+  of a note, a row of a table, a page of a PDF, a slide of a deck. The
+  summary stays where it is.
+- Drag the line at the column's right edge to change its width. The X at
+  its head puts it away; so do **View > Side Note** (`Cmd+4` / `Ctrl+4`)
+  and the Side Note button in the footer, and each brings it back.
+- A summary's row has a list icon in blue, and a mark at its end while it
+  is shown.
+- The column is for reading. To change a summary, right-click its row and
+  choose **Make Regular Note**, edit it as any note, then choose
+  **Make Summary** on the same row.
+- Any note can be made a summary with **Make Summary**. A regular note
+  cannot be shown beside the page.
+
+Summaries are usually written by the import assistant; see
+[Import with an Assistant](assistant.md).
+
 ## Files dropped on the sidebar or the first window
 
 Dropping files on the sidebar brings them into the collection. (A file
@@ -313,7 +396,8 @@ instead; see [Media & Files](media.md).)
 |---|---|
 | A collection (`.mnd`) or a package (`.mnpkg`) | It is opened, with the usual question about unsaved changes. Other files in the same drop are left, and the footer says so. One made by minNotes 2 is offered its import; see [Coming from minNotes 2](from-2.md) |
 | Documents that **File > Import…** reads (Markdown, HTML, Word and so on) | Each becomes a new note, as an import does; see [Import](import.md) |
-| Any other files (pictures, videos, PDFs, anything else) | One new note, named for the first file, with the files in it as blocks |
+| A PDF | An entry of its own, shown in the page's place; see [PDFs and decks](#pdfs-and-decks) |
+| Any other files (pictures, videos, anything else) | One new note, named for the first file, with the files in it as blocks |
 
 Where the new notes go depends on the row you drop on: into a folder, beside
 a note or canvas, or at the top level when you drop on the empty part of the

@@ -1,7 +1,7 @@
 ---
 title: Keyboard Shortcuts
 permalink: /shortcuts/
-nav_order: 14
+nav_order: 15
 ---
 
 # Keyboard Shortcuts
@@ -50,6 +50,8 @@ Click a row first, so that the tree has the keys.
 | Show or hide the footer | `Cmd+3` | `Ctrl+3` |
 | Always on Top on / off | `Option+Cmd+T` | `Ctrl+Alt+T` |
 | Reading mode on / off | `Cmd+R` | `Ctrl+R` |
+| Put the summary beside the page away / bring it back | `Cmd+4` | `Ctrl+4` |
+| Back to where a link to a place was pressed | `Option+Cmd+[` | `Ctrl+Alt+[` |
 | Open the User Guide's Keyboard Shortcuts page | `Cmd+/` | `Ctrl+/` |
 | In a dialog: its first button (Cancel, where there is one) | `Esc` | `Esc` |
 | Close an open menu or palette | `Esc` | `Esc` |
@@ -203,6 +205,28 @@ After **Open PDF** or **Open Image**; see
 
 The drawing tools' keys below work here too, in editing. `Esc` then steps
 back one thing at a time: the stroke, a picked stroke, the tool, the view.
+
+A PDF that is an entry of the collection has the same keys, except that
+`Esc` does not leave it.
+
+## A deck
+
+With a deck's entry open; see
+[PDFs and decks](collections.md#pdfs-and-decks). After a click inside a
+slide the keys are the page's own until you click the strip or the head.
+
+| Action | macOS | Windows |
+|---|---|---|
+| Next slide | `Down`, `Right`, `Page Down` or `Space` | `Down`, `Right`, `Page Down` or `Space` |
+| Slide before | `Up`, `Left` or `Page Up` | `Up`, `Left` or `Page Up` |
+| First / last slide | `Home` / `End` | `Home` / `End` |
+| Fit the view's width | `Cmd+0` | `Ctrl+0` |
+| A whole slide in the view | `Cmd+9` | `Ctrl+9` |
+| Zoom in / out | `Cmd+=` / `Cmd+-` | `Ctrl+=` / `Ctrl+-` |
+| Find through the slides' words | `Cmd+F` | `Ctrl+F` |
+| Next slide found | `Enter` or `Cmd+G` | `Enter` or `Ctrl+G` |
+| Slide before | `Shift+Enter` or `Shift+Cmd+G` | `Shift+Enter` or `Ctrl+Shift+G` |
+| Close the find field | `Esc` | `Esc` |
 
 ## Drawing
 

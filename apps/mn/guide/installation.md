@@ -85,7 +85,7 @@ A package is not opened as it is. minNotes asks for a folder, unpacks the
 package into it and opens the unpacked collection. See
 [Collect Media & Packages](packages.md).
 
-[QCView](https://qcview.com) 3.0.3 and later hands minNotes two more things:
+[QCView](https://qcview.app) 3.0.3 and later hands minNotes two more things:
 
 - **Export to minNotes…** gives a place for a collection and a clip. minNotes
   opens that collection, or makes it when nothing is there, adds a note with

@@ -1,6 +1,6 @@
 ---
-title: Home
-permalink: /
+title: Overview
+permalink: /manual/
 nav_order: 1
 ---
 
@@ -23,9 +23,11 @@ meantime.
 
 ### Collections, notes and folders
 One `.mnd` file holds the whole tree. Make notes, folders and canvases in the
-sidebar, rename them, and search the collection from the sidebar's field. See [Collections, Notes & Folders](collections.md).
+sidebar, rename them, and search the collection from the sidebar's field. A
+PDF or a deck can be an entry of its own, and a summary is read beside the
+page with links into the documents. See [Collections, Notes & Folders](collections.md).
 
-### Saving that suits shared storage
+### Saving on shared storage
 Every edit is kept on your machine at once. **Save** publishes your work to
 the document; if someone else saved since you opened it, the two versions are
 merged block by block, and a paragraph you both changed is kept twice instead
@@ -42,7 +44,7 @@ columns.
 ### Media and review
 Pictures, videos, PDFs and files sit in the note as blocks. A video plays in
 its block; you write notes on frames and draw on them, and those notes are
-shared with [QCView](https://qcview.com). A PDF is paged in its block, its
+shared with [QCView](https://qcview.app). A PDF is paged in its block, its
 text can be selected, and you can draw on its pages. See
 [Media & Drawing](media.md).
 
@@ -53,7 +55,9 @@ collection's own notes as cards, with frames, a pen and shapes. See
 
 ### Import and export
 Import Markdown, web pages, text, source code, CSV and TSV, Word, Excel and
-OpenDocument files as notes. Export a note as HTML, Markdown, Word or PDF,
+OpenDocument files as notes, and PDFs as entries. An assistant can bring
+documents from Google Drive, decks included, and write a summary of what
+they ask for; see [Import with an Assistant](assistant.md). Export a note as HTML, Markdown, Word or PDF,
 and a canvas as HTML or a PNG poster. See [Import](import.md) and
 [Export](export.md).
 

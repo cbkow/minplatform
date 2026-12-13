@@ -11,8 +11,8 @@ blocks, dividers, tables, columns, pictures and other media. You type as in
 any text editor; the blocks are what you select, move and copy as wholes.
 
 To type, the window must be in **editing**. A collection you open starts in
-reading, where nothing can be typed and the toolbar is put away: press
-`Cmd+R` / `Ctrl+R`, or the book button in the footer, to edit. See
+reading, where nothing can be typed and the toolbar keeps one button: press
+`Cmd+R` / `Ctrl+R`, or that book button at the toolbar's right end, to edit. See
 [Reading and Editing](collections.md#reading-and-editing).
 
 Formatting has two ways in, and they give the same result: the toolbar and
@@ -43,6 +43,10 @@ when what it stands for is on at the caret. From left to right:
 While a video block, a picture or PDF block, or a canvas is current, the
 toolbar shows that thing's drawing tools instead; see [Media & Files](media.md)
 and [The Canvas](canvas.md). Undo, redo, find and Save are in the footer.
+
+Headings are set in a serif face, Geist Serif; everything else is in Geist.
+The serif has one weight, so bold or slanted words inside a heading are set
+in Geist.
 
 ## Markdown as you type
 
@@ -156,6 +160,25 @@ or makes a new link.
 - Right-click a link for **Open Link**, **Copy Link**, **Edit Link…** and
   **Remove Link**.
 - Links work in headings too; there are none in code blocks.
+
+### Links to a place in the collection
+
+A link can lead to a note of the same collection, or to one block of a note.
+
+- Put the caret in a block, or select the block, and choose
+  **Edit > Copy Link to Block**; the block's menu has it too. With no block
+  to name, the link is to the note.
+- Paste the link into any note. Pasted alone it becomes a link under the
+  block's first words; pasted over a selection it links the selection.
+- `Cmd`-click / `Ctrl`-click the link (a plain click in reading) to open its
+  note. The block is brought into view and marked for a moment.
+- **View > Back** (`Option+Cmd+[` / `Ctrl+Alt+[`) returns to the note and
+  the place the link was pressed in.
+- A block that was moved is still found. One that was deleted is looked for
+  by its first words, and the footer says so; the footer also says when
+  nothing was found.
+- In an exported file such a link leads nowhere: it means something only
+  inside minNotes.
 
 ## Chips
 
