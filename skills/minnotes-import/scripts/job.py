@@ -185,7 +185,9 @@ def run_minnotes(a):
 
 def deck_tools():
     """The converter and the folder its packages are installed in (once, with their scripts off)."""
-    conv = Path(os.environ.get("DECK_HTML", HERE.parents[2] / "tools" / "deck-html")) / "convert.mjs"
+    # (a copy of the skill installed on its own carries the converter in its folder, as `deck-html/`; in the repository it is `tools/deck-html`)
+    beside = HERE.parent / "deck-html"
+    conv = Path(os.environ.get("DECK_HTML", beside if beside.exists() else HERE.parents[2] / "tools" / "deck-html")) / "convert.mjs"
     if not conv.exists(): die(f"The deck converter was not found at {conv}. Set DECK_HTML to the folder that holds convert.mjs.")
     if not shutil.which("node") or not shutil.which("npm"): die("Decks need Node (node and npm) installed.")
     tools = Path(os.environ.get("DECK_TOOLS", Path.home() / ".cache" / "minnotes-import" / "deck-tools"))
