@@ -119,7 +119,7 @@ impl Grid {
                     let was = self.sel.is_selected(i) && !mods.shift && !mods.cmd;
                     if !was && self.sel.click(i, mods) { out.push(ViewEvent::SelectionChanged); }
                     if !mods.shift && !mods.cmd { self.press = Some((i, x, y, was)); }
-                    if self.dbl.press(i, (x, y), now, self.scale) && !mods.shift && !mods.cmd { out.push(ViewEvent::Activated(i)); }
+                    if self.dbl.press(i, (x, y), now, self.scale) && !mods.shift && !mods.cmd { self.press = None; out.push(ViewEvent::Activated(i)); }   // (as the table: a press that activates is over)
                 }
                 (Some(i), Button::Secondary) => { if !self.sel.is_selected(i) && self.sel.select_only(i) { out.push(ViewEvent::SelectionChanged); } out.push(ViewEvent::ContextMenu(Some(i), (x, y))); }
                 (None, Button::Primary) => { self.dbl.forget(); if !mods.shift && !mods.cmd && self.sel.clear() { out.push(ViewEvent::SelectionChanged); } }

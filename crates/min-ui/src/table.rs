@@ -182,7 +182,9 @@ impl Table {
                                 let was = self.sel.is_selected(i) && !mods.shift && !mods.cmd;
                                 if !was && self.sel.click(i, mods) { out.push(ViewEvent::SelectionChanged); }
                                 if !mods.shift && !mods.cmd { self.press = Some((i, x, y, was)); }
-                                if self.dbl.press(i, (x, y), now, self.scale) && !mods.shift && !mods.cmd { out.push(ViewEvent::Activated(i)); }
+                                // (a press that ACTIVATES is over: what follows it - the row's folder gone into, a preview over the list - may keep
+                                // the release from us, and a press left standing would choose a row or begin a drag nobody asked for)
+                                if self.dbl.press(i, (x, y), now, self.scale) && !mods.shift && !mods.cmd { self.press = None; out.push(ViewEvent::Activated(i)); }
                             }
                         }
                         (Some(i), Button::Secondary) => { if !self.sel.is_selected(i) && self.sel.select_only(i) { out.push(ViewEvent::SelectionChanged); } out.push(ViewEvent::ContextMenu(Some(i), (x, y))); }
@@ -299,6 +301,19 @@ mod tests {
     fn key(k: Key) -> KeyEvent { KeyEvent { key: k, text: None, shift: false, cmd: false } }
     const NONE: Mods = Mods { shift: false, cmd: false };
 
+    /// A double click ACTIVATES its row, and with that its press is over: the owner may never hand us the release (a
+    /// preview opens over the list, the row's folder is gone into) - a move then begins no drag, a release chooses nothing.
+    #[test]
+    fn a_press_that_activates_leaves_nothing_standing() {
+        let src = Rows(vec![("a", 0, false, false), ("b", 0, false, false), ("c", 0, false, false)]); let mut t = table(3); let now = Instant::now();
+        let (down, up) = (Event::Down { x: 40.0, y: 24.0 + 36.0, button: Button::Primary }, Event::Up { x: 40.0, y: 24.0 + 36.0, button: Button::Primary });
+        t.event(&down, &src, NONE, now); t.event(&up, &src, NONE, now);
+        let (out, _) = t.event(&down, &src, NONE, now + std::time::Duration::from_millis(120)); assert!(out.iter().any(|e| matches!(e, ViewEvent::Activated(_))), "{out:?}");
+        // (the release never comes; the list is another one by now)
+        t.sel.reset(); t.sel.resize(3);
+        let (out, _) = t.event(&Event::Move { x: 140.0, y: 24.0 + 90.0 }, &src, NONE, now); assert!(!out.iter().any(|e| matches!(e, ViewEvent::DragStart(_))), "no drag with no button held: {out:?}");
+        let (out, _) = t.event(&up, &src, NONE, now); assert!(out.is_empty(), "{out:?}"); assert_eq!(t.sel.iter().count(), 0, "nothing of the new list is chosen");
+    }
     #[test]
     fn the_first_column_takes_what_the_others_leave() {
         let (w, m) = ([0.0, 150.0, 80.0, 140.0], [120.0, 60.0, 50.0, 60.0]);

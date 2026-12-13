@@ -195,8 +195,11 @@ impl App {
             Out::PasteFiles { mv } => { if self.clipboard.is_none() { self.clipboard = arboard::Clipboard::new().ok(); }
                 let list = self.clipboard.as_mut().and_then(|cb| cb.get().file_list().ok()).unwrap_or_default();
                 // files that were CUT here (and are still what the clipboard holds) are moved by a paste, once
-                let was_cut = self.cut.as_ref().is_some_and(|c| *c == list); if was_cut { self.cut = None; crate::pane::set_cut(&[]); }
-                if let Some(w) = self.windows.get_mut(&id) { w.ui.paste_files(list, mv || was_cut); w.window.request_redraw(); } }
+                // (the clipboard may spell a path its own way - a mapped drive comes back as its share: the items are compared, not the spellings)
+                let same = |a: &[PathBuf], b: &[PathBuf]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y || matches!((std::fs::canonicalize(x), std::fs::canonicalize(y)), (Ok(p), Ok(q)) if p == q));
+                let was_cut = self.cut.as_ref().is_some_and(|c| same(c, &list));
+                // (the cut is spent only when the paste is taken: one that the window could not take leaves it as it was)
+                if let Some(w) = self.windows.get_mut(&id) { let taken = w.ui.paste_files(list, mv || was_cut); w.window.request_redraw(); if taken && was_cut { self.cut = None; crate::pane::set_cut(&[]); for w in self.windows.values() { w.window.request_redraw(); } } } }
             Out::FieldCopy { cut } => { if self.clipboard.is_none() { self.clipboard = arboard::Clipboard::new().ok(); }
                 if let (Some(cb), Some(w)) = (self.clipboard.as_mut(), self.windows.get_mut(&id)) { if let Some(text) = w.ui.copy(cut) { let _ = cb.set_text(text); } w.window.request_redraw(); } }
             Out::CopyText(text) => { if self.clipboard.is_none() { self.clipboard = arboard::Clipboard::new().ok(); } if let Some(cb) = self.clipboard.as_mut() { let _ = cb.set_text(text); } }

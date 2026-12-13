@@ -176,6 +176,13 @@ impl Model {
     pub fn set_filter(&mut self, text: &str) { self.filter = text.to_lowercase(); }
     /// The entry of the folder in view with this name.
     pub fn find_top(&self, name: &str) -> Option<u32> { self.top.iter().copied().find(|id| &*self.nodes[*id as usize].name == name) }
+    /// The entries of the folder in view with these names - ALL of them, however many (a choice of thirty thousand comes
+    /// back whole after a refresh): one pass over the folder, not one for every name.
+    pub fn find_tops(&self, names: &[String]) -> Vec<u32> {
+        if names.len() < 8 { return names.iter().filter_map(|n| self.find_top(n)).collect() }
+        let want: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+        self.top.iter().copied().filter(|id| want.contains(&*self.nodes[*id as usize].name)).collect()
+    }
     /// The entry called `name` in `parent` ([`TOP`]: the folder in view), as far as it is read.
     pub fn find_in(&self, parent: u32, name: &str) -> Option<u32> { if parent == TOP { self.find_top(name) } else { self.opened.get(&parent)?.children.iter().copied().find(|id| &*self.nodes[*id as usize].name == name) } }
     /// The entry of `parent` whose name is `name` but for the case of its letters (a volume that does not tell them apart).

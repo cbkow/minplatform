@@ -207,6 +207,9 @@ pub mod win {
     /// The shell's menu for `paths` (all in ONE folder), tracked at `at` (screen pixels). Ok: the verb of the row
     /// that was chosen and invoked ("" for one without a name), or none when nothing was chosen; "rename" is not invoked.
     unsafe fn show(owner: HWND, at: POINT, paths: &[PathBuf]) -> windows::core::Result<Option<String>> { unsafe {
+        // (ONE folder: what is found below a folder may lie in several, and an item bound to another's folder is a
+        // different file of the same name there, or none - those of the first one's folder are taken, the rest left out)
+        let paths: Vec<&PathBuf> = paths.iter().filter(|p| p.parent() == paths[0].parent()).collect();
         let mut abs = Pidls(vec![]);
         for p in paths { let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut(); let wide: Vec<u16> = shell_path(p).encode_utf16().chain(Some(0)).collect(); SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None)?; abs.0.push(pidl); }
         let folder: IShellFolder = SHBindToParent(abs.0[0], None)?;

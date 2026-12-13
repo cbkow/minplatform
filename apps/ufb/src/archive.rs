@@ -53,6 +53,10 @@ impl Sink<'_> {
         let parts: Vec<&str> = name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
         if parts.is_empty() { return None }
         if name.starts_with('/') || name.starts_with('\\') || parts.iter().any(|p| *p == ".." || p.contains(':') || p.chars().any(|c| c.is_control())) { self.skipped += 1; return None }
+        // NOTHING is written through a link the archive brought: its text can read as "inside" and lead out all the same
+        // (`d/l -> ..`, then `d/l2 -> l/..` - each passes a look at its words, the second ends above the folder)
+        let mut at = self.root.clone();
+        for part in &parts[..parts.len() - 1] { at.push(part); if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) { self.skipped += 1; return None } }
         self.tops.insert(parts[0].to_string());
         Some(parts.iter().fold(self.root.clone(), |p, part| p.join(part)))
     }
@@ -85,7 +89,9 @@ impl Sink<'_> {
     fn link(&mut self, name: &str, target: &str) {
         let Some(p) = self.place(name) else { return };
         let inside = { let t = Path::new(target); !t.is_absolute() && !target.contains(':') && { let mut at: Vec<Component> = p.parent().unwrap_or(&self.root).strip_prefix(&self.root).map(|r| r.components().collect()).unwrap_or_default(); let mut ok = true;
-            for c in t.components() { match c { Component::ParentDir => if at.pop().is_none() { ok = false; break }, Component::Normal(_) => at.push(c), Component::CurDir => {} _ => { ok = false; break } } } ok } };
+            // (and it does not lead THROUGH another link: where that one ends its words do not say)
+            let through = |at: &[Component]| std::fs::symlink_metadata(at.iter().fold(self.root.clone(), |p, c| p.join(c))).is_ok_and(|m| m.file_type().is_symlink());
+            for c in t.components() { if !at.is_empty() && through(&at) { ok = false; break } match c { Component::ParentDir => if at.pop().is_none() { ok = false; break }, Component::Normal(_) => at.push(c), Component::CurDir => {} _ => { ok = false; break } } } ok } };
         if !inside { self.skipped += 1; return }
         #[cfg(unix)] { if let Some(up) = p.parent() { let _ = std::fs::create_dir_all(up); } if std::os::unix::fs::symlink(target, &p).is_err() { self.skipped += 1; } }
         #[cfg(not(unix))] { self.skipped += 1; }
@@ -308,6 +314,24 @@ mod tests {
         // called off: nothing is left
         let stop = AtomicBool::new(true); assert_eq!(extract(&z, None, &stop, &mut say), Err(Fail::Stopped)); assert_eq!(compress(&[t.0.join("shots")], &stop, &mut say), Err(Fail::Stopped));
         assert!(!names(&t.0).iter().any(|n| n.contains("ufb-partial") || n == "Archive 3" || n == "shots.zip"));
+    }
+    /// Links that each read as "inside" and together lead out: nothing is written through a link, and a link is not
+    /// made that leads through another.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_of_links_does_not_lead_out_of_the_folder() {
+        use zip::write::SimpleFileOptions;
+        let t = Temp::new("arc-links"); t.dir("in");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(t.0.join("in/x.zip")).unwrap()); let o = SimpleFileOptions::default();
+        z.add_symlink("d/l", "..", o).unwrap(); z.add_symlink("d/l2", "l/..", o).unwrap(); z.add_symlink("d/l3", "l2/..", o).unwrap();
+        for n in ["d/l/through.txt", "d/l2/evil.txt", "d/l3/evil3.txt", "d/fine.txt"] { z.start_file(n, o).unwrap(); z.write_all(b"x").unwrap(); }
+        z.finish().unwrap();
+        let x = extract(&t.0.join("in/x.zip"), None, &go(), &mut |_, _| {}).unwrap();
+        assert_eq!(x.made, t.0.join("in/d")); assert!(x.made.join("fine.txt").is_file());
+        assert!(!t.0.join("in/evil.txt").exists() && !t.0.join("evil.txt").exists() && !t.0.join("evil3.txt").exists() && !t.0.join("in/evil3.txt").exists() && !t.0.join("in/through.txt").exists(), "nothing landed outside");
+        assert!(std::fs::symlink_metadata(x.made.join("l")).is_ok_and(|m| m.file_type().is_symlink()), "a link that stays inside is made");
+        assert!(!std::fs::symlink_metadata(x.made.join("l2")).is_ok_and(|m| m.file_type().is_symlink()), "one that leads through another link is not");
+        assert!(x.skipped >= 3);
     }
     #[test]
     fn a_path_that_leads_outside_is_left_out() {

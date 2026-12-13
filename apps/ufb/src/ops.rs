@@ -75,6 +75,10 @@ pub enum Op {
     Undo,
     /// What was undone last is done again (row 527).
     Redo,
+    /// Undo and Redo of ONE entry of their lists, by its number: what was the newest when the key was pressed. (The
+    /// engine takes one operation after another: an Undo pressed while a long copy ran used to wait for it - and then
+    /// undid THAT copy, the newest by then, not what the menu had named.) An entry that is gone: nothing is done.
+    UndoOf(u64), RedoOf(u64),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { NewFolder, Rename, Duplicate, Trash, Delete, Undo, Copy, Move, NewJob, AddItem, Extract, Compress, Transcode, NewLink, NewNote, NewStamped }
@@ -109,6 +113,8 @@ pub struct Report {
     pub password: Option<(PathBuf, bool)>,
     /// something to say that is no failure (entries of an archive that were left out)
     pub notice: Option<String>,
+    /// a copy or a move that ended at a question answered "Stop" (or that nobody was there to answer): not all of it was done
+    pub stopped: bool,
 }
 
 /// (size, modification time) of what a copy made: undo leaves an item alone that is not as it was made.
@@ -170,6 +176,17 @@ fn name_of(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_
 
 // ---------------------------------------------------------------- the system's routines
 
+/// Windows: a path as the system's own copy and rename take it at ANY length - whole, with backslashes, in the long
+/// form (`\\?\C:\...`, `\\?\UNC\server\share\...`). In the plain form they stop at 260 characters, which a render's
+/// folders pass easily: the folder was listed and measured (those calls lengthen a path themselves) and then one
+/// file in it "did not exist".
+#[cfg(windows)]
+fn long(p: &Path) -> windows::core::HSTRING {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().replace('/', "\\");
+    let s = if abs.starts_with("\\\\?\\") || abs.starts_with("\\\\.\\") { abs } else if let Some(unc) = abs.strip_prefix("\\\\") { format!("\\\\?\\UNC\\{unc}") } else { format!("\\\\?\\{abs}") };
+    windows::core::HSTRING::from(s)
+}
+
 /// `from` takes the name `to` ONLY if nothing has it: the system refuses otherwise (no look-then-act).
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")] {
@@ -182,10 +199,25 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         Err(e)
     }
     #[cfg(windows)] {
-        use windows::core::HSTRING; use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
-        unsafe { MoveFileExW(&HSTRING::from(from.as_os_str()), &HSTRING::from(to.as_os_str()), MOVE_FILE_FLAGS(0)) }.map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xffff))
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+        unsafe { MoveFileExW(&long(from), &long(to), MOVE_FILE_FLAGS(0)) }.map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xffff))
     }
     #[cfg(not(any(target_os = "macos", windows)))] { if std::fs::symlink_metadata(to).is_ok() { return Err(std::io::ErrorKind::AlreadyExists.into()) } std::fs::rename(from, to) }
+}
+
+/// The two names are ONE item (a volume that does not tell the case of letters apart shows it under both).
+fn same_item(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)] { use std::os::unix::fs::MetadataExt; match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) { (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(), _ => false } }
+    #[cfg(not(unix))] { match (std::fs::canonicalize(a), std::fs::canonicalize(b)) { (Ok(x), Ok(y)) => x == y, _ => false } }
+}
+/// A rename that changes only the CASE of the name's letters. On a volume that does not tell them apart the new
+/// name "is taken" by the item itself, and it is renamed all the same; on one that does, another item may truly
+/// have the name - and is never replaced (it was, before: `Plate.exr` renamed to `plate.exr` took that file's place).
+pub fn rename_case(from: &Path, to: &Path) -> std::io::Result<()> {
+    match rename_no_replace(from, to) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && same_item(from, to) => std::fs::rename(from, to),
+        r => r,
+    }
 }
 
 /// What a copy is told while it runs; set `cancel` to stop it (the partial file is removed).
@@ -216,14 +248,14 @@ fn copy_file(src: &Path, dst: &Path, pr: &mut Progress) -> std::io::Result<()> {
         }
     }
     #[cfg(windows)] {
-        use windows::core::HSTRING; use windows::Win32::Storage::FileSystem::{CopyFileExW, COPYFILE_FLAGS};
+        use windows::Win32::Storage::FileSystem::{CopyFileExW, COPYFILE_FLAGS};
         unsafe extern "system" fn routine(_total: i64, done: i64, _st: i64, _sd: i64, _n: u32, _why: windows::Win32::Storage::FileSystem::LPPROGRESS_ROUTINE_CALLBACK_REASON, _s: windows::Win32::Foundation::HANDLE, _d: windows::Win32::Foundation::HANDLE, ctx: *const std::ffi::c_void) -> windows::Win32::Storage::FileSystem::COPYPROGRESSROUTINE_PROGRESS {
             use windows::Win32::Storage::FileSystem::COPYPROGRESSROUTINE_PROGRESS as P;
             let pr = unsafe { &mut *(ctx as *mut Progress) }; if pr.cancel.load(Ordering::Relaxed) { return P(1) }   // PROGRESS_CANCEL
             (pr.bytes)(done.max(0) as u64); P(0)   // PROGRESS_CONTINUE
         }
         // COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK
-        let r = unsafe { CopyFileExW(&HSTRING::from(src.as_os_str()), &HSTRING::from(dst.as_os_str()), Some(routine), Some(pr as *mut Progress as *const std::ffi::c_void), None, COPYFILE_FLAGS(0x1 | 0x800)) };
+        let r = unsafe { CopyFileExW(&long(src), &long(dst), Some(routine), Some(pr as *mut Progress as *const std::ffi::c_void), None, COPYFILE_FLAGS(0x1 | 0x800)) };
         r.map_err(|e| if pr.cancel.load(Ordering::Relaxed) { std::io::ErrorKind::Interrupted.into() } else { std::io::Error::from_raw_os_error(e.code().0 & 0xffff) })
     }
     #[cfg(not(any(target_os = "macos", windows)))] { if pr.cancel.load(Ordering::Relaxed) { return Err(std::io::ErrorKind::Interrupted.into()) } if std::fs::symlink_metadata(dst).is_ok() { return Err(std::io::ErrorKind::AlreadyExists.into()) } let n = std::fs::copy(src, dst)?; (pr.bytes)(n); Ok(()) }
@@ -235,7 +267,17 @@ fn copy_dir_meta(src: &Path, dst: &Path) {
     #[cfg(not(target_os = "macos"))] { if let (Ok(m), Ok(f)) = (std::fs::metadata(src), std::fs::File::open(dst)) { if let Ok(t) = m.modified() { let _ = f.set_modified(t); } } }
 }
 /// The name a file has while its copy is not whole.
-fn partial(dst: &Path) -> PathBuf { dst.with_file_name(format!(".{}.ufb-partial", name_of(dst))) }
+/// (A name near the longest a volume takes - 255 - has no room for what is put around it: it is cut, and told
+/// apart by a number made of the whole name.)
+fn partial(dst: &Path) -> PathBuf { beside(dst, "ufb-partial") }
+/// A name of our own beside `dst`: `.<its name>.<tag>`.
+fn beside(dst: &Path, tag: &str) -> PathBuf {
+    let name = name_of(dst);
+    if name.len() <= 200 { return dst.with_file_name(format!(".{name}.{tag}")) }
+    let mut cut = 160; while !name.is_char_boundary(cut) { cut -= 1; }
+    let sum = name.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    dst.with_file_name(format!(".{}.{sum:016x}.{tag}", &name[..cut]))
+}
 
 /// Copy a file, a link or a whole folder to `dst`, which must not exist. A file appears under its name only when it
 /// is whole. On failure or cancel what this call made is removed again (it made all of it: `dst` was free).
@@ -284,7 +326,9 @@ fn trash(path: &Path) -> Result<Option<PathBuf>, Option<String>> {
         let s = path.to_string_lossy().replace('/', "\\"); let s = s.strip_prefix("\\\\?\\").unwrap_or(&s).to_string();
         // A share has NO Recycle Bin: asked to "delete, undo allowed" there the shell deletes for good - and we told it
         // to ask nothing. So it is not asked at all: the window asks the owner first (row 468, point 3).
-        if s.starts_with("\\\\") || win_remote_drive(&s) { return Err(None) }
+        // And the same wherever the bin would not take it: a removable drive has none, a drive's bin can be switched off,
+        // an item can be larger than its bin - there too the shell deletes for good, and says it succeeded.
+        if s.starts_with("\\\\") || win_no_bin(&s, path) { return Err(None) }
         let since = std::time::SystemTime::now();
         let from: Vec<u16> = s.encode_utf16().chain([0, 0]).collect();
         let mut op = SHFILEOPSTRUCTW { wFunc: 3, pFrom: windows::core::PCWSTR(from.as_ptr()), fFlags: 0x4 | 0x10 | 0x40 | 0x400, ..Default::default() };
@@ -321,10 +365,27 @@ impl Run<'_> {
     /// The first name of the kind `name_of(n)` that nothing in `dir` has.
     fn free(dir: &Path, make: impl Fn(usize) -> String, from: usize) -> PathBuf { (from..100_000).map(|n| dir.join(make(n))).find(|p| std::fs::symlink_metadata(p).is_err()).unwrap_or_else(|| dir.join(make(0))) }
 
+    /// What is at `target` makes room for the new one, which is WHOLE beside it under `staged` (it was the other way
+    /// round before: the old one went first, and a copy that then failed or was called off left neither). To the Trash
+    /// where there is one - Undo brings it back; where there is none a file takes a file's place in one step, and
+    /// anything else is removed at this moment and no sooner. Should the last step fail, what made room comes back.
+    fn put_in_place(&mut self, staged: &Path, target: &Path) -> std::io::Result<()> {
+        let over = match trash(target) {
+            Ok(Some(at)) => { self.replaced.push((target.to_path_buf(), at)); false }
+            Ok(None) => false,
+            Err(None) => { let (tm, nm) = (std::fs::symlink_metadata(target)?, std::fs::symlink_metadata(staged)?);
+                if tm.is_dir() { std::fs::remove_dir_all(target)?; false } else if nm.is_dir() { std::fs::remove_file(target)?; false } else { true } }
+            Err(Some(why)) => return Err(std::io::Error::other(why)),
+        };
+        let r = if over { std::fs::rename(staged, target) } else { rename_no_replace(staged, target) };
+        if r.is_err() { if let Some((orig, at)) = self.replaced.last().filter(|(o, _)| o == target).cloned() { if rename_no_replace(&at, &orig).is_ok() { restored(&at); forget_recycled(&at); self.replaced.pop(); } } }
+        r
+    }
+
     /// One item into `dir`. `top`: it is one of those asked for (not something inside a folder being merged).
     fn item(&mut self, src: &Path, dir: &Path, top: bool) -> std::io::Result<()> {
         if self.cancel.load(Ordering::Relaxed) { return Err(std::io::ErrorKind::Interrupted.into()) }
-        let name = name_of(src); let sm = std::fs::symlink_metadata(src)?; let mut target = dir.join(&name); let mut in_place = false;
+        let name = name_of(src); let sm = std::fs::symlink_metadata(src)?; let mut target = dir.join(&name); let mut replace = false;
         let here = src.parent().is_some_and(|p| p == dir);
         // into the folder it is already in: a move is nothing; a copy is a duplicate, under the system's name for one
         if here { if self.mv { return Ok(()) } target = Self::free(dir, |n| copy_name(&name, sm.is_dir(), n), 1); }
@@ -343,16 +404,21 @@ impl Run<'_> {
                 Choice::Stop => { self.stopped = true; return Ok(()) }
                 Choice::Skip => { let (mut n, mut b) = (0, 0); measure(src, self.cancel, &mut n, &mut b); self.items.0 += n; self.bytes.0 += b; return Ok(()) }
                 Choice::KeepBoth => target = Self::free(dir, |n| keep_both_name(&name, sm.is_dir(), n), 2),
-                // what is replaced goes to the Trash where there is one (Undo brings it back); where there is none the
-                // new one takes its place only when it is whole
-                Choice::Replace => match trash(&target) { Ok(Some(at)) => self.replaced.push((target.clone(), at)), Ok(None) => {} Err(None) => in_place = true, Err(Some(why)) => return Err(std::io::Error::other(why)) },
+                // what is replaced makes room only when the new one is WHOLE beside it ([`Run::put_in_place`])
+                Choice::Replace => replace = true,
             }
         }
         self.say(&name, 0);
         let (mut n, mut size) = (0, 0); measure(src, self.cancel, &mut n, &mut size);
+        // (replacing: the new one is brought beside the old one under a name of our own first; a leftover of that name is ours)
+        let staged = replace.then(|| beside(&target, "ufb-new"));
+        if let Some(st) = &staged { if let Ok(m) = std::fs::symlink_metadata(st) { let _ = if m.is_dir() { std::fs::remove_dir_all(st) } else { std::fs::remove_file(st) }; } }
         if self.mv {
             // a move on one volume is a rename
-            let direct = if in_place { std::fs::rename(src, &target) } else { rename_no_replace(src, &target) };
+            let direct = match &staged {
+                Some(st) => match rename_no_replace(src, st) { Ok(()) => self.put_in_place(st, &target).inspect_err(|_| { let _ = rename_no_replace(st, src); }), e => e },
+                None => rename_no_replace(src, &target),
+            };
             match direct {
                 Ok(()) => { self.moved.push((src.to_path_buf(), target.clone())); self.items.0 += n; self.bytes.0 += size; self.note(dir); if let Some(p) = src.parent() { self.note(p); } if top { self.made.push(target); } return Ok(()) }
                 Err(e) if other_volume(&e) => {}
@@ -365,13 +431,8 @@ impl Run<'_> {
         let mut bytes = |file_done: u64| { if file_done < last { within += last; } last = file_done;   // (a folder's files come one after another)
             if told.elapsed() >= std::time::Duration::from_millis(60) { told = std::time::Instant::now(); *status.lock().unwrap() = Some(Status { label: label.clone(), items, bytes: (base + within + file_done, total), current: cur.clone() }); } };
         let mut pr = Progress { cancel: self.cancel, bytes: &mut bytes };
-        if in_place {
-            // no Trash on this volume: a file takes a file's place in one step, once whole; anything else is cleared away first
-            let tm = std::fs::symlink_metadata(&target)?;
-            if sm.is_file() && tm.is_file() { let part = partial(&target); let _ = std::fs::remove_file(&part);
-                let r = copy_file(src, &part, &mut pr).and_then(|_| std::fs::rename(&part, &target)); if r.is_err() { let _ = std::fs::remove_file(&part); } r?; }
-            else { if tm.is_dir() { std::fs::remove_dir_all(&target)?; } else { std::fs::remove_file(&target)?; } copy_tree(src, &target, &mut pr)?; }
-        } else { copy_tree(src, &target, &mut pr)?; }
+        copy_tree(src, staged.as_deref().unwrap_or(&target), &mut pr)?;
+        if let Some(st) = &staged { if let Err(e) = self.put_in_place(st, &target) { let _ = if sm.is_dir() { std::fs::remove_dir_all(st) } else { std::fs::remove_file(st) }; return Err(e) } }
         self.items.0 += n; self.bytes.0 += size; self.note(dir);
         if self.mv { if sm.is_dir() { std::fs::remove_dir_all(src)?; } else { std::fs::remove_file(src)?; } self.moved.push((src.to_path_buf(), target.clone())); if let Some(p) = src.parent() { self.note(p); } }
         else if let Some(s) = stamp(&target) { self.copied.push((target.clone(), s)); }
@@ -380,12 +441,25 @@ impl Run<'_> {
     }
 }
 
-/// Windows: the letter is a share's (it has no Recycle Bin).
+/// Windows: the Recycle Bin would not take this item - its drive is not a fixed disk (a share, a removable drive: no
+/// bin), the drive's bin is switched off ("Don't move files to the Recycle Bin"), or the item is larger than the bin
+/// is allowed to grow. The shell keeps these per volume under the user's key, by the volume's name.
 #[cfg(windows)]
-fn win_remote_drive(path: &str) -> bool {
+fn win_no_bin(path: &str, item: &Path) -> bool {
+    use windows::core::PCWSTR; use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW}; use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     let b = path.as_bytes(); if b.len() < 2 || b[1] != b':' { return false }
     let root: Vec<u16> = format!("{}\\", &path[..2]).encode_utf16().chain(Some(0)).collect();
-    unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) == 4 }   // DRIVE_REMOTE
+    if unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } != 3 { return true }   // DRIVE_FIXED
+    let mut vol = [0u16; 64]; if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut vol) }.is_err() { return false }
+    let vol = String::from_utf16_lossy(&vol[..vol.iter().position(|c| *c == 0).unwrap_or(0)]);   // \\?\Volume{...}\
+    let Some(guid) = vol.find('{').zip(vol.find('}')).map(|(a, z)| &vol[a..=z]) else { return false };
+    let key: Vec<u16> = format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{guid}").encode_utf16().chain(Some(0)).collect();
+    let read = |name: &str| -> Option<u32> { let n: Vec<u16> = name.encode_utf16().chain(Some(0)).collect(); let (mut v, mut len) = (0u32, 4u32);
+        unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut std::ffi::c_void), Some(&mut len)) }.is_ok().then_some(v) };
+    if read("NukeOnDelete") == Some(1) { return true }
+    // (its size in megabytes; the item is measured only when there is a limit to hold it against)
+    if let Some(mb) = read("MaxCapacity") { let (mut n, mut bytes) = (0, 0); measure(item, &AtomicBool::new(false), &mut n, &mut bytes); if bytes > mb as u64 * 1024 * 1024 { return true } }
+    false
 }
 /// Windows: where the Recycle Bin put what was just deleted from `orig` - so that Undo can bring it back. The bin
 /// keeps, for every item, a small `$I...` file that names where it came from, beside the item itself (`$R...`): the
@@ -418,8 +492,9 @@ fn forget_recycled(at: &Path) { #[cfg(windows)] { if let Some(name) = at.file_na
 
 /// The engine's own state: the guard, and what can be undone (the newest last).
 pub struct Engine { pub guard: Guard, /// what can be undone, each with the operation that made it (none: something another worker made)
-    undo: Vec<(Record, Option<Op>)>, /// what was undone and can be done again, the newest last; a new operation empties it
-    redo: Vec<Op>, running: Option<Op> }
+    undo: Vec<(u64, Record, Option<Op>)>, /// what was undone and can be done again, the newest last; a new operation empties it
+    redo: Vec<(u64, Op)>, running: Option<Op>, /// the entries' numbers; how many records were ever made
+    next: u64, made: u64 }
 /// An operation's name as the Edit menu says it after "Redo".
 /// The names a stamped folder tries, in order: the stamp, then the stamp with a letter (1.4.2's `find_available_path`).
 pub fn stamped_names(base: &str) -> Vec<String> { std::iter::once(base.to_string()).chain(('a'..='z').map(|c| format!("{base}{c}"))).collect() }
@@ -429,14 +504,19 @@ pub fn dated_folder_name(dir: &Path, label: &str) -> Result<String, String> {
     let folders: Vec<String> = std::fs::read_dir(dir).map_err(|e| format!("{}: {}", dir.display(), plain(&e)))?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     ufb_projtype::dated_name(&folders, &crate::jobview::today(), label)
 }
-fn op_name(op: &Op) -> &'static str { match op { Op::NewFolder { .. } | Op::NewStamped { .. } | Op::NewDated { .. } => "New Folder", Op::Rename { .. } | Op::RenameMany { .. } => "Rename", Op::Duplicate { .. } | Op::DuplicateSequence { .. } => "Duplicate", Op::Trash { .. } => "Move to Trash", Op::Delete { .. } => "Delete", Op::Transfer { mv, .. } => if *mv { "Move" } else { "Copy" }, Op::NewJob { .. } => "New Job", Op::AddItem { .. } => "Add Item", Op::NewLink { .. } => "New Web Link", Op::NewNote { .. } => "New minNote", Op::Note { .. } | Op::Undo | Op::Redo => "" } }
+fn op_name(op: &Op) -> &'static str { match op { Op::NewFolder { .. } | Op::NewStamped { .. } | Op::NewDated { .. } => "New Folder", Op::Rename { .. } | Op::RenameMany { .. } => "Rename", Op::Duplicate { .. } | Op::DuplicateSequence { .. } => "Duplicate", Op::Trash { .. } => "Move to Trash", Op::Delete { .. } => "Delete", Op::Transfer { mv, .. } => if *mv { "Move" } else { "Copy" }, Op::NewJob { .. } => "New Job", Op::AddItem { .. } => "Add Item", Op::NewLink { .. } => "New Web Link", Op::NewNote { .. } => "New minNote", Op::Note { .. } | Op::Undo | Op::Redo | Op::UndoOf(_) | Op::RedoOf(_) => "" } }
 impl Engine {
-    pub fn new(guard: Guard) -> Engine { Engine { guard, undo: vec![], redo: vec![], running: None } }
+    pub fn new(guard: Guard) -> Engine { Engine { guard, undo: vec![], redo: vec![], running: None, next: 1, made: 0 } }
     /// What Undo would undo, as the Edit menu names it.
-    pub fn undo_label(&self) -> Option<String> { self.undo.last().map(|r| r.0.label()) }
+    #[cfg(test)]
+    pub fn undo_label(&self) -> Option<String> { self.undo.last().map(|r| r.1.label()) }
+    /// Both lists as the menus need them: each entry's number and name, the newest last.
+    pub fn undo_list(&self) -> Vec<(u64, String)> { self.undo.iter().map(|r| (r.0, r.1.label())).collect() }
+    pub fn redo_list(&self) -> Vec<(u64, String)> { self.redo.iter().map(|r| (r.0, op_name(&r.1).to_string())).collect() }
     /// What Redo would do again.
-    pub fn redo_label(&self) -> Option<String> { self.redo.last().map(|op| op_name(op).to_string()) }
-    fn done(&mut self, r: Record) { self.undo.push((r, self.running.clone())); if self.undo.len() > 200 { self.undo.remove(0); } }
+    #[cfg(test)]
+    pub fn redo_label(&self) -> Option<String> { self.redo.last().map(|r| op_name(&r.1).to_string()) }
+    fn done(&mut self, r: Record) { let id = self.next; self.next += 1; self.made += 1; self.undo.push((id, r, self.running.clone())); if self.undo.len() > 200 { self.undo.remove(0); } }
 
     /// An operation that asks nobody (a name that is taken stops it) and tells nobody how it stands.
     #[cfg(test)]
@@ -445,9 +525,12 @@ impl Engine {
     /// again about a name that is taken; it is undone again by Undo). Whatever is done anew empties what could be redone.
     pub fn run_with(&mut self, op: Op, ctl: &mut Ctl) -> Report {
         match op {
-            Op::Undo => self.run_op(Op::Undo, ctl),
-            Op::Redo => { let Some(again) = self.redo.pop() else { return Report { kind: Some(Kind::Undo), ..Default::default() } }; self.running = Some(again.clone()); self.run_op(again, ctl) }
-            op => { self.running = if matches!(op, Op::Note { .. }) { None } else { Some(op.clone()) }; let before = self.undo.len(); let rep = self.run_op(op, ctl); if self.undo.len() != before { self.redo.clear(); } rep }
+            Op::Undo | Op::UndoOf(_) => self.run_op(op, ctl),
+            Op::Redo | Op::RedoOf(_) => {
+                let at = match op { Op::RedoOf(id) => self.redo.iter().position(|r| r.0 == id), _ => self.redo.len().checked_sub(1) };
+                let Some((_, again)) = at.map(|i| self.redo.remove(i)) else { return Report { kind: Some(Kind::Undo), ..Default::default() } }; self.running = Some(again.clone()); self.run_op(again, ctl) }
+            // (counted, not measured by the list's length: a full list - 200 - drops its oldest for every new one and stays as long)
+            op => { self.running = if matches!(op, Op::Note { .. }) { None } else { Some(op.clone()) }; let before = self.made; let rep = self.run_op(op, ctl); if self.made != before { self.redo.clear(); } rep }
         }
     }
     fn run_op(&mut self, op: Op, ctl: &mut Ctl) -> Report {
@@ -479,13 +562,13 @@ impl Engine {
                     if let Err(e) = self.guard.check(path).and_then(|_| self.guard.check(&to)) { rep.error = Some(e); return rep }
                     let key = to.to_string_lossy().to_lowercase(); if seen.contains(&key) { rep.error = Some(format!("Two of them would be called \u{201c}{name}\u{201d}.")); return rep } seen.push(key);
                     let same = old.to_lowercase() == name.to_lowercase();
-                    if !same && std::fs::symlink_metadata(&to).is_ok() { rep.error = Some(taken(name)); return rep }
+                    if std::fs::symlink_metadata(&to).is_ok() && !(same && same_item(path, &to)) { rep.error = Some(taken(name)); return rep }
                     plan.push((path.clone(), to, same));
                 }
                 let mut done: Vec<(PathBuf, PathBuf)> = vec![];
                 for (from, to, same) in plan {
                     if cancel.load(Ordering::Relaxed) { break }
-                    match if same { std::fs::rename(&from, &to) } else { rename_no_replace(&from, &to) } {
+                    match if same { rename_case(&from, &to) } else { rename_no_replace(&from, &to) } {
                         Ok(()) => done.push((from, to)),
                         // one will not: those already renamed are given their names back - all of them, or none
                         Err(e) => { for (a, b) in done.drain(..).rev() { let _ = rename_no_replace(&b, &a); } rep.error = Some(if e.kind() == std::io::ErrorKind::AlreadyExists { taken(&name_of(&to)) } else { format!("\u{201c}{}\u{201d} could not be renamed: {}. Nothing was renamed.", name_of(&from), plain(&e)) }); return rep }
@@ -503,7 +586,7 @@ impl Engine {
                 if let Err(e) = self.guard.check(&path).and_then(|_| self.guard.check(&to)) { rep.error = Some(e); return rep }
                 // only the case of its letters changes: on a volume that does not tell them apart the name IS its own
                 let same = old.to_lowercase() == name.to_lowercase();
-                let r = if same { std::fs::rename(&path, &to) } else { rename_no_replace(&path, &to) };
+                let r = if same { rename_case(&path, &to) } else { rename_no_replace(&path, &to) };
                 match r {
                     Ok(()) => { rep.changed.extend(path.parent().map(Path::to_path_buf)); rep.made.push(to.clone()); rep.moved.push((path.clone(), to.clone())); self.done(Record::Rename { from: path, to }); }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => rep.error = Some(taken(&name)),
@@ -620,8 +703,9 @@ impl Engine {
                 rep
             }
             Op::Note { made, label } => { self.done(Record::Result { path: made, label }); Report::default() }
-            Op::Undo => self.undo_last(),
-            Op::Redo => Report::default(),   // (taken in `run_with`)
+            Op::Undo => { let last = self.undo.pop(); self.undo_one(last) }
+            Op::UndoOf(id) => { let one = self.undo.iter().position(|r| r.0 == id).map(|i| self.undo.remove(i)); self.undo_one(one) }
+            Op::Redo | Op::RedoOf(_) => Report::default(),   // (taken in `run_with`)
         }
     }
 
@@ -644,15 +728,15 @@ impl Engine {
             if run.stopped || run.cancel.load(Ordering::Relaxed) { break }
             if let Err(e) = run.item(p, &dest, true) { if e.kind() != std::io::ErrorKind::Interrupted { rep.error = Some(format!("\u{201c}{}\u{201d} could not be {}: {}.", name_of(p), if mv { "moved" } else { "copied" }, plain(&e))); } break }
         }
-        *ctl.status.lock().unwrap() = None;
+        *ctl.status.lock().unwrap() = None; rep.stopped = run.stopped;
         rep.changed = run.changed; rep.made = run.made; if mv { rep.moved = run.moved.clone(); }
         if !(run.copied.is_empty() && run.moved.is_empty() && run.replaced.is_empty()) { self.done(Record::Transfer { mv, copied: run.copied, moved: run.moved, replaced: run.replaced }); }
         rep
     }
 
-    fn undo_last(&mut self) -> Report {
+    fn undo_one(&mut self, one: Option<(u64, Record, Option<Op>)>) -> Report {
         let mut rep = Report { kind: Some(Kind::Undo), ..Default::default() };
-        let Some((rec, again)) = self.undo.pop() else { return rep };
+        let Some((_, rec, again)) = one else { return rep };
         let note = |rep: &mut Report, dir: Option<&Path>| { if let Some(d) = dir { if !rep.changed.iter().any(|c| c == d) { rep.changed.push(d.to_path_buf()); } } };
         match rec {
             // the folder goes to the Trash, whatever came into it since: nothing is deleted by an undo
@@ -694,7 +778,7 @@ impl Engine {
                 if left > 0 { rep.error = Some(if left == 1 { "One item could not be put back: its name is taken, or it is no longer in the Trash.".into() } else { format!("{left} items could not be put back: their names are taken, or they are no longer in the Trash.") }); } }
         }
         // (what was taken back whole can be done again)
-        if let (Some(op), None) = (again, &rep.error) { self.redo.push(op); if self.redo.len() > 200 { self.redo.remove(0); } }
+        if let (Some(op), None) = (again, &rep.error) { let id = self.next; self.next += 1; self.redo.push((id, op)); if self.redo.len() > 200 { self.redo.remove(0); } }
         rep
     }
 }
@@ -709,8 +793,9 @@ fn restored(at: &Path) { #[cfg(test)] tests::TRASHED.with(|t| t.borrow_mut().ret
 /// A question the engine waits on: asked of the window that started the operation.
 #[derive(Debug)]
 pub struct Question { pub id: u64, pub origin: u64, pub conflict: Conflict }
-struct Shared { redo: Arc<Mutex<Option<String>>>, tx: Sender<(u64, Op, Option<(u64, Arc<AtomicBool>)>)>, /// the flag of the operation that runs now
-    current: Arc<Mutex<Arc<AtomicBool>>>, undo: Arc<Mutex<Option<String>>>, guard: Guard, ports: Arc<Mutex<Vec<(u64, crate::lister::Port)>>>,
+struct Shared { redo: Arc<Mutex<Vec<(u64, String)>>>, /// entries an Undo or a Redo that waits its turn has already taken
+    claimed: Arc<Mutex<Vec<u64>>>, tx: Sender<(u64, Op, Option<(u64, Arc<AtomicBool>)>)>, /// the flag of the operation that runs now
+    current: Arc<Mutex<Arc<AtomicBool>>>, undo: Arc<Mutex<Vec<(u64, String)>>>, guard: Guard, ports: Arc<Mutex<Vec<(u64, crate::lister::Port)>>>,
     /// the running operation: how it stands, how it is called off; what waits behind it (what the status bar says of each)
     status: Arc<Mutex<Option<Status>>>, waiting: Arc<Mutex<Vec<String>>>,
     /// the answers to the engine's questions; the question that is open (its number, the window asked)
@@ -721,13 +806,13 @@ fn label_of(op: &Op) -> String {
     // (one item is said by its name: the tasks' panel shows several of these under one another)
     let what = |paths: &[PathBuf]| if paths.len() == 1 { format!("\u{201c}{}\u{201d}", name_of(&paths[0])) } else { format!("{} items", paths.len()) };
     match op { Op::NewFolder { .. } | Op::NewStamped { .. } | Op::NewDated { .. } => "New folder".into(), Op::Rename { .. } => "Rename".into(), Op::RenameMany { pairs } => format!("Rename {} items", pairs.len()), Op::Duplicate { paths } => format!("Duplicate {}", what(paths)), Op::DuplicateSequence { frames } => format!("Duplicate a sequence of {} frames", frames.len()), Op::Trash { paths } => format!("Move {} to the Trash", what(paths)), Op::Delete { paths } => format!("Delete {}", what(paths)),
-        Op::Transfer { paths, dest, mv } => format!("{} {} to \u{201c}{}\u{201d}", if *mv { "Move" } else { "Copy" }, what(paths), name_of(dest)), Op::Note { .. } => "Note".into(), Op::NewJob { .. } => "New job".into(), Op::AddItem { name, .. } => format!("Add \u{201c}{name}\u{201d}"), Op::NewLink { .. } => "New web link".into(), Op::NewNote { .. } => "New minNote".into(), Op::Undo => "Undo".into(), Op::Redo => "Redo".into() }
+        Op::Transfer { paths, dest, mv } => format!("{} {} to \u{201c}{}\u{201d}", if *mv { "Move" } else { "Copy" }, what(paths), name_of(dest)), Op::Note { .. } => "Note".into(), Op::NewJob { .. } => "New job".into(), Op::AddItem { name, .. } => format!("Add \u{201c}{name}\u{201d}"), Op::NewLink { .. } => "New web link".into(), Op::NewNote { .. } => "New minNote".into(), Op::Undo | Op::UndoOf(_) => "Undo".into(), Op::Redo | Op::RedoOf(_) => "Redo".into() }
 }
 
 /// Start the engine's thread. `roots`: the folders this build may change things in.
 pub fn init(roots: &[PathBuf]) {
     let (tx, rx) = channel::<(u64, Op, Option<(u64, Arc<AtomicBool>)>)>(); let (answers, answered) = channel::<(u64, Choice, bool)>();
-    let undo = Arc::new(Mutex::new(None)); let redo: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None)); let rd = redo.clone(); let ports: Arc<Mutex<Vec<(u64, crate::lister::Port)>>> = Arc::new(Mutex::new(vec![])); let guard = if crate::identity::belt() { Guard::new(roots) } else { Guard::none() };
+    let undo: Arc<Mutex<Vec<(u64, String)>>> = Arc::new(Mutex::new(vec![])); let redo: Arc<Mutex<Vec<(u64, String)>>> = Arc::new(Mutex::new(vec![])); let rd = redo.clone(); let claimed: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(vec![])); let cl = claimed.clone(); let ports: Arc<Mutex<Vec<(u64, crate::lister::Port)>>> = Arc::new(Mutex::new(vec![])); let guard = if crate::identity::belt() { Guard::new(roots) } else { Guard::none() };
     let (status, current, waiting, open) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))), Arc::new(Mutex::new(Vec::<String>::new())), Arc::new(Mutex::new(None)));
     let (u, p, g, st, cur, wa, op) = (undo.clone(), ports.clone(), guard.clone(), status.clone(), current.clone(), waiting.clone(), open.clone());
     let _ = std::thread::Builder::new().name("ufb-ops".into()).spawn(move || {
@@ -740,28 +825,42 @@ pub fn init(roots: &[PathBuf]) {
             *cur.lock().unwrap() = ca.clone(); if let Some((id, _)) = &task { crate::tasks::start(*id); }
             // a question goes to the window that asked for the operation, and the engine waits: for its answer, for the
             // operation being called off, or for that window to be gone
+            let nobody = std::cell::Cell::new(false);
             let mut ask = |c: &Conflict| -> (Choice, bool) {
                 let id = next; next += 1; *op.lock().unwrap() = Some((id, origin));
                 let q = Arc::new(Question { id, origin, conflict: c.clone() }); let mut sent = false;
                 for (w, port) in p.lock().unwrap().iter() { if *w == origin { port.send(crate::lister::Msg::Ask(q.clone())); sent = true; } }
-                let mut got = (Choice::Stop, false);
+                let mut got = (Choice::Stop, false); if !sent { nobody.set(true); }
                 while sent { match answered.recv_timeout(std::time::Duration::from_millis(100)) { Ok((a, choice, all)) if a == id => { got = (choice, all); break } Ok(_) => {} Err(_) => if ca.load(Ordering::Relaxed) { break } } }
                 *op.lock().unwrap() = None; got
             };
-            let mut rep = engine.run_with(job, &mut Ctl { cancel: &ca, status: &st, ask: &mut ask }); rep.origin = origin; *u.lock().unwrap() = engine.undo_label(); *rd.lock().unwrap() = engine.redo_label(); *st.lock().unwrap() = None;
+            let took = match &job { Op::UndoOf(id) | Op::RedoOf(id) => Some(*id), _ => None };
+            let mut rep = engine.run_with(job, &mut Ctl { cancel: &ca, status: &st, ask: &mut ask }); rep.origin = origin; *u.lock().unwrap() = engine.undo_list(); *rd.lock().unwrap() = engine.redo_list(); *st.lock().unwrap() = None;
+            if let Some(id) = took { cl.lock().unwrap().retain(|c| *c != id); }
+            // what ended at a question is not "done": stopped by the answer - or, with the window that asked for it closed,
+            // by there being nobody to ask, and then it says so (it used to end as "Done" with most of it not copied)
+            if rep.stopped && rep.error.is_none() { if nobody.get() { rep.error = Some("It stopped at a name that is already taken: the window it was started from is closed, and there was nobody to ask. What was done stays done.".into()); } else { ca.store(true, Ordering::Relaxed); } }
             if let Some((id, _)) = &task { crate::tasks::finish(*id, match &rep.error { Some(e) => Err(e.clone()), None => Ok(None) }); }
             // every window hears of it (a folder may be shown in several)
             let rep = Arc::new(rep); for (_, port) in p.lock().unwrap().iter() { port.send(crate::lister::Msg::Op(rep.clone())); }
         }
     });
-    let _ = SHARED.set(Shared { redo, tx, current, undo, guard, ports, status, waiting, answers, open });
+    let _ = SHARED.set(Shared { redo, claimed, tx, current, undo, guard, ports, status, waiting, answers, open });
 }
 /// A window's port: it hears of every operation from now on, and is asked the questions of its own.
 pub fn subscribe(window: u64, port: crate::lister::Port) { if let Some(s) = SHARED.get() { s.ports.lock().unwrap().push((window, port)); } }
 /// A window is gone: a question that waits on it is answered "stop".
 pub fn unsubscribe(window: u64) { if let Some(s) = SHARED.get() { s.ports.lock().unwrap().retain(|(w, _)| *w != window); if let Some((id, w)) = *s.open.lock().unwrap() { if w == window { let _ = s.answers.send((id, Choice::Stop, false)); } } } }
 /// What takes time is a task of the list (row 508): a copy, a move, a duplicate, a delete. The rest is over at once.
-pub fn submit(origin: u64, op: Op) { if let Some(s) = SHARED.get() { let label = label_of(&op);
+pub fn submit(origin: u64, op: Op) { if let Some(s) = SHARED.get() {
+    // Undo and Redo name their entry NOW - the newest that no earlier press has taken - and keep it while they wait
+    let op = match op {
+        Op::Undo | Op::Redo => { let list = if op == Op::Undo { &s.undo } else { &s.redo }; let mut taken = s.claimed.lock().unwrap();
+            let Some(id) = list.lock().unwrap().iter().rev().map(|e| e.0).find(|id| !taken.contains(id)) else { return }; taken.push(id);
+            if op == Op::Undo { Op::UndoOf(id) } else { Op::RedoOf(id) } }
+        op => op,
+    };
+    let label = label_of(&op);
     let task = matches!(op, Op::Transfer { .. } | Op::Duplicate { .. } | Op::DuplicateSequence { .. } | Op::Trash { .. } | Op::Delete { .. }).then(|| crate::tasks::add(&label));
     s.waiting.lock().unwrap().push(label); let _ = s.tx.send((origin, op, task)); } }
 /// The task that runs in the engine now is shown with the engine's own account of it.
@@ -771,8 +870,9 @@ pub fn announce(rep: Report) { if let Some(s) = SHARED.get() { let rep = Arc::ne
 /// The windows look again (a task of the lane has moved on).
 pub fn wake() { if let Some(s) = SHARED.get() { for (_, port) in s.ports.lock().unwrap().iter() { port.send(crate::lister::Msg::Icon); } } }
 pub fn answer(question: u64, choice: Choice, all: bool) { if let Some(s) = SHARED.get() { let _ = s.answers.send((question, choice, all)); } }
-pub fn undo_label() -> Option<String> { SHARED.get().and_then(|s| s.undo.lock().unwrap().clone()) }
-pub fn redo_label() -> Option<String> { SHARED.get().and_then(|s| s.redo.lock().unwrap().clone()) }
+/// What Undo and Redo would take now: the newest entry that no press that still waits has taken.
+pub fn undo_label() -> Option<String> { let s = SHARED.get()?; let taken = s.claimed.lock().unwrap(); let l = s.undo.lock().unwrap(); l.iter().rev().find(|e| !taken.contains(&e.0)).map(|e| e.1.clone()) }
+pub fn redo_label() -> Option<String> { let s = SHARED.get()?; let taken = s.claimed.lock().unwrap(); let l = s.redo.lock().unwrap(); l.iter().rev().find(|e| !taken.contains(&e.0)).map(|e| e.1.clone()) }
 /// The operation that runs now, and what waits behind it.
 pub fn status() -> Option<Status> { SHARED.get().and_then(|s| s.status.lock().unwrap().clone()) }
 pub fn waiting() -> Vec<String> { SHARED.get().map(|s| s.waiting.lock().unwrap().clone()).unwrap_or_default() }
@@ -792,6 +892,68 @@ mod tests {
     thread_local! { pub static TRASHED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) }; }
     struct Sweep; impl Drop for Sweep { fn drop(&mut self) { TRASHED.with(|t| for p in t.borrow_mut().drain(..) { let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }; forget_recycled(&p); }); } }
 
+    /// Undo by its entry (the newest when the key was pressed), whatever was done since; Redo is emptied by a new
+    /// operation also when the undo list is full.
+    #[test]
+    fn undo_takes_the_entry_it_was_pressed_for() {
+        let t = Temp::new("ops-undo-of"); let _s = Sweep; t.file("a.exr", 3); let mut e = engine(&t);
+        ok(e.run(Op::Rename { path: t.0.join("a.exr"), name: "b.exr".into() })); let rename = e.undo_list().last().unwrap().0;
+        // (a long copy ended meanwhile: it is the newest now)
+        t.dir("dst"); ok(e.run(Op::Transfer { paths: vec![t.0.join("b.exr")], dest: t.0.join("dst"), mv: false }));
+        ok(e.run(Op::UndoOf(rename))); assert!(t.0.join("a.exr").exists() && !t.0.join("b.exr").exists(), "the rename is undone"); assert!(t.0.join("dst/b.exr").exists(), "the copy stays");
+        assert_eq!(e.undo_label().as_deref(), Some("Copy of 1 Item")); assert_eq!(e.redo_label().as_deref(), Some("Rename"));
+        // an entry that is gone: nothing
+        let r = ok(e.run(Op::UndoOf(rename))); assert!(r.changed.is_empty());
+        let again = e.redo_list().last().unwrap().0; ok(e.run(Op::RedoOf(again))); assert!(t.0.join("b.exr").exists()); assert!(e.redo_label().is_none());
+        // a full list: the newest operation still empties what could be redone
+        t.dir("many"); for _ in 0..205 { ok(e.run(Op::NewStamped { dir: t.0.join("many"), base: format!("f{}", e.made) })); }
+        assert_eq!(e.undo_list().len(), 200); ok(e.run(Op::Undo)); assert!(e.redo_label().is_some());
+        ok(e.run(Op::NewStamped { dir: t.0.join("many"), base: "last".into() })); assert!(e.redo_label().is_none(), "a new operation empties Redo with the list full");
+    }
+    /// A rename that changes only the case of letters: the item itself on a volume that does not tell them apart;
+    /// on one that does (given by `UFB_TEST_CASE_VOLUME`), another item of that name is never replaced.
+    #[test]
+    fn a_rename_of_the_case_alone_replaces_nothing() {
+        let t = Temp::new("ops-case"); t.file("Plate.exr", 3); let mut e = engine(&t);
+        ok(e.run(Op::Rename { path: t.0.join("Plate.exr"), name: "plate.exr".into() })); assert_eq!(names(&t.0), ["plate.exr"]);
+        if let Some(vol) = std::env::var_os("UFB_TEST_CASE_VOLUME") {
+            let d = PathBuf::from(vol).join("ufb-case-test"); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("Plate.exr"), b"one").unwrap(); std::fs::write(d.join("plate.exr"), b"other!").unwrap();
+            let mut e = Engine::new(Guard::none());
+            assert!(e.run(Op::Rename { path: d.join("Plate.exr"), name: "plate.exr".into() }).error.is_some_and(|w| w.contains("already taken")));
+            assert!(e.run(Op::RenameMany { pairs: vec![(d.join("Plate.exr"), "plate.exr".into())] }).error.is_some_and(|w| w.contains("already taken")));
+            assert_eq!(std::fs::read(d.join("plate.exr")).unwrap(), b"other!"); assert_eq!(std::fs::read(d.join("Plate.exr")).unwrap(), b"one");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+    /// Replace: what is there makes room only when the new one is whole - a copy called off leaves it where it was.
+    #[test]
+    fn what_is_replaced_stays_until_the_new_one_is_whole() {
+        let t = Temp::new("ops-replace-late"); let _s = Sweep; t.dir("src"); t.dir("dst"); t.file("src/a.exr", 10); t.file("dst/a.exr", 1);
+        let mut e = engine(&t); let (cancel, status) = (AtomicBool::new(false), Mutex::new(None));
+        // (called off at the very answer: the copy does not begin)
+        let mut ask = |_: &Conflict| { cancel.store(true, Ordering::Relaxed); (Choice::Replace, false) };
+        let r = e.run_with(Op::Transfer { paths: vec![t.0.join("src/a.exr")], dest: t.0.join("dst"), mv: false }, &mut Ctl { cancel: &cancel, status: &status, ask: &mut ask });
+        assert_eq!(r.error, None); assert_eq!(std::fs::metadata(t.0.join("dst/a.exr")).unwrap().len(), 1, "the old one is still there"); assert_eq!(names(&t.0.join("dst")), ["a.exr"]); assert!(e.undo_label().is_none());
+        // carried through: the new one is there, the old one comes back by Undo (where there is a Trash to bring it back from)
+        cancel.store(false, Ordering::Relaxed); let mut ask = |_: &Conflict| (Choice::Replace, false);
+        for mv in [false, true] {
+            t.file("src/a.exr", 10); std::fs::write(t.0.join("dst/a.exr"), b"x").unwrap();
+            ok(e.run_with(Op::Transfer { paths: vec![t.0.join("src/a.exr")], dest: t.0.join("dst"), mv }, &mut Ctl { cancel: &cancel, status: &status, ask: &mut ask }));
+            assert_eq!(std::fs::metadata(t.0.join("dst/a.exr")).unwrap().len(), 10); assert_eq!(names(&t.0.join("dst")), ["a.exr"], "nothing of ours is left beside it"); assert_eq!(t.0.join("src/a.exr").exists(), !mv);
+            #[cfg(target_os = "macos")] { ok(e.run(Op::Undo)); assert_eq!(std::fs::metadata(t.0.join("dst/a.exr")).unwrap().len(), 1, "what was replaced is back"); assert!(t.0.join("src/a.exr").exists()); }
+        }
+        // a question answered Stop is told as such
+        t.file("src/a.exr", 10); let mut ask = |_: &Conflict| (Choice::Stop, false);
+        let r = e.run_with(Op::Transfer { paths: vec![t.0.join("src/a.exr")], dest: t.0.join("dst"), mv: false }, &mut Ctl { cancel: &cancel, status: &status, ask: &mut ask }); assert!(r.stopped && r.error.is_none());
+    }
+    /// A name near the longest a volume takes is copied all the same (the name of the unfinished copy is cut to fit).
+    #[test]
+    fn a_very_long_name_is_copied() {
+        let t = Temp::new("ops-long"); let _s = Sweep; t.dir("dst"); let name = format!("{}.exr", "n".repeat(246)); t.file(&name, 5); let mut e = engine(&t);
+        ok(e.run(Op::Transfer { paths: vec![t.0.join(&name)], dest: t.0.join("dst"), mv: false })); assert_eq!(names(&t.0.join("dst")), [name.clone()]);
+        assert!(name_of(&partial(&t.0.join(&name))).len() <= 255);
+    }
     #[test]
     fn the_names_each_system_gives() {
         #[cfg(not(windows))] { assert_eq!(new_folder_name(1), "untitled folder"); assert_eq!(new_folder_name(3), "untitled folder 3");

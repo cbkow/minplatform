@@ -158,7 +158,7 @@ impl Pane {
 
     /// How the pane looks now, to come back to: the chosen entries of the folder itself, the scroll.
     fn look(&self) -> Look {
-        let selected = self.sel().iter().filter_map(|i| self.model.row(i)).filter(|id| self.model.node(*id).depth == 0).take(10_000).map(|id| self.model.node(id).name.to_string()).collect();
+        let selected = self.sel().iter().filter_map(|i| self.model.row(i)).filter(|id| self.model.node(*id).depth == 0).map(|id| self.model.node(id).name.to_string()).collect();
         Look { selected, scroll: self.scroll() }
     }
     /// Read the current folder anew. `restore`: what to choose and where to scroll once it is read.
@@ -268,7 +268,7 @@ impl Pane {
     fn count(&mut self) { let (mut n, mut bytes) = (0, 0u64); for i in self.sel().iter() { n += 1; if let Some(id) = self.model.row(i) { let e = self.model.node(id); if !e.dir { bytes += e.size; } } } self.chosen = (n, bytes); }
     /// Choose the entries of the folder with these names (what a stop of the history kept); the first is brought into view.
     fn choose(&mut self, names: &[String]) {
-        let rows: Vec<usize> = names.iter().filter_map(|n| self.model.find_top(n)).filter_map(|id| self.model.row_of(id)).collect();
+        let rows: Vec<usize> = self.model.find_tops(names).into_iter().filter_map(|id| self.model.row_of(id)).collect();
         let first = rows.iter().copied().min(); let s = self.sel_mut(); s.set(rows); s.cursor = first; s.anchor = first; self.count();
     }
     /// The root's folders are looked into (row 601): in the list, at the root itself, as many as [`PEEKED`] - a root of

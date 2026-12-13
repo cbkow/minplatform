@@ -1293,9 +1293,11 @@ impl Ui {
         if !paths.is_empty() { crate::ops::submit(self.id, crate::ops::Op::Transfer { paths, dest, mv }); }
     }
     /// Files from the clipboard are put into the active pane's folder (`mv`: moved there).
-    pub fn paste_files(&mut self, paths: Vec<PathBuf>, mv: bool) {
-        if paths.is_empty() || self.focus != Focus::Pane || crate::ops::status().is_some() || self.lightbox.loading() || self.lightbox.view.as_ref().is_some_and(|v| v.dragging() || v.player.as_ref().is_some_and(|p| p.busy(Instant::now()))) || self.lb_close.animating(Instant::now()) || !self.recheck.is_empty() || !self.asks.is_empty() || self.dialog.is_some() { return } let dest = self.pane().path().to_path_buf();
-        crate::ops::submit(self.id, crate::ops::Op::Transfer { paths, dest, mv });
+    /// Whether the paste was taken (a cut is spent only by a paste that was). A paste while another operation runs
+    /// waits its turn behind it, as a drop does - it used to be dropped without a word.
+    pub fn paste_files(&mut self, paths: Vec<PathBuf>, mv: bool) -> bool {
+        if paths.is_empty() || self.focus != Focus::Pane || self.lightbox.loading() || self.lightbox.view.as_ref().is_some_and(|v| v.dragging() || v.player.as_ref().is_some_and(|p| p.busy(Instant::now()))) || self.lb_close.animating(Instant::now()) || !self.asks.is_empty() || self.dialog.is_some() { return false } let dest = self.pane().path().to_path_buf();
+        crate::ops::submit(self.id, crate::ops::Op::Transfer { paths, dest, mv }); true
     }
     fn chosen_paths(&mut self) -> Vec<PathBuf> { self.pane().chosen_files() }
     /// "Delete for good?" - always asked (row 468, point 3). `no_trash`: asked because the volume has no Trash.
@@ -1617,7 +1619,12 @@ impl Ui {
             Some(CtxRow::Open) => for p in paths.into_iter().take(20) { self.out.push(Out::OpenDefault(p)); },
             Some(CtxRow::OpenAs) => if let Some(p) = paths.into_iter().next() { self.out.push(Out::OpenAs(p)); },
             Some(CtxRow::Reveal) => self.out.push(Out::Reveal(paths)),
-            Some(CtxRow::More) => self.out.push(Out::ShellMenu(self.ctx_at, paths)),
+            // the system's menu acts on FILES (its Delete, its Cut, its Send to): a sequence shown as one entry goes to it as
+            // all its frames - it was handed the one frame that stands for the entry, and its Delete took that frame alone
+            Some(CtxRow::More) => {
+                let files = if !self.menu_job && matches!(self.menu_for, Some((Some(_), _))) { let f = self.pane().chosen_files(); if f.len() > paths.len() { f } else { paths } } else { paths };
+                if files.len() > 2000 { self.toast.show("That is too many files for the system's menu. Use the rows above it, or show the sequence as separate files and choose fewer.", min_ui::toast::ToastKind::Notice, Instant::now()); } else { self.out.push(Out::ShellMenu(self.ctx_at, files)); }
+            }
             _ => {}
         }
     }
