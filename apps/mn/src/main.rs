@@ -3925,6 +3925,9 @@ impl ApplicationHandler for App {
         if cfg!(windows) { self.redraw(); if let Some(g) = self.gpu.as_ref() { g.window.set_visible(true); g.window.request_redraw(); } }
     }
     fn about_to_wait(&mut self, el: &dyn ActiveEventLoop) {
+        // what the deck's page told is acted on as it comes (its wake-up brings the loop here), not at the next frame someone else asks for:
+        // the page is sized and its pictures set moving when it has loaded, without waiting for the pointer to move
+        self.deck_told();
         self.shots_step(el);
         if let Some(t0) = self.t0.filter(|t| t.elapsed().as_millis() < 1500) { let now = Instant::now(); let at = *self.warm_at.get_or_insert(t0 + std::time::Duration::from_millis(250));
             if now >= at { self.warm_at = Some(now + std::time::Duration::from_millis(250)); if let Some(g) = &self.gpu { g.window.request_redraw(); } } else { el.set_control_flow(ControlFlow::WaitUntil(at)); } }
