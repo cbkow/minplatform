@@ -15,11 +15,12 @@ def find(title, words):
                 where = f", row {b['row']}" if b["kind"] == "row" else f", slide {slide}" if slide else f", page {page}" if page else ""
                 return f"- [{title}{where}]({b['link']}): {t[:88]}"
     sys.exit(f"not found: {title}: {words}")
-asks = [("Hold the lantern glow", "The glow of the lanterns should stay two frames longer on the cuts to the workshop. *Animation*",
-         [("Look deck", "Hold the glow"), ("Review - Reel 2", "left after them")]),
-        ("Logo with the last boat", "The logo comes in with the last boat of the harbour shot, not before it. *Logo*", [("Look deck", "Can the logo")]),
-        ("Web master first", "The web master is delivered first; the festival master follows a week later. *Delivery*",
-         [("Look deck", "Web master first"), ("Delivery spec", "Web:"), ("Schedule", "TW_060")])]
-out = ["# Summary of asks", "", f"{len(asks)} asks from 4 documents: Look deck, Delivery spec, Review - Reel 2, Schedule. Written by an assistant from the imported documents; each line below links to its place.", ""]
+asks = [("Lanterns carry the warmth", "The lanterns are the film's only warm light; the workshop shot is where it shows most. *Look*",
+         [("Kickoff", "only warm light"), ("Schedule", "TW_040")]),
+        ("Reviews twice a week", "Reviews are held on Tuesdays and Fridays; the notes on a reel are what is left after them. *Review*",
+         [("Kickoff", "Tuesdays and Fridays"), ("Review - Reel 2", "left after them")]),
+        ("Web master first", "The web master is delivered first, in the first week of April. *Delivery*",
+         [("Delivery spec", "Web:"), ("Schedule", "TW_060"), ("Kickoff", "first week of April")])]
+out = ["# Summary of asks", "", f"{len(asks)} asks from 4 documents: Kickoff, Schedule, Review - Reel 2, Delivery spec. Each line below links to its place.", ""]
 for name, what, lines in asks: out += [f"## {name}", "", what, ""] + [find(t, w) for t, w in lines] + [""]
 print("\n".join(out))

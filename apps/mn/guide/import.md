@@ -145,7 +145,7 @@ In the Tidewater example, dropping `Call sheet.docx` on the
 
 An imported PDF becomes an entry of the collection with a PDF icon, shown
 in the page's place; see
-[PDFs and decks](collections.md#pdfs-and-decks).
+[PDFs as entries](collections.md#pdfs-as-entries).
 
 - The file is copied into the collection's media folder, so the collection
   can be moved with it.
@@ -154,10 +154,6 @@ in the page's place; see
   scans has no words to keep.
 - A PDF dropped on the sidebar is imported the same way. One dropped on
   the page of a note is a block of that note.
-
-A presentation (PowerPoint, Google Slides) is not read by **File > Import…**:
-it is converted first, by the import assistant; see
-[Import with an Assistant](assistant.md).
 
 ## Other Files Dropped on the Sidebar
 

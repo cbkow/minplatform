@@ -24,8 +24,8 @@ meantime.
 ### Collections, notes and folders
 One `.mnd` file holds the whole tree. Make notes, folders and canvases in the
 sidebar, rename them, and search the collection from the sidebar's field. A
-PDF or a deck can be an entry of its own, and a summary is read beside the
-page with links into the documents. See [Collections, Notes & Folders](collections.md).
+PDF can be an entry of its own, and a summary is read beside the page with
+links into the documents. See [Collections, Notes & Folders](collections.md).
 
 ### Saving on shared storage
 Every edit is kept on your machine at once. **Save** publishes your work to
@@ -55,9 +55,7 @@ collection's own notes as cards, with frames, a pen and shapes. See
 
 ### Import and export
 Import Markdown, web pages, text, source code, CSV and TSV, Word, Excel and
-OpenDocument files as notes, and PDFs as entries. An assistant can bring
-documents from Google Drive, decks included, and write a summary of what
-they ask for; see [Import with an Assistant](assistant.md). Export a note as HTML, Markdown, Word or PDF,
+OpenDocument files as notes, and PDFs as entries. Export a note as HTML, Markdown, Word or PDF,
 and a canvas as HTML or a PNG poster. See [Import](import.md) and
 [Export](export.md).
 

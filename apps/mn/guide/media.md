@@ -110,7 +110,7 @@ To read a PDF through, with every page in one scrolling column, choose
 
 A PDF can also be an entry of the collection in its own right, with a row
 in the sidebar and no note around it; see
-[PDFs and decks](collections.md#pdfs-and-decks).
+[PDFs as entries](collections.md#pdfs-as-entries).
 
 ## Video
 

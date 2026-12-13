@@ -7,8 +7,8 @@ nav_order: 4
 # Collections, Notes & Folders
 
 A **collection** is one `.mnd` file. It holds **notes**, **folders** and
-**canvases**, and with them **summaries**, **PDFs** and **decks** as entries
-of their own, all listed as a tree in the sidebar. Keep the file on a local disk,
+**canvases**, and with them **summaries** and **PDFs** as entries of their
+own, all listed as a tree in the sidebar. Keep the file on a local disk,
 a NAS share or a sync folder and open it from macOS or Windows.
 
 A window shows one collection at a time. Opening another collection, or
@@ -45,8 +45,8 @@ names the keys and a third way in: "New Collection… (Ctrl+Alt+N), Open…
 
 The sidebar lists the collection's tree. Each row is a note, a canvas or a
 folder; a canvas has a box icon, a folder a caret when it has something in it.
-A PDF, a deck and a summary each have an icon of their own; see
-[PDFs and decks](#pdfs-and-decks) and [Summaries](#summaries).
+A PDF and a summary each have an icon of their own; see
+[PDFs as entries](#pdfs-as-entries) and [Summaries](#summaries).
 
 - Click a note or a canvas to open it. Clicking a folder selects it and
   opens nothing.
@@ -328,40 +328,31 @@ In reading:
 The sidebar is not part of reading: you can make, rename and delete
 entries there in either state.
 
-## PDFs and decks
+## PDFs as entries
 
-A PDF or a deck can be an entry of the collection, beside the notes. Its row
-has its own icon, and selecting it shows the document where a note would be.
-The sidebar stays, and so does a summary beside the page.
+A PDF can be an entry of the collection, beside the notes. Its row has its
+own icon, and selecting it shows the PDF where a note would be. The sidebar
+stays, and so does a summary beside the page.
 
 ![A PDF entry open beside a summary](images/mn3-pdf-entry.png)
 
-- **A PDF** opens in the PDF's view: every page in one scrolling column,
-  with the strip of small pages, zoom, find, text you can select and copy,
-  and the drawing tools. It is the view described in
+- It opens in the PDF's view: every page in one scrolling column, with the
+  strip of small pages, zoom, find, text you can select and copy, and the
+  drawing tools. It is the view described in
   [The Large View](media.md#the-large-view), without a way back: you leave
-  it by choosing another entry. Make one with **File > Import…** or by
-  dropping a PDF on the sidebar; see [Import](import.md).
-- **A deck** is a presentation converted to web pages, shown live: its
-  animated pictures move and its text can be selected. At the left is a strip
-  of small slides; click one to go to it. The keys are in
-  [Keyboard Shortcuts](shortcuts.md#a-deck). **Open in Browser**, at the
-  right of the view's head, opens the same pages in your browser. Decks are
-  made by the import assistant; see [Import with an Assistant](assistant.md).
-
-![A deck entry with its strip of small slides, beside a summary](images/mn3-deck-entry.png)
-
-The words of a PDF's pages and of a deck's slides are kept with the entry.
-Searching the collection finds them, and a link to a place can lead to a
-page or a slide.
+  it by choosing another entry.
+- Make one with **File > Import…** or by dropping a PDF on the sidebar; see
+  [Import](import.md#pdfs).
+- The words of the PDF's pages are kept with the entry. Searching the
+  collection finds them, and a link to a place can lead to a page.
 
 A PDF dropped on the page of a note is still a block of that note; see
 [Media & Drawing](media.md#pdfs).
 
 ## Summaries
 
-A summary is a note written to sum up the others: a list of what the
-documents ask for, each line a link to the place it came from. It is read
+A summary is a note written to sum up the others: for example a list of
+what the documents ask for, each line a link to the place it came from. It is read
 in a column **beside the page**, between the sidebar and the page, so that
 the summary and the document it points into are seen together.
 
@@ -370,8 +361,8 @@ the summary and the document it points into are seen together.
 - Click a summary's row to show it beside the page. It never opens in the
   page itself.
 - Press a link in the summary to open its place in the page: a paragraph
-  of a note, a row of a table, a page of a PDF, a slide of a deck. The
-  summary stays where it is.
+  of a note, a row of a table, a page of a PDF. The summary stays where it
+  is.
 - Drag the line at the column's right edge to change its width. The X at
   its head puts it away; so do **View > Side Note** (`Cmd+4` / `Ctrl+4`)
   and the Side Note button in the footer, and each brings it back.
@@ -383,8 +374,10 @@ the summary and the document it points into are seen together.
 - Any note can be made a summary with **Make Summary**. A regular note
   cannot be shown beside the page.
 
-Summaries are usually written by the import assistant; see
-[Import with an Assistant](assistant.md).
+To write one, make a note, collect links to the places it sums up with
+**Edit > Copy Link to Block** (see
+[Links to a place in the collection](editing.md#links-to-a-place-in-the-collection)),
+then choose **Make Summary** on its row.
 
 ## Files dropped on the sidebar or the first window
 
@@ -396,7 +389,7 @@ instead; see [Media & Files](media.md).)
 |---|---|
 | A collection (`.mnd`) or a package (`.mnpkg`) | It is opened, with the usual question about unsaved changes. Other files in the same drop are left, and the footer says so. One made by minNotes 2 is offered its import; see [Coming from minNotes 2](from-2.md) |
 | Documents that **File > Import…** reads (Markdown, HTML, Word and so on) | Each becomes a new note, as an import does; see [Import](import.md) |
-| A PDF | An entry of its own, shown in the page's place; see [PDFs and decks](#pdfs-and-decks) |
+| A PDF | An entry of its own, shown in the page's place; see [PDFs as entries](#pdfs-as-entries) |
 | Any other files (pictures, videos, anything else) | One new note, named for the first file, with the files in it as blocks |
 
 Where the new notes go depends on the row you drop on: into a folder, beside
