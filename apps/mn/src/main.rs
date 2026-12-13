@@ -3282,10 +3282,18 @@ impl App {
         match out {
             beside::Out::Close => { if let Some(b) = self.files.beside.as_mut() { b.off = true; } self.beside_keep(); self.layout = None; }
             beside::Out::Width => self.beside_keep(),
-            beside::Out::Link(u) => { if u.starts_with(place::LINK) { self.place_open(&u); } else if !u.starts_with(guide::LINK) && !open::url(&u) { self.notice = Some((format!("This link is not one minNotes opens: {u}"), Instant::now() + std::time::Duration::from_secs(6))); } }
+            beside::Out::Link(u) => { if u.starts_with(place::FILE) { self.beside_file_open(&u); } else if u.starts_with(place::LINK) { self.place_open(&u); } else if !u.starts_with(guide::LINK) && !open::url(&u) { self.notice = Some((format!("This link is not one minNotes opens: {u}"), Instant::now() + std::time::Duration::from_secs(6))); } }
             beside::Out::Redraw | beside::Out::None => {}
         }
         true
+    }
+    /// A link to a file kept beside the collection (row 651) is opened in the application the system has for it.
+    fn beside_file_open(&mut self, u: &str) {
+        let folder = self.store.as_ref().and_then(|st| st.session.as_ref()).and_then(|s| s.original().parent().map(|p| p.to_path_buf()));
+        match folder.and_then(|f| place::file(u, &f)).filter(|p| p.exists()) {
+            Some(p) => open::file(&p),
+            None => { self.notice = Some(("The file this link points to is not beside this collection".to_string(), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &self.gpu { g.window.request_redraw(); } }
+        }
     }
     fn place_open(&mut self, u: &str) {
         let Some((note, block, words)) = place::parse(u) else { return };
@@ -4309,7 +4317,7 @@ impl ApplicationHandler for App {
                 if state == ElementState::Pressed && self.files.tool.is_none() && self.files.note_field.is_none() && self.code_press(position.x, position.y) { return }
                 if state == ElementState::Pressed && self.files.tool.is_none() && self.files.note_field.is_none() && !self.mods.0 && !self.mods.1 && self.task_press(position.x, position.y) { return }
                 // Cmd + click on a link opens it (a plain click places the caret)
-                if state == ElementState::Pressed && (self.mods.1 || self.reading) && !self.mods.0 && self.files.tool.is_none() { if let Some(u) = self.link_under(position.x, position.y) { if u.starts_with(place::LINK) { self.place_open(&u); return } if u.starts_with(guide::LINK) { if let Some(id) = self.guide.as_ref().and_then(|g| g.page(&u)) { self.guide_open(id); } return } if !open::url(&u) { self.notice = Some((format!("This link is not one minNotes opens: {u}"), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &self.gpu { g.window.request_redraw(); } } return } }
+                if state == ElementState::Pressed && (self.mods.1 || self.reading) && !self.mods.0 && self.files.tool.is_none() { if let Some(u) = self.link_under(position.x, position.y) { if u.starts_with(place::FILE) { self.beside_file_open(&u); return } if u.starts_with(place::LINK) { self.place_open(&u); return } if u.starts_with(guide::LINK) { if let Some(id) = self.guide.as_ref().and_then(|g| g.page(&u)) { self.guide_open(id); } return } if !open::url(&u) { self.notice = Some((format!("This link is not one minNotes opens: {u}"), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &self.gpu { g.window.request_redraw(); } } return } }
                 if state == ElementState::Pressed && !self.blank && !self.reading && !self.mods.0 && self.files.note_field.is_none() && self.files.tool.is_none() && self.typed_click() { return }
                 // a note's words being typed: a press outside the field keeps them
                 if state == ElementState::Pressed && self.files.note_field.as_ref().is_some_and(|(_, _, f)| !f.hit(position.x, position.y)) { self.note_words_end(true); }

@@ -13,6 +13,18 @@ fn dec(s: &str) -> String { let b = s.as_bytes(); let (mut o, mut i) = (Vec::wit
     while i < b.len() { match (b[i], s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) { (b'%', Some(v)) => { o.push(v); i += 3; } (c, _) => { o.push(c); i += 1; } } }
     String::from_utf8_lossy(&o).into_owned() }
 
+/// A link to a file kept beside the collection (canon row 651): `minnotes:file/<path>`, the path from the collection's
+/// own folder, so the link holds when the folder is moved. It names nothing outside that folder.
+pub const FILE: &str = "minnotes:file/";
+#[cfg(test)]
+pub fn file_link(rel: &str) -> String { format!("{FILE}{}", rel.split('/').map(enc).collect::<Vec<_>>().join("/")) }
+/// The file such an address names, under `folder`: none for an address that would leave it.
+pub fn file(u: &str, folder: &std::path::Path) -> Option<std::path::PathBuf> {
+    let rest = u.strip_prefix(FILE)?; let rest = rest.split(['?', '#']).next().unwrap_or(rest); let mut p = folder.to_path_buf(); let mut any = false;
+    for part in rest.split('/') { let part = dec(part); if part.is_empty() || part == "." || part == ".." || part.contains(['/', '\\', ':']) { return None } p.push(part); any = true; }
+    any.then_some(p)
+}
+
 /// The first words of a block's text, as an address carries them.
 pub fn words(text: &str) -> String { let t = text.split_whitespace().collect::<Vec<_>>().join(" "); let mut end = t.len().min(WORDS); while !t.is_char_boundary(end) { end -= 1; } t[..end].to_string() }
 
@@ -39,6 +51,13 @@ pub fn find(doc: &Doc, block: Option<BlockId>, words: &str) -> Option<(BlockId, 
 #[cfg(test)]
 mod tests {
     use super::*; use mn_doc::Kind;
+    #[test]
+    fn a_file_address_stays_inside_the_collections_folder() {
+        let base = std::path::Path::new("/jobs/one");
+        let u = file_link("Decks/Brief v2/slides/03.html"); assert_eq!(u, "minnotes:file/Decks/Brief%20v2/slides/03.html");
+        assert_eq!(file(&u, base), Some(base.join("Decks").join("Brief v2").join("slides").join("03.html")));
+        for bad in ["minnotes:file/../x", "minnotes:file/a/%2E%2E/x", "minnotes:file//etc/passwd", "minnotes:file/", "minnotes:file/a%2Fb", "minnotes:note/x"] { assert_eq!(file(bad, base), None, "{bad}"); }
+    }
     #[test]
     fn an_address_names_a_note_a_block_and_its_words_and_finds_the_block_again() {
         let (note, block) = (BlockId::new(), BlockId::new());

@@ -10,15 +10,18 @@
   job.py open <job.json>                        opens the collection in minNotes
 
 A job is a folder: <name>/<name>.mnd, "minNotes Media" beside it (minNotes' own), Sources/ with the files as they
-were downloaded, and .job/ with job.json, list.json and the summary's parts. `since` is a time in seconds, taken
+were downloaded, Decks/<deck>/ with each deck as HTML (made by tools/deck-html/convert.mjs), and .job/ with job.json,
+list.json and the summary's parts. `since` is a time in seconds, taken
 with `date +%s` BEFORE the first download is started.
 """
-import json, os, re, shutil, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time, urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KINDS = {".xlsx", ".docx", ".ods", ".odt", ".rtf", ".md", ".csv", ".tsv", ".txt", ".html"}   # what minNotes imports
-LATER = {".pptx"}                                                                            # kept, not imported yet
+DECKS = {".pptx"}                                                                            # converted first (minNotes row 651)
+LATER = set()                                                                                # kept, not imported
+OPEN_LINE = re.compile(r"^Open (slide \d+|the deck) in the browser$")
 
 
 def die(msg, code=1):
@@ -37,7 +40,7 @@ def minnotes():
     best = None
     for d in walks.glob("b*/minNotes.app/Contents/MacOS/minNotes"):
         m = re.fullmatch(r"b(\d+)", d.parents[3].name)
-        if m and int(m.group(1)) >= 150 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
+        if m and int(m.group(1)) >= 151 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
     if best: return str(best[1])
     app = Path("/Applications/minNotes.app")
     if app.exists():
@@ -80,7 +83,7 @@ def collect(args):
     while len(got) < len(want) and time.time() < end:
         busy = any(p.suffix in (".crdownload", ".download", ".part") for p in down.iterdir())
         for p in sorted(down.iterdir(), key=lambda p: p.stat().st_mtime):
-            if p.suffix.lower() not in KINDS | LATER or p.stat().st_mtime < since - 2 or p in got.values(): continue
+            if p.suffix.lower() not in KINDS | DECKS | LATER or p.stat().st_mtime < since - 2 or p in got.values(): continue
             # a browser numbers a second copy "name (1).xlsx"; the title is matched without that
             stem = norm(re.sub(r"\s\(\d+\)$", "", p.stem))
             for t, n in want.items():
@@ -107,15 +110,66 @@ def run_minnotes(a):
     if r.returncode != 0: die(f"minNotes ended with {r.returncode}: {r.stderr.strip()[-800:]}")
 
 
+def deck_tools():
+    """The converter and the folder its packages are installed in (once, with their scripts off)."""
+    conv = Path(os.environ.get("DECK_HTML", HERE.parents[2] / "tools" / "deck-html")) / "convert.mjs"
+    if not conv.exists(): die(f"The deck converter was not found at {conv}. Set DECK_HTML to the folder that holds convert.mjs.")
+    if not shutil.which("node") or not shutil.which("npm"): die("Decks need Node (node and npm) installed.")
+    tools = Path(os.environ.get("DECK_TOOLS", Path.home() / ".cache" / "minnotes-import" / "deck-tools"))
+    want = (conv.parent / "package-lock.json").read_bytes()
+    if not (tools / "node_modules").exists() or not (tools / "package-lock.json").exists() or (tools / "package-lock.json").read_bytes() != want:
+        tools.mkdir(parents=True, exist_ok=True)
+        for f in ("package.json", "package-lock.json"): shutil.copy2(conv.parent / f, tools / f)
+        r = subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=tools, capture_output=True, text=True)
+        if r.returncode != 0: die(f"The converter's packages could not be installed: {r.stderr.strip()[-600:]}")
+    return conv, tools
+
+
+def deck(job, src):
+    """A deck becomes a folder of HTML under Decks/ and a Markdown file: a section a slide - its picture, a link that
+    opens the slide itself, its text. Returns the Markdown file and what to tell about the conversion."""
+    conv, tools = deck_tools(); root = Path(job["folder"]); out = free(root / "Decks" / src.stem)
+    r = subprocess.run(["node", str(conv), str(src), str(out)], capture_output=True, text=True, env={**os.environ, "DECK_TOOLS": str(tools)})
+    if not (out / "deck.json").exists(): return None, {"deck": src.name, "error": (r.stderr or r.stdout).strip()[-600:]}
+    d = json.loads((out / "deck.json").read_text()); rel = out.relative_to(root).as_posix()
+    link = lambda p: "minnotes:file/" + "/".join(urllib.parse.quote(x, safe="-_.~") for x in f"{rel}/{p}".split("/"))
+    # what stands on more than half the slides (a footer, a date, a page number) is not a slide's text
+    shape = lambda t: re.sub(r"\d+", "#", t); seen = {}
+    for s in d["slides"]:
+        for k in {shape(t["text"]) for t in s["text"]}: seen[k] = seen.get(k, 0) + 1
+    sizes = [t["size"] for s in d["slides"] for t in s["text"] if t["size"]]; small = min(sizes, default=0) * 1.25
+    furniture = {k for k, n in seen.items() if len(d["slides"]) >= 3 and n > len(d["slides"]) / 2}
+    furniture = {shape(t["text"]) for s in d["slides"] for t in s["text"] if shape(t["text"]) in furniture and t["size"] <= small}
+    md = [f"[Open the deck in the browser]({link('index.html')})", ""]
+    for s in d["slides"]:
+        if s.get("error"): md += [f"## Slide {s['n']}", "", "This slide could not be drawn.", ""]; continue
+        texts = [t for t in s["text"] if shape(t["text"]) not in furniture]
+        head = max(texts, key=lambda t: t["size"], default=None)
+        if head and (len(head["text"]) > 70 or sum(t["size"] == head["size"] for t in texts) > 1): head = None
+        # the text first: a link to one of its paragraphs then shows the slide's picture under it
+        md += [f"## Slide {s['n']}" + (f": {esc(head['text'])}" if head else ""), ""]
+        for t in texts:
+            if t is not head: md += [esc(t["text"]), ""]
+        md += [f"![Slide {s['n']}](file://{urllib.parse.quote(str(out / s['still']))})", "", f"[Open slide {s['n']} in the browser]({link(s['html'])})", ""]
+    at = root / ".job" / "decks"; at.mkdir(parents=True, exist_ok=True); f = at / f"{src.stem}.md"; f.write_text("\n".join(md))
+    return f, {"deck": src.name, "folder": str(out), "slides": len(d["slides"]), "not_drawn": [s["n"] for s in d["slides"] if s.get("error")], "moving_pictures": sum(s.get("gifs", 0) for s in d["slides"]),
+               "fonts_not_found": d["fonts"]["not_found"], "fonts_from_the_file": d["fonts"]["file"], "megabytes": round(d.get("media_bytes", 0) / 1e6, 1), "errors": d["errors"]}
+
+
 def do_import(args):
     job = load(args[0]); src = Path(job["sources"]); out = Path(job["folder"]) / ".job" / "list.json"
     files = sorted(p for p in src.iterdir() if p.suffix.lower() in KINDS and not p.name.startswith("."))
     later = sorted(p.name for p in src.iterdir() if p.suffix.lower() in LATER)
-    if not files: die("Sources holds nothing minNotes imports." + (f" Kept for later: {', '.join(later)}" if later else ""))
     if Path(job["collection"]).exists(): die(f"The collection is there already: {job['collection']}")
-    t = time.time(); run_minnotes(["--job-import", job["collection"]] + [str(p) for p in files] + ["--job-out", str(out)])
+    t = time.time(); decks = []
+    for p in sorted(p for p in src.iterdir() if p.suffix.lower() in DECKS and not p.name.startswith(".")):
+        f, told = deck(job, p); decks.append(told)
+        if f: files.append(f)
+    files.sort(key=lambda p: p.stem.lower())
+    if not files: die("Sources holds nothing minNotes imports." + (f" {json.dumps(decks)}" if decks else ""))
+    run_minnotes(["--job-import", job["collection"]] + [str(p) for p in files] + ["--job-out", str(out)])
     d = json.loads(out.read_text())
-    print(json.dumps({"seconds": round(time.time() - t, 1), "list": str(out), "kept_not_imported": later, "not_imported": d.get("not_imported", []),
+    print(json.dumps({"seconds": round(time.time() - t, 1), "list": str(out), "decks": decks, "kept_not_imported": later, "not_imported": d.get("not_imported", []),
                       "notes": [{"title": n["title"], "blocks": len(n["blocks"]), "pictures_not_found": n.get("pictures_not_found", 0)} for n in d["notes"]]}, indent=1))
 
 
@@ -129,8 +183,11 @@ def numbered(job):
     """Every listed block of every note, numbered from 1 across the job, in reading order."""
     d = json.loads((Path(job["folder"]) / ".job" / "list.json").read_text()); out = []
     for n in d["notes"]:
+        slide = None   # in a deck's note: the slide a block is under
         for b in n["blocks"]:
-            if b.get("text", "").strip(): out.append({"n": len(out) + 1, "note": n["title"], "note_link": n["link"], **b})
+            m = re.match(r"Slide (\d+)\b", b.get("text", "")) if b["kind"] == "heading" else None
+            if m: slide = int(m.group(1))
+            if b.get("text", "").strip() and not OPEN_LINE.match(b["text"].strip()): out.append({"n": len(out) + 1, "note": n["title"], "note_link": n["link"], "slide": slide, **b})
     return out
 
 
@@ -149,7 +206,7 @@ def lines(args):
     note = None
     for l in ls[a - 1:b]:
         if l["note"] != note: note = l["note"]; print(f"\n== {note}")
-        kind = f"row {l['row']}" if l["kind"] == "row" else l["kind"]; h = hits(l["text"], flags)
+        kind = f"row {l['row']}" if l["kind"] == "row" else f"slide {l['slide']}, {l['kind']}" if l.get("slide") else l["kind"]; h = hits(l["text"], flags)
         text = l["text"] if len(l["text"]) <= 600 else l["text"][:600] + " …"
         print(f"{l['n']} ({kind}){' [' + ', '.join(h) + ']' if h else ''} {text}")
 
@@ -173,10 +230,10 @@ def write(args):
         for n in sorted(set(a["lines"])): by.setdefault(ls[n]["note"], []).append(ls[n])
         for note, group in by.items():
             if len(group) > 8:      # a long run in one document: one line of links, not a page of them
-                out.append(f"- {esc(note)}: " + ", ".join(f"[{'row ' + str(l['row']) if l['kind'] == 'row' else esc(l['text'][:24])}]({l['link']})" for l in group))
+                out.append(f"- {esc(note)}: " + ", ".join(f"[{'row ' + str(l['row']) if l['kind'] == 'row' else 'slide ' + str(l['slide']) if l.get('slide') else esc(l['text'][:24])}]({l['link']})" for l in group))
                 continue
             for l in group:
-                where = f", row {l['row']}" if l["kind"] == "row" else ""
+                where = f", row {l['row']}" if l["kind"] == "row" else f", slide {l['slide']}" if l.get("slide") else ""
                 words = l["text"] if len(l["text"]) <= 90 else l["text"][:90].rsplit(" ", 1)[0] + " …"
                 out.append(f"- [{esc(note)}{where}]({l['link']}): {esc(words)}")
         out.append("")
