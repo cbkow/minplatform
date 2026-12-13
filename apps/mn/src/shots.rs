@@ -53,7 +53,7 @@ fn menu_cmd(name: &str) -> Option<crate::menu::Cmd> {
     use crate::menu::Cmd::*;
     [NewCollection, Open, ClearRecent, Save, SaveAs, CloseCollection, NewNote, NewFolder, Rename, Undo, Redo, Cut, Copy, Paste, PastePlain, PasteMarkdown, SelectAll,
      Bold, Italic, Underline, Strike, Code, Highlight, ClearFormat, Sidebar, Toolbar, ToolbarWide, Footer,
-     ExportHtml, ExportSite, ExportMarkdown, ExportDocx, ExportPdf, ExportPoster, CopyMarkdown, ExportPaths, ExportVideoNotes, ExportPackage, CollectMedia, Import, Licenses, PathMappings, Reading, UserGuide, ShortcutsPage, GuideToggle, Pin, CopyPlace, Back]
+     ExportHtml, ExportSite, ExportMarkdown, ExportDocx, ExportPdf, ExportPoster, CopyMarkdown, ExportPaths, ExportVideoNotes, ExportPackage, CollectMedia, Import, Licenses, PathMappings, Reading, UserGuide, ShortcutsPage, GuideToggle, Pin, CopyPlace, Back, Beside]
         .into_iter().find(|c| format!("{c:?}") == name)
 }
 
@@ -64,7 +64,7 @@ fn named(name: &str) -> Option<Key> {
 }
 
 impl crate::App {
-    fn shots_find(&self, title: &str, kind: mn_store::DocKind) -> Option<mn_doc::BlockId> {
+    pub(crate) fn shots_find(&self, title: &str, kind: mn_store::DocKind) -> Option<mn_doc::BlockId> {
         fn go(col: &mn_store::Collection, parent: Option<mn_doc::BlockId>, title: &str, kind: mn_store::DocKind) -> Option<mn_doc::BlockId> {
             for e in col.list(parent).unwrap_or_default() { if e.kind == kind && e.title == title { return Some(e.id) } if let Some(id) = go(col, Some(e.id), title, kind) { return Some(id) } } None }
         go(&self.store.as_ref()?.col, None, title, kind)
@@ -105,6 +105,7 @@ impl crate::App {
                     self.add_files(list.split('|').map(|p| p.trim().into()).collect(), drop); }
                 "menu" => match menu_cmd(rest.first().copied().unwrap_or("")) { Some(c) => self.menu_cmd(c), None => eprintln!("shots: no menu command '{tail}'") },
                 // the address last copied by Copy Link to Block goes in at the caret, as a paste of it would
+                "beside" => match self.shots_find(&tail, mn_store::DocKind::Note) { Some(id) => self.beside_toggle(Some(id)), None => eprintln!("shots: no note named '{tail}'") },
                 "placepaste" => if let Some(u) = self.files.place_last.clone() { println!("shots: place {u}"); let d = self.place_put(&u); self.apply(d); self.layout = None; },
                 "move" => moved(self, pt(0)),
                 "leave" => self.window_event(el, wid, WindowEvent::PointerLeft { device_id: None, position: None, primary: true, kind: winit::event::PointerKind::Mouse }),

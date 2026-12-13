@@ -126,8 +126,8 @@ python3 scripts/job.py open <job.json>
 ```
 
 Tell the user: where the job is, the notes made with their block counts, pictures not found, files kept but not
-imported, and for a summary the number of asks. A link in the summary is followed with a Command-click (a plain
-click in Reading mode); View > Back returns.
+imported, and for a summary the number of asks. When a summary was written the collection opens with it in a column beside the page:
+a link pressed there opens its row or paragraph in the page, and View > Back returns.
 
 ## The flag list
 

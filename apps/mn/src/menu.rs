@@ -10,7 +10,7 @@ pub enum Cmd {
     Undo, Redo, Cut, Copy, Paste, PastePlain, PasteMarkdown, SelectAll,
     Bold, Italic, Underline, Strike, Code, Highlight, ClearFormat,
     Sidebar, Toolbar, ToolbarWide, Footer,
-    ExportHtml, ExportSite, ExportMarkdown, ExportDocx, ExportPdf, ExportPoster, CopyMarkdown, ExportPaths, ExportVideoNotes, ExportPackage, CollectMedia, Import, CheckForUpdates, Licenses, PathMappings, PaperLight, PaperNew, Reading, CopyPlace, Back, UserGuide, ShortcutsPage, GuideToggle, Pin,
+    ExportHtml, ExportSite, ExportMarkdown, ExportDocx, ExportPdf, ExportPoster, CopyMarkdown, ExportPaths, ExportVideoNotes, ExportPackage, CollectMedia, Import, CheckForUpdates, Licenses, PathMappings, PaperLight, PaperNew, Reading, CopyPlace, Back, Beside, UserGuide, ShortcutsPage, GuideToggle, Pin,
 }
 
 /// A shortcut: its key, always with Cmd (macOS) / Ctrl.
@@ -52,7 +52,7 @@ pub fn spec() -> Vec<(&'static str, Vec<Node>)> {
             item("Copy as Markdown", sc_shift('c'), Cmd::CopyMarkdown), Node::Sep,
             Node::Check { label: "Include File Paths", cmd: Cmd::ExportPaths }, Node::Check { label: "Include Video Notes", cmd: Cmd::ExportVideoNotes },
         ]),
-        ("View", vec![item("Sidebar", sc('1'), Cmd::Sidebar), item("Toolbar", sc('2'), Cmd::Toolbar), item("Footer", sc('3'), Cmd::Footer), Node::Sep, item("Reading Mode", sc('r'), Cmd::Reading), item("Back", sc_alt('['), Cmd::Back), item("Show / Hide the User Guide", None, Cmd::GuideToggle), Node::Sep, Node::Check { label: "Light Paper", cmd: Cmd::PaperLight }, Node::Check { label: "New Notes on Light Paper", cmd: Cmd::PaperNew }, Node::Sep, Node::CheckKey { label: "Always on Top", sc: sc_alt('t'), cmd: Cmd::Pin }, Node::Sep, item("Toolbar Over the Page / Across the Window", None, Cmd::ToolbarWide)]),
+        ("View", vec![item("Sidebar", sc('1'), Cmd::Sidebar), item("Toolbar", sc('2'), Cmd::Toolbar), item("Footer", sc('3'), Cmd::Footer), Node::Sep, item("Reading Mode", sc('r'), Cmd::Reading), item("Back", sc_alt('['), Cmd::Back), item("Open Note Beside", None, Cmd::Beside), item("Show / Hide the User Guide", None, Cmd::GuideToggle), Node::Sep, Node::Check { label: "Light Paper", cmd: Cmd::PaperLight }, Node::Check { label: "New Notes on Light Paper", cmd: Cmd::PaperNew }, Node::Sep, Node::CheckKey { label: "Always on Top", sc: sc_alt('t'), cmd: Cmd::Pin }, Node::Sep, item("Toolbar Over the Page / Across the Window", None, Cmd::ToolbarWide)]),
         ("Help", vec![item("User Guide", None, Cmd::UserGuide), item("Keyboard Shortcuts", sc('/'), Cmd::ShortcutsPage)]),
     ]
 }

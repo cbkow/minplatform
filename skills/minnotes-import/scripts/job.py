@@ -187,7 +187,8 @@ def write(args):
 
 def open_(args):
     job = load(args[0]); b = Path(minnotes()); app = b.parents[2]
-    subprocess.run(["/usr/bin/open", "-n", str(app), "--args", job["collection"]], check=True); print(f"opened {job['collection']}")
+    beside = ["--beside", "Summary"] if (Path(job["folder"]) / ".job" / "Summary.md").exists() else []   # the summary beside the page (minNotes row 649)
+    subprocess.run(["/usr/bin/open", "-n", str(app), "--args", job["collection"]] + beside, check=True); print(f"opened {job['collection']}")
 
 
 if __name__ == "__main__":
