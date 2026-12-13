@@ -25,6 +25,7 @@ use std::rc::Rc;
 pub struct Options { pub name: &'static str, pub host: &'static str, pub web: bool, pub data: std::path::PathBuf }
 
 pub type Win = std::sync::Arc<Box<dyn winit31::window::Window>>;
+/// (A page, or a script the host runs in it, tells the host anything else with `window.__minTell(text)`.)
 /// What the page told: `key:Escape`, `title:...`, `load:finished`, `blocked:<address>`, `open:<address>` (a link to
 /// the web that was pressed: for the system's browser).
 pub type Msgs = Rc<RefCell<Vec<String>>>;
@@ -49,7 +50,7 @@ mod imp {
 
     /// Our script, put in every page before the page's own: Escape is told to the host (the page has the keys once it
     /// was clicked). Through a message handler of OUR OWN: the library's channel drops what a file page sends.
-    fn init(name: &str) -> String { format!(r#"window.addEventListener('keydown', e => {{ if (e.key === 'Escape') {{ const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.{name}; if (h) h.postMessage('key:Escape'); e.preventDefault(); e.stopPropagation(); }} }}, true);"#) }
+    fn init(name: &str) -> String { format!(r#"window.__minTell = s => {{ const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.{name}; if (h) h.postMessage(String(s)); }}; window.addEventListener('keydown', e => {{ if (e.key === 'Escape') {{ const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.{name}; if (h) h.postMessage('key:Escape'); e.preventDefault(); e.stopPropagation(); }} }}, true);"#) }
     pub struct Ivars { told: Box<dyn Fn(String)> }
     define_class!(
         #[unsafe(super(NSObject))] #[thread_kind = MainThreadOnly] #[name = "MinWebMessageHandler"] #[ivars = Ivars]
@@ -136,7 +137,7 @@ mod imp {
     use wry::dpi::{LogicalPosition, LogicalSize}; use wry::WebViewExtWindows;
 
     /// Escape is told to the host (the page has the keys once it was clicked).
-    const INIT: &str = r#"window.addEventListener('keydown', e => { if (e.key === 'Escape') { if (window.ipc) window.ipc.postMessage('key:Escape'); e.preventDefault(); e.stopPropagation(); } }, true);"#;
+    const INIT: &str = r#"window.__minTell = s => { if (window.ipc) window.ipc.postMessage(String(s)); }; window.addEventListener('keydown', e => { if (e.key === 'Escape') { if (window.ipc) window.ipc.postMessage('key:Escape'); e.preventDefault(); e.stopPropagation(); } }, true);"#;
 
     pub struct Web { view: wry::WebView, pub msgs: Msgs, rect: std::cell::Cell<(Rect, f64)>, _ctx: wry::WebContext }
     fn bounds(r: Rect, s: f64) -> wry::Rect { wry::Rect { position: LogicalPosition::new(r.x0 / s, r.y0 / s).into(), size: LogicalSize::new(r.width() / s, r.height() / s).into() } }

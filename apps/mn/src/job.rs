@@ -45,7 +45,7 @@ fn list(doc: &Doc, note: BlockId, parent: Option<BlockId>, out: &mut Vec<serde_j
 fn listed(col: &Collection, notes: &[(BlockId, Option<(PathBuf, usize)>)]) -> Result<Vec<serde_json::Value>, String> {
     let mut out = vec![];
     for (id, from) in notes {
-        let Some(e) = col.entry(*id).map_err(|e| e.to_string())? else { continue }; if e.kind != DocKind::Note { continue }
+        let Some(e) = col.entry(*id).map_err(|e| e.to_string())? else { continue }; if !e.kind.has_doc() { continue }
         let doc = col.load_note(*id).map_err(|e| e.to_string())?; let mut blocks = vec![]; list(&doc, *id, None, &mut blocks);
         let mut v = serde_json::json!({ "id": id.to_string(), "title": e.title, "link": crate::place::make(*id, None), "blocks": blocks });
         if let Some((p, lost)) = from { v["from"] = p.to_string_lossy().into_owned().into(); v["pictures_not_found"] = (*lost).into(); }
@@ -54,7 +54,7 @@ fn listed(col: &Collection, notes: &[(BlockId, Option<(PathBuf, usize)>)]) -> Re
     Ok(out)
 }
 fn every_note(col: &Collection, parent: Option<BlockId>, out: &mut Vec<(BlockId, Option<(PathBuf, usize)>)>) -> Result<(), String> {
-    for e in col.list(parent).map_err(|e| e.to_string())? { match e.kind { DocKind::Note => out.push((e.id, None)), DocKind::Folder => every_note(col, Some(e.id), out)?, _ => {} } }
+    for e in col.list(parent).map_err(|e| e.to_string())? { match e.kind { DocKind::Note | DocKind::Page => out.push((e.id, None)), DocKind::Folder => every_note(col, Some(e.id), out)?, _ => {} } }
     Ok(())
 }
 
@@ -71,7 +71,10 @@ pub fn import(path: &Path, files: &[PathBuf]) -> Result<(Collection, Vec<(BlockI
             Err(e) => failed.push(format!("{}: {e}", f.display())),
             Ok(mut done) => {
                 if done.big.is_some() { crate::import::cut(&mut done.clip); failed.push(format!("{}: a very large table was cut to its first rows", f.display())); }
-                let id = col.create(None, DocKind::Note, &done.title).and_then(|id| col.save_note(id, &crate::import::doc_of(&done.clip)).map(|_| id)).map_err(|e| e.to_string())?;
+                let doc = crate::import::doc_of(&done.clip);
+                // a document whose first lines link to a deck's own page is that deck's words: its entry is a page, shown as the deck (row 653)
+                let page = doc.children(None).iter().take(4).any(|b| doc.get(*b).is_some_and(|b| b.spans.as_slice().iter().any(|sp| matches!(&sp.mark, mn_doc::Mark::Link(u) if u.starts_with(crate::place::FILE) && u.ends_with("/index.html")))));
+                let id = col.create(None, if page { DocKind::Page } else { DocKind::Note }, &done.title).and_then(|id| col.save_note(id, &doc).map(|_| id)).map_err(|e| e.to_string())?;
                 if done.light { let _ = col.set_paper(id, "light"); }
                 made.push((id, Some((f.clone(), done.lost))));
             }

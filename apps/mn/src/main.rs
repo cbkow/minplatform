@@ -185,8 +185,9 @@ struct Unpack { rx: std::sync::mpsc::Receiver<(u64, Option<Result<std::path::Pat
 struct PdfSel { id: BlockId, a: usize, b: usize, drag: bool }
 #[derive(Default)]
 struct Files { /// a note shown beside the page, for reading (row 649)
-    beside: Option<beside::Beside>, /// the deck view (row 652): a deck written as HTML, shown live over the page and the sidebar
-    deck: Option<deck::Deck>, /// links to places (row 646): the notes left by following one, each with where it was scrolled to; the block the
+    beside: Option<beside::Beside>, /// the deck view (rows 652, 653): a deck written as HTML, shown live in the page's place while its entry is the open one;
+    /// the entry it was last looked for, the deck's page when that entry is one, the block a link to a place asked for
+    deck: Option<deck::Deck>, deck_at: Option<BlockId>, deck_page: Option<std::path::PathBuf>, deck_goto: Option<BlockId>, /// links to places (row 646): the notes left by following one, each with where it was scrolled to; the block the
     /// next frame brings into view; the block shown marked for a moment, and since when
     back: Vec<(BlockId, f64)>, goto: Option<BlockId>, flash: Option<(BlockId, Instant)>, /// the address last copied (scripted checks paste it without the system's clipboard)
     place_last: Option<String>,
@@ -400,8 +401,8 @@ impl App {
         // (a table shown as a board has no cell to stand in: a caret that came into one - by an arrow key, an undo - picks the table whole instead)
         if !self.blank && !self.ed.in_blocks() { if let Some(t) = self.ed.selection().and_then(|x| { let mut up = self.ed.doc.get(x.focus.block).and_then(|b| b.parent); let mut n = 0; while let (Some(p), true) = (up, n < 6) { if matches!(self.ed.doc.get(p).map(|b| &b.kind), Some(Kind::Table { columns, .. }) if mn_layout::board::column(columns).is_some()) { return Some(p) } up = self.ed.doc.get(p).and_then(|b| b.parent); n += 1; } None }) { self.ed.select_block(t); } }
         if self.files.studio.as_ref().is_some_and(|st| self.studio_record(st.host).is_none()) { self.files.studio = None; }   // its owner went (deleted, undone away)
-        self.deck_told();
-        self.ed.locked = self.reading; self.bar.reading = self.reading && self.store.is_some(); self.bar.can_read = self.store.is_some() && !self.guide.as_ref().is_some_and(|g| g.shown.is_some());
+        self.deck_sync(); self.deck_told();
+        self.ed.locked = self.reading || self.files.deck.is_some(); self.bar.reading = self.reading && self.store.is_some(); self.bar.can_read = self.store.is_some() && !self.guide.as_ref().is_some_and(|g| g.shown.is_some());
         if let Some(cv) = self.files.canvas.as_mut() { if self.reading && !cv.reading { cv.sel.clear(); } cv.reading = self.reading && self.files.card.is_none(); }
         if self.ed.refused != self.refused_seen { self.refused_seen = self.ed.refused; if self.reading { self.notice = Some((READING_HINT.to_string(), Instant::now() + std::time::Duration::from_secs(4))); } }
         self.settle_timecode();
@@ -410,7 +411,7 @@ impl App {
         self.search_step();
         // the paper of what is shown (row 643): the painter is told, and a layout shaped for the other paper is made again
         { let light = self.paper_light(); if light != paint::light() { paint::set_light(light); self.layout = None; self.sync_paper_checks(); } }
-        self.beside_ready(); let beside_ok = !self.blank && self.files.studio.is_none() && self.files.deck.is_none() && !self.guide_shown();
+        self.beside_ready(); let beside_ok = !self.blank && self.files.studio.is_none() && !self.guide_shown();
         let Some(g) = self.gpu.as_mut() else { return };
         let t = Instant::now();
         let (w, h) = g.presenter.size(); let s = g.window.scale_factor(); let now = Instant::now();
@@ -423,7 +424,7 @@ impl App {
         // the sidebar's caret floats over the page's top left corner: it is hit before the band
 
         self.bottom = self.foot.layout(&mut g.fonts, self.side_w, w as f64, h as f64, s);
-        { let st = self.ed.state(); if self.bar.sync(&toolbar::Shown { state: &st, canvas: self.files.canvas.is_some() && self.files.card.is_none() && self.files.studio.is_none(), has_note: !self.blank, in_cell: self.ed.selection().is_some_and(|x| self.ed.cell_of(x.focus.block).is_some()), video: self.files.vshown, ink: self.files.canvas.as_ref().filter(|_| self.files.card.is_none() && self.files.studio.is_none()).map(|cv| { use canvas::Ink as I; use toolbar::Tool as T; toolbar::InkShown { page: false, path: cv.path_ready(), tool: Some(match cv.tool { None if cv.framing => T::Frame, None => T::DrawSelect, Some(I::Pen) => T::DrawPen, Some(I::Path) => T::DrawPath, Some(I::Pt(x)) => match x { ink::PathTool::Select => T::PtSelect, ink::PathTool::Add => T::PtAdd, ink::PathTool::Remove => T::PtRemove, ink::PathTool::Convert => T::PtConvert }, Some(I::Line) => T::DrawLine, Some(I::Arrow) => T::DrawArrow, Some(I::Rect) => T::DrawRect, Some(I::Oval) => T::DrawOval, Some(I::Eraser) => T::DrawErase }), pen: peniko::Color::new(cv.pen) } }).or(self.files.ishown) }) { g.window.request_redraw(); }
+        { let st = self.ed.state(); if self.bar.sync(&toolbar::Shown { state: &st, canvas: self.files.canvas.is_some() && self.files.card.is_none() && self.files.studio.is_none(), has_note: !self.blank && self.files.deck.is_none(), in_cell: self.ed.selection().is_some_and(|x| self.ed.cell_of(x.focus.block).is_some()), video: self.files.vshown, ink: self.files.canvas.as_ref().filter(|_| self.files.card.is_none() && self.files.studio.is_none()).map(|cv| { use canvas::Ink as I; use toolbar::Tool as T; toolbar::InkShown { page: false, path: cv.path_ready(), tool: Some(match cv.tool { None if cv.framing => T::Frame, None => T::DrawSelect, Some(I::Pen) => T::DrawPen, Some(I::Path) => T::DrawPath, Some(I::Pt(x)) => match x { ink::PathTool::Select => T::PtSelect, ink::PathTool::Add => T::PtAdd, ink::PathTool::Remove => T::PtRemove, ink::PathTool::Convert => T::PtConvert }, Some(I::Line) => T::DrawLine, Some(I::Arrow) => T::DrawArrow, Some(I::Rect) => T::DrawRect, Some(I::Oval) => T::DrawOval, Some(I::Eraser) => T::DrawErase }), pen: peniko::Color::new(cv.pen) } }).or(self.files.ishown) }) { g.window.request_redraw(); }
             let unsaved = self.store.as_ref().is_some_and(|x| x.unpublished || x.edited.is_some());
             // the readout: a save under way, a save that failed, what is not in the document yet, else the last outcome
             let n = self.changed.len() + self.store.as_ref().is_some_and(|x| x.edited.is_some() && !self.changed.contains(&x.note)) as usize;
@@ -680,11 +681,11 @@ impl App {
                 match self.media.view(&d, pw.max(64.0), ph.max(64.0)) { media::View::Ready { brush, .. } => Some(brush.clone()), _ => None } } None => None };
             if let Some(st) = self.files.studio.as_mut() { if st.paint(scene, &mut g.fonts, area, s, own.as_ref(), &ink) { g.window.request_redraw(); } }
         }
-        // the deck view (row 652): in the studio's place; its page is the system's view, hidden while something of ours is open over it
+        // the deck view (rows 652, 653): in the page's place; its page is the system's view, hidden while something of ours is open over it
         if self.files.deck.is_some() {
-            let area = Rect::new(0.0, self.top, w as f64, if self.foot.rect.height() > 0.0 { self.foot.rect.y0 } else { h as f64 });
-            let covered = self.confirm.is_some() || self.files.gather.as_ref().is_some_and(|w| w.shown) || self.files.site.as_ref().is_some_and(|w| w.shown) || self.files.maps.is_some() || self.ctx.is_open() || self.pal.is_open() || self.menubar.as_ref().is_some_and(|mb| mb.bar.is_open());
-            if let Some(d) = self.files.deck.as_mut() { d.place(area, s, covered); if d.paint(scene, &mut g.fonts, now) { g.window.request_redraw(); } }
+            let area = Rect::new(self.side_w, self.top, w as f64, if self.foot.rect.height() > 0.0 { self.foot.rect.y0 } else { h as f64 });
+            let covered = self.files.studio.is_some() || self.confirm.is_some() || self.files.gather.as_ref().is_some_and(|w| w.shown) || self.files.site.as_ref().is_some_and(|w| w.shown) || self.files.maps.is_some() || self.ctx.is_open() || self.pal.is_open() || self.menubar.as_ref().is_some_and(|mb| mb.bar.is_open());
+            if let Some(d) = self.files.deck.as_mut() { d.place(area, s, covered); if d.paint(scene, &mut g.fonts, &mut self.media, now) { g.window.request_redraw(); } }
         }
         // (these two are drawn AFTER the large view: drawn before it, as at first, they lay under it - a path's anchors and
         // handles were not seen on a PDF's page or a picture opened large, the user's walk 2026-11-18)
@@ -817,7 +818,6 @@ impl App {
         match self.ed.doc.get(id).map(|b| &b.kind) { Some(Kind::Media { descriptor }) if !descriptor.contains("\"kind\"") => l.rect(&self.ed.doc, id).filter(|r| r.contains(kurbo::Point::new(nx, ny))).map(|_| id), _ => None }
     }
     fn studio_open(&mut self, host: studio::Host) {
-        if let studio::Host::Block(id) = host { if let Some((page, n)) = self.deck_of_block(id) { self.deck_open(page, n); return } }
         let Some(d) = self.studio_record(host) else { return };
         let Some(path) = self.media.locate(&d).filter(|p| p.is_file()) else { self.notice = Some(("The file was not found".to_string(), Instant::now() + std::time::Duration::from_secs(5))); if let Some(g) = &self.gpu { g.window.request_redraw(); } return };
         if self.ed.preedit().is_some() { let _ = self.ed.set_preedit("", None, 0); } self.note_words_end(true); self.video_stop(); self.find_close(); self.files.link = None; self.files.picker = None; self.files.picker_chip = None; self.files.picker_lang = None; self.files.pdf = None; self.files.tool = None;
@@ -833,11 +833,38 @@ impl App {
     /// The studio is left: the note or the canvas under it is as it was (nothing of theirs was moved).
     fn studio_close(&mut self) { if self.files.studio.take().is_some() { self.scroll = self.files.studio_scroll; self.follow = false;   // (a drawing made there is a change to the note, and a change brings the caret into view: the note is put back where it was)
             self.files.gest = None; self.files.psel = None; self.files.spage = None; self.files.pick = None; self.set_cursor(); if let Some(g) = &self.gpu { g.window.request_redraw(); } } }
-    // ── the deck view (row 652) ──
+    // ── the deck view (rows 652, 653) ──
+    /// The open entry is looked at when it changes: a page (`DocKind::Page`) has its deck shown in the page's place,
+    /// at the slide a link to a place asked for (or the one the caret's block belongs to); any other entry has none.
+    fn deck_sync(&mut self) {
+        let cur = if self.blank || self.files.canvas.is_some() || self.guide_shown() { None } else { self.store.as_ref().map(|st| st.note) };
+        if cur != self.files.deck_at {
+            self.files.deck_at = cur; self.deck_close();
+            self.files.deck_page = cur.filter(|id| self.store.as_ref().is_some_and(|st| matches!(st.col.entry(*id), Ok(Some(e)) if e.kind == mn_store::DocKind::Page))).and_then(|_| self.deck_page_of_doc());
+        }
+        let Some(page) = self.files.deck_page.clone() else { self.files.deck_goto = None; return };
+        let goto = self.files.deck_goto.take();
+        if self.files.deck.is_none() || goto.is_some() {
+            let from = goto.or(self.ed.selection().map(|x| x.focus.block));
+            let n = from.and_then(|b| self.deck_slide_of(b)).unwrap_or(1); self.deck_open(page, n);
+        }
+    }
+    /// A page's document names its deck in a link of one of its first lines (`minnotes:file/…/index.html`, row 651).
+    fn deck_page_of_doc(&self) -> Option<std::path::PathBuf> {
+        let folder = self.store.as_ref()?.session.as_ref()?.original().parent()?.to_path_buf();
+        self.ed.doc.children(None).iter().take(4).find_map(|b| self.ed.doc.get(*b)?.spans.as_slice().iter().find_map(|sp| match &sp.mark { mn_doc::Mark::Link(u) if u.starts_with(place::FILE) && u.ends_with("/index.html") => place::file(u, &folder), _ => None }))
+    }
+    /// The slide a block of a page's document belongs to: the one the next link to a slide names (a slide's words
+    /// come before its link, as the import writes them).
+    fn deck_slide_of(&self, block: BlockId) -> Option<usize> {
+        let doc = &self.ed.doc; let mut top = block; let mut n = 0; while let (Some(p), true) = (doc.get(top).and_then(|b| b.parent), n < 16) { top = p; n += 1; }
+        let all = doc.children(None); let at = all.iter().position(|x| *x == top)?;
+        all[at..].iter().find_map(|b| doc.get(*b)?.spans.as_slice().iter().find_map(|sp| match &sp.mark { mn_doc::Mark::Link(u) if u.starts_with(place::FILE) => deck::slide_of(u), _ => None }))
+    }
     fn deck_open(&mut self, page: std::path::PathBuf, slide: usize) {
-        if let Some(d) = self.files.deck.as_mut() { if d.page == page { d.show(slide); return } }
+        if let Some(d) = self.files.deck.as_mut() { if d.page == page { d.show(slide); if let Some(g) = &self.gpu { g.window.request_redraw(); } return } }
         let Some(g) = self.gpu.as_ref() else { return }; let (w, h) = g.presenter.size(); let s = g.window.scale_factor();
-        let area = Rect::new(0.0, self.top, w as f64, if self.foot.rect.height() > 0.0 { self.foot.rect.y0 } else { h as f64 });
+        let area = Rect::new(self.side_w, self.top, w as f64, if self.foot.rect.height() > 0.0 { self.foot.rect.y0 } else { h as f64 });
         let data = sessions_root().parent().unwrap_or(std::path::Path::new(".")).join("webview2");
         let d = deck::Deck::open(&g.window, area, s, page, slide, data, std::sync::Arc::new(|| { if let Some(p) = WAKE.get() { p.wake_up(); } }));
         if self.ed.preedit().is_some() { let _ = self.ed.set_preedit("", None, 0); } self.note_words_end(true); self.video_stop(); self.find_close(); self.files.link = None; self.files.picker = None; self.files.picker_chip = None; self.files.picker_lang = None; self.files.tool = None;
@@ -846,25 +873,14 @@ impl App {
     fn deck_close(&mut self) { if let Some(d) = self.files.deck.take() { d.keys_back(); drop(d); self.set_cursor(); if let Some(g) = &self.gpu { g.window.request_redraw(); } } }
     fn deck_out(&mut self, out: deck::Out) {
         match out {
-            deck::Out::Close => self.deck_close(),
             deck::Out::Browser => { if let Some(p) = self.files.deck.as_ref().map(|d| d.page.clone()) { open::file(&p); } }
             deck::Out::Web(u) => { let _ = open::url(&u); }
             deck::Out::Redraw => { if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             deck::Out::None => {}
         }
     }
-    /// What the deck's page told (Escape pressed inside it, a link to the web pressed) is acted on.
+    /// What the deck's page told (the slide in view, Escape pressed inside it, a link to the web pressed) is acted on.
     fn deck_told(&mut self) { let outs = self.files.deck.as_mut().map(|d| d.told()).unwrap_or_default(); for o in outs { self.deck_out(o); } }
-    /// A picture that is a deck's slide opens the deck at that slide, not the picture large. The note keeps its own
-    /// copy of the picture, so the slide is told by the line under it: the block after the picture, when its link is
-    /// to a slide of a deck beside the collection ("View slide N", as the import writes it).
-    fn deck_of_block(&self, id: BlockId) -> Option<(std::path::PathBuf, usize)> {
-        let b = self.ed.doc.get(id)?; if !matches!(&b.kind, Kind::Media { descriptor } if !descriptor.contains("\"kind\"")) { return None }
-        let sibs = self.ed.doc.children(b.parent); let next = *sibs.get(sibs.iter().position(|x| *x == id)? + 1)?;
-        let u = self.ed.doc.get(next)?.spans.as_slice().iter().find_map(|sp| match &sp.mark { mn_doc::Mark::Link(u) if u.starts_with(place::FILE) => Some(u.clone()), _ => None })?;
-        let folder = self.store.as_ref()?.session.as_ref()?.original().parent()?.to_path_buf();
-        deck::of(&place::file(&u, &folder).filter(|p| p.exists())?)
-    }
     // ── the User Guide (row 359) ──
     fn guide_shown(&self) -> bool { self.guide.as_ref().is_some_and(|g| g.shown.is_some()) }
     /// The guide is looked for once, and its rows given to the sidebar (which is made anew with each collection).
@@ -1102,7 +1118,7 @@ impl App {
             Ok((store, doc, recovered)) => {
                 let mut sb = sidebar::Sidebar::new(); sb.set_tree(&store.col);
                 self.store = Some(store); self.sidebar = Some(sb); self.ed = Editor::new(doc); self.others.clear(); self.changed.clear();
-                self.reading = std::env::var("MN_READING").is_ok_and(|v| v == "1"); self.files.tool = None; self.files.studio = None; self.files.deck = None; self.guide_stash = None; if let Some(g) = self.guide.as_mut() { g.shown = None; }
+                self.reading = std::env::var("MN_READING").is_ok_and(|v| v == "1"); self.files.tool = None; self.files.studio = None; self.files.deck = None; self.files.deck_at = None; self.files.deck_page = None; self.guide_stash = None; if let Some(g) = self.guide.as_mut() { g.shown = None; }
                 self.layout = None; self.flat = None; self.scroll = 0.0; self.blank = false; self.recovered = recovered && std::env::var_os("MN_NO_DIALOGS").is_none();
                 if let Some(first) = self.ed.doc.walk().iter().find(|b| !b.kind.is_container()).map(|b| b.id) { self.ed.set_selection(Some(mn_edit::Selection::caret(mn_edit::Pos { block: first, at: 0 }))); }
                 #[cfg(target_os = "macos")] text_element::changed(true);
@@ -1118,7 +1134,7 @@ impl App {
             Ok((store, doc, recovered)) => {
                 let mut sb = sidebar::Sidebar::new(); sb.set_tree(&store.col);
                 self.store = Some(store); self.sidebar = Some(sb); self.ed = Editor::new(doc); self.others.clear();
-                self.reading = reading_at_open(path, create); self.files.tool = None; self.files.studio = None; self.files.deck = None; self.files.beside = None; self.beside_restore(None); self.guide_stash = None; if let Some(g) = self.guide.as_mut() { g.shown = None; }
+                self.reading = reading_at_open(path, create); self.files.tool = None; self.files.studio = None; self.files.deck = None; self.files.deck_at = None; self.files.deck_page = None; self.files.beside = None; self.beside_restore(None); self.guide_stash = None; if let Some(g) = self.guide.as_mut() { g.shown = None; }
                 self.layout = None; self.flat = None; self.scroll = 0.0; self.blank = false; self.recovered = recovered && std::env::var_os("MN_NO_DIALOGS").is_none();
                 recent_add(path); self.sync_recent();
                 #[cfg(target_os = "macos")] text_element::changed(true);
@@ -1522,7 +1538,7 @@ impl App {
                 // an entry on the way to an exported one is kept as a heading
                 if !w.entries[i + 1..].iter().take_while(|x| x.depth > e.depth).any(|x| chosen.contains(&x.id)) { continue } K::Folder
             } else { match e.kind {
-                mn_store::DocKind::Note => K::Note(if e.id == st.note && !self.blank { self.ed.doc.clone() } else { match st.col.load_note(e.id) { Ok(d) => d, Err(_) => continue } }),
+                mn_store::DocKind::Note | mn_store::DocKind::Page => K::Note(if e.id == st.note && !self.blank { self.ed.doc.clone() } else { match st.col.load_note(e.id) { Ok(d) => d, Err(_) => continue } }),
                 mn_store::DocKind::Canvas => { let els: Vec<mn_store::Element> = match self.files.canvas.as_ref().filter(|cv| cv.id == e.id) { Some(cv) => cv.ordered().into_iter().cloned().collect(), None => match st.col.load_canvas(e.id) { Ok(c) => canvas::Canvas::new(e.id, c).ordered().into_iter().cloned().collect(), Err(_) => continue } };
                     for x in els.iter().filter(|x| x.kind == "note") { if let Some(id) = BlockId::parse(&x.record) { if let Ok(d) = st.col.load_note(id) { cards.insert(id, (title(id, ""), d)); } } }
                     K::Canvas(els) }
@@ -3121,7 +3137,7 @@ impl App {
         let opened = mn_store::staging::Session::open(&root, &path).and_then(|s| mn_store::Collection::open(&s.work()).map(|c| (s, c)).map_err(std::io::Error::other));
         match opened {
             Ok((session, col)) => {
-                fn first_note(c: &mn_store::Collection, parent: Option<BlockId>) -> Option<BlockId> { for e in c.list(parent).ok()? { if e.kind == mn_store::DocKind::Note { return Some(e.id) } if let Some(n) = first_note(c, Some(e.id)) { return Some(n) } } None }
+                fn first_note(c: &mn_store::Collection, parent: Option<BlockId>) -> Option<BlockId> { for e in c.list(parent).ok()? { if e.kind.has_doc() { return Some(e.id) } if let Some(n) = first_note(c, Some(e.id)) { return Some(n) } } None }
                 let note = first_note(&col, None).unwrap_or(st.note);
                 self.ed = Editor::new(col.load_note(note).unwrap_or_default()); self.others.clear();
                 *st = Store { session: Some(session), col, note, title: String::new(), edited: None, unpublished: false, edited_since_stage: false };
@@ -3331,11 +3347,11 @@ impl App {
         true
     }
     /// A link to a file kept beside the collection (row 651) is opened in the application the system has for it - a
-    /// deck's page or one of its slides in the deck view (row 652).
+    /// slide of the deck that is shown in the deck view there (rows 652, 653).
     fn beside_file_open(&mut self, u: &str) {
         let folder = self.store.as_ref().and_then(|st| st.session.as_ref()).and_then(|s| s.original().parent().map(|p| p.to_path_buf()));
         match folder.and_then(|f| place::file(u, &f)).filter(|p| p.exists()) {
-            Some(p) => match deck::of(&p) { Some((page, n)) => self.deck_open(page, n), None => open::file(&p) },
+            Some(p) => match deck::of(&p).filter(|(page, _)| self.files.deck.as_ref().is_some_and(|d| d.page == *page)) { Some((page, n)) => self.deck_open(page, n), None => open::file(&p) },
             None => { self.notice = Some(("The file this link points to is not beside this collection".to_string(), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &self.gpu { g.window.request_redraw(); } }
         }
     }
@@ -3343,7 +3359,7 @@ impl App {
         let Some((note, block, words)) = place::parse(u) else { return };
         let told = |me: &mut App, t: &str| { me.notice = Some((t.to_string(), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &me.gpu { g.window.request_redraw(); } };
         let Some(st) = self.store.as_ref() else { return };
-        if !matches!(st.col.entry(note), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { told(self, "The note this link points to is not in this collection"); return }
+        if !matches!(st.col.entry(note), Ok(Some(e)) if e.kind.has_doc()) { told(self, "The note this link points to is not in this collection"); return }
         let from = (!self.blank && self.files.canvas.is_none() && !self.guide_shown()).then_some((st.note, self.scroll));
         self.open_note(note); self.blank = false;
         if !self.store.as_ref().is_some_and(|st| st.note == note) { return }
@@ -3351,7 +3367,7 @@ impl App {
         if let Some(sb) = self.sidebar.as_mut() { sb.selected = Some(note); }
         if block.is_none() && words.is_empty() { return }
         match place::find(&self.ed.doc, block, &words) {
-            Some((b, by_words)) => { self.files.goto = Some(b); if by_words { told(self, "The block this link points to is gone: its words were found here"); } }
+            Some((b, by_words)) => { self.files.goto = Some(b); self.files.deck_goto = Some(b); if by_words { told(self, "The block this link points to is gone: its words were found here"); } }
             None => told(self, "The place this link points to was not found in the note"),
         }
         if let Some(g) = &self.gpu { g.window.request_redraw(); }
@@ -3436,7 +3452,7 @@ impl App {
                 if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             sidebar::Act::NewCanvas => self.new_entry(mn_store::DocKind::Canvas),
             sidebar::Act::Open(id) if self.guide.as_ref().is_some_and(|g| g.has(id)) => { if self.guide.as_ref().is_some_and(|g| g.folder != id) { self.guide_open(id); } }
-            sidebar::Act::Open(id) => { match self.sidebar.as_ref().and_then(|sb| sb.row(id)).map(|r| r.kind) { Some(mn_store::DocKind::Note) => self.open_note(id), Some(mn_store::DocKind::Canvas) => self.open_canvas(id), _ => {} } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
+            sidebar::Act::Open(id) => { match self.sidebar.as_ref().and_then(|sb| sb.row(id)).map(|r| r.kind) { Some(mn_store::DocKind::Note | mn_store::DocKind::Page) => self.open_note(id), Some(mn_store::DocKind::Canvas) => self.open_canvas(id), _ => {} } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             sidebar::Act::Fold(id) => { if let (Some(sb), Some(st)) = (self.sidebar.as_mut(), self.store.as_ref()) { sb.toggle_fold(id); sb.set_tree(&st.col); } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             sidebar::Act::NewNote => self.new_entry(mn_store::DocKind::Note), sidebar::Act::NewFolder => self.new_entry(mn_store::DocKind::Folder),
             sidebar::Act::Renamed(id, name) => self.rename_entry(id, &name) }
@@ -3549,10 +3565,21 @@ impl App {
     fn note_point(&self, p: (f64, f64)) -> (f64, f64) { let s = self.gpu.as_ref().map(|g| g.window.scale_factor()).unwrap_or(1.0); { let o = origin(&self.files.card, self.side_w, self.top, self.scroll, s); (p.0 - o.x, p.1 - o.y) } }
     fn key(&mut self, key: &Key, text: Option<&str>) {
         let (shift, cmd, alt) = self.mods; let now = self.now_ms();
-        // the deck view (row 652): Escape leaves it, and nothing else reaches the note hidden under it (but Save and the window's own keys)
-        if self.files.deck.is_some() && !self.modal() && !self.ctx.is_open() {
-            if matches!(key, Key::Named(NamedKey::Escape)) { self.deck_close(); return }
-            if !(cmd && matches!(key, Key::Character(c) if matches!(c.to_lowercase().as_str(), "s" | "q" | "w" | "o" | "/"))) { return } }
+        // the deck view (rows 652, 653): find, zoom and the keys that go through the slides are its own, and nothing else
+        // reaches the document under it (but Save and the window's own keys)
+        if self.files.deck.is_some() && self.files.studio.is_none() && !self.modal() && !self.ctx.is_open() && !self.sidebar.as_ref().is_some_and(|sb| sb.typing()) {
+            if cmd && !alt && matches!(key, Key::Character(c) if c.to_lowercase() == "f") { if let (Some(d), Some(g)) = (self.files.deck.as_mut(), self.gpu.as_mut()) { d.find_open(&mut g.fonts); g.window.request_redraw(); } return }
+            if cmd && !alt && matches!(key, Key::Character(c) if c.to_lowercase() == "g") { if let Some(d) = self.files.deck.as_mut() { d.find_step(!shift); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
+            if self.files.deck.as_ref().is_some_and(|d| d.finding()) { use min_ui::{Key as K, Named as N};
+                if matches!(key, Key::Named(NamedKey::Escape)) { if let Some(d) = self.files.deck.as_mut() { d.find_close(); } }
+                else { let k = match key { Key::Named(NamedKey::Enter) => K::Named(N::Enter), Key::Named(NamedKey::Backspace) => K::Named(N::Backspace), Key::Named(NamedKey::Delete) => K::Named(N::Delete), Key::Named(NamedKey::ArrowLeft) => K::Named(N::Left), Key::Named(NamedKey::ArrowRight) => K::Named(N::Right), Key::Named(NamedKey::Home) => K::Named(N::Home), Key::Named(NamedKey::End) => K::Named(N::End), Key::Character(c) => K::Char(c.to_string()), _ => K::Char(String::new()) };
+                    if let (Some(d), Some(g)) = (self.files.deck.as_mut(), self.gpu.as_mut()) { d.find_key(&min_ui::KeyEvent { key: k, text: text.map(|t| t.to_string()), shift, cmd }, &mut g.fonts); } }
+                if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
+            if matches!(key, Key::Named(NamedKey::Escape)) { if let Some(d) = self.files.deck.as_mut() { d.find_close(); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return }
+            if cmd { if let (Key::Character(c), Some(d)) = (key, self.files.deck.as_mut()) { let did = match c.as_str() { "0" => { d.zoom(deck::Zoom::Width); true } "9" => { d.zoom(deck::Zoom::Whole); true } "=" | "+" => { d.zoom(deck::Zoom::By(1.25)); true } "-" => { d.zoom(deck::Zoom::By(0.8)); true } _ => false }; if did { if let Some(g) = &self.gpu { g.window.request_redraw(); } return } } }
+            if !(cmd && matches!(key, Key::Character(c) if matches!(c.to_lowercase().as_str(), "s" | "q" | "w" | "o" | "/" | "4" | "n"))) {
+                let k = match key { Key::Named(NamedKey::PageDown) => "PageDown", Key::Named(NamedKey::PageUp) => "PageUp", Key::Named(NamedKey::ArrowDown) => "Down", Key::Named(NamedKey::ArrowUp) => "Up", Key::Named(NamedKey::ArrowRight) => "Right", Key::Named(NamedKey::ArrowLeft) => "Left", Key::Named(NamedKey::Home) => "Home", Key::Named(NamedKey::End) => "End", Key::Character(c) if c == " " => "Space", _ => "" };
+                if !cmd { if let Some(d) = self.files.deck.as_mut() { d.key(k); } } if let Some(g) = &self.gpu { g.window.request_redraw(); } return } }
         // the PDF studio (row 362): Escape leaves it, the keys that scroll scroll it, and NOTHING else reaches the note hidden under it (but Save, Reading, the window's own keys)
         if self.files.studio.is_some() && !self.modal() && !self.ctx.is_open() {
             // find through the PDF (row 367d): Cmd+F opens its field; while it has the keys they are its own (Enter: the next place; Escape: it closes)
@@ -4154,7 +4181,7 @@ impl ApplicationHandler for App {
             WindowEvent::ScaleFactorChanged { .. } => { self.layout = None; if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             WindowEvent::MouseWheel { delta, .. } => if let Some(g) = &self.gpu {
                 let s = g.window.scale_factor();
-                if !self.ctx.is_open() && !self.modal() && self.files.deck.as_ref().is_some_and(|d| d.hit(self.pointer.0, self.pointer.1)) { return }
+                if !self.ctx.is_open() && !self.modal() && self.files.studio.is_none() { let at = self.pointer; if let Some(d) = self.files.deck.as_mut().filter(|d| d.hit(at.0, at.1)) { let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y as f64 * 60.0 * s, MouseScrollDelta::PixelDelta(p) => p.y, _ => 0.0 }; if d.wheel(at.0, at.1, -dy, Instant::now()) { g.window.request_redraw(); } return } }
                 if !self.ctx.is_open() && !self.modal() { if let Some(st) = self.files.studio.as_mut() { let (dx, dy) = match delta { MouseScrollDelta::LineDelta(x, y) => (x as f64 * 60.0 * s, y as f64 * 60.0 * s), MouseScrollDelta::PixelDelta(p) => (p.x, p.y), _ => (0.0, 0.0) };
                     if self.mods.1 { st.zoom_by((1.0 + dy / 300.0).clamp(0.5, 2.0), self.pointer); } else if self.mods.0 { st.wheel(-dy, 0.0); } else { st.wheel_at(self.pointer.0, self.pointer.1, -dx, -dy); } g.window.request_redraw(); return } }
                 if self.ctx.scrolls() { let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y as f64 * 60.0 * s, MouseScrollDelta::PixelDelta(p) => p.y, _ => 0.0 }; self.ctx.wheel(-dy); g.window.request_redraw(); return }
@@ -4212,7 +4239,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ModifiersChanged(m) => { let st = m.state(); self.ctrl = st.control_key(); self.mods = (st.shift_key(), if cfg!(target_os = "macos") { st.meta_key() } else { st.control_key() }, st.alt_key()); if let Some(p) = self.player.as_mut() { p.ann.alt = st.alt_key(); p.ann.shift = st.shift_key(); } if let Some(cv) = self.files.canvas.as_mut() { cv.alt = st.alt_key(); } }
             WindowEvent::PointerMoved { position, .. } => { self.pointer = (position.x, position.y);
-                if !self.ctx.is_open() && !self.pal.is_open() && !self.modal() { if let Some(d) = self.files.deck.as_mut() { if d.hit(position.x, position.y) { let o = d.event(&min_ui::Event::Move { x: position.x, y: position.y }, Instant::now()); self.deck_out(o); return } } }
+                if !self.ctx.is_open() && !self.pal.is_open() && !self.modal() && self.files.studio.is_none() { if let (Some(d), Some(g)) = (self.files.deck.as_mut(), self.gpu.as_mut()) { if d.hit(position.x, position.y) { let o = d.event(&min_ui::Event::Move { x: position.x, y: position.y }, &mut g.fonts, Instant::now()); self.deck_out(o); return } } }
                 if self.beside_event(&min_ui::Event::Move { x: position.x, y: position.y }) { return }
                 { let over = self.caption_over(position.x, position.y); if over != self.files.cap_over { self.files.cap_over = over; if let Some(g) = &self.gpu { g.window.request_redraw(); } } }
                 // the pen between two clicks: the piece the next click would add follows the pointer
@@ -4306,7 +4333,7 @@ impl ApplicationHandler for App {
             WindowEvent::PointerButton { state, position, button: ButtonSource::Mouse(MouseButton::Left), .. } => {
                 self.pointer = (position.x, position.y);
                 let e = if state == ElementState::Pressed { min_ui::Event::Down { x: position.x, y: position.y, button: min_ui::Button::Primary } } else { min_ui::Event::Up { x: position.x, y: position.y, button: min_ui::Button::Primary } };
-                if !self.ctx.is_open() && !self.pal.is_open() && !self.modal() { if let Some(d) = self.files.deck.as_mut() { if d.hit(position.x, position.y) { let o = d.event(&e, Instant::now()); self.deck_out(o); return } } }
+                if !self.ctx.is_open() && !self.pal.is_open() && !self.modal() && self.files.studio.is_none() { if let (Some(d), Some(g)) = (self.files.deck.as_mut(), self.gpu.as_mut()) { if d.hit(position.x, position.y) { let o = d.event(&e, &mut g.fonts, Instant::now()); self.deck_out(o); return } } }
                 if self.beside_event(&e) { return }
                 // a note's row pressed while a canvas is open may be dragged onto it: it becomes a card where it is let go (row 322, stage 2)
                 if state == ElementState::Pressed && !self.modal() && !self.ctx.is_open() && self.files.studio.is_none() { self.files.row_drag = self.sidebar.as_ref().filter(|sb| sb.rail.hit(position.x, position.y) && !sb.typing()).and_then(|sb| sb.id_at(position.x, position.y)).filter(|id| self.sidebar.as_ref().is_some_and(|sb| !sb.is_guide(*id))).map(|id| (id, (position.x, position.y), false)); }

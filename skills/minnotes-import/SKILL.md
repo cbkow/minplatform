@@ -92,9 +92,9 @@ Prints each note with its number of blocks and `pictures_not_found`. Report any 
 anything under `not_imported`; do not hide them.
 
 A deck is converted first: `Decks/<deck>/` in the job's folder holds it as plain HTML with its animated pictures
-moving, and its note has a section a slide - the slide's text, its picture, and a link, "View slide N". The link,
-or a double click on the picture, opens the deck view in minNotes: the deck itself, live, over the window, at that
-slide; Escape leaves it. This needs Node and Chrome on the machine; the converter's packages are installed once into
+moving. In the collection the deck is an entry of its own, beside the notes: selecting it shows the deck itself, live,
+where a note would be, with a strip of small slides, zoom and find. The words of its slides are kept with the entry,
+so Search finds them and a summary's link ("<deck>, slide 3") opens the deck at that slide. This needs Node and Chrome on the machine; the converter's packages are installed once into
 `~/.cache/minnotes-import/deck-tools`, and typefaces are fetched from Google Fonts by name (nothing of the deck's
 content is sent). Under `decks` the step reports each deck: report `not_drawn`, `errors`, and `fonts_not_found`
 other than Arial or another font every system has. A 46-slide deck of 500 MB took 17 seconds. The picture is the
@@ -164,5 +164,5 @@ here.
 
 ## Which minNotes is used
 
-`MINNOTES_BIN` when set, else the newest walk bundle from b153 on, else the installed minNotes from 3.0.5 on. Older
+`MINNOTES_BIN` when set, else the newest walk bundle from b154 on, else the installed minNotes from 3.0.5 on. Older
 versions have no import without a window and are refused.

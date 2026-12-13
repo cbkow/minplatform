@@ -40,7 +40,7 @@ def minnotes():
     best = None
     for d in walks.glob("b*/minNotes.app/Contents/MacOS/minNotes"):
         m = re.fullmatch(r"b(\d+)", d.parents[3].name)
-        if m and int(m.group(1)) >= 153 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
+        if m and int(m.group(1)) >= 154 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
     if best: return str(best[1])
     app = Path("/Applications/minNotes.app")
     if app.exists():
@@ -126,8 +126,9 @@ def deck_tools():
 
 
 def deck(job, src):
-    """A deck becomes a folder of HTML under Decks/ and a Markdown file: a section a slide - its picture, a link that
-    opens the slide itself, its text. Returns the Markdown file and what to tell about the conversion."""
+    """A deck becomes a folder of HTML under Decks/ and a Markdown file of its words: a link to the deck's own page
+    first (by which minNotes makes the entry a page, shown as the deck), then a section a slide - its text and a link
+    to the slide. Returns the Markdown file and what to tell about the conversion."""
     conv, tools = deck_tools(); root = Path(job["folder"]); out = free(root / "Decks" / src.stem)
     r = subprocess.run(["node", str(conv), str(src), str(out)], capture_output=True, text=True, env={**os.environ, "DECK_TOOLS": str(tools)})
     if not (out / "deck.json").exists(): return None, {"deck": src.name, "error": (r.stderr or r.stdout).strip()[-600:]}
@@ -146,11 +147,11 @@ def deck(job, src):
         texts = [t for t in s["text"] if shape(t["text"]) not in furniture]
         head = max(texts, key=lambda t: t["size"], default=None)
         if head and (len(head["text"]) > 70 or sum(t["size"] == head["size"] for t in texts) > 1): head = None
-        # the text first: a link to one of its paragraphs then shows the slide's picture under it
+        # the text first, the slide's link after it: a link to one of the paragraphs is shown as the slide that link names
         md += [f"## Slide {s['n']}" + (f": {esc(head['text'])}" if head else ""), ""]
         for t in texts:
             if t is not head: md += [esc(t["text"]), ""]
-        md += [f"![Slide {s['n']}](file://{urllib.parse.quote(str(out / s['still']))})", "", f"[View slide {s['n']}]({link(s['html'])})", ""]
+        md += [f"[View slide {s['n']}]({link(s['html'])})", ""]
     at = root / ".job" / "decks"; at.mkdir(parents=True, exist_ok=True); f = at / f"{src.stem}.md"; f.write_text("\n".join(md))
     return f, {"deck": src.name, "folder": str(out), "slides": len(d["slides"]), "not_drawn": [s["n"] for s in d["slides"] if s.get("error")], "moving_pictures": sum(s.get("gifs", 0) for s in d["slides"]),
                "fonts_not_found": d["fonts"]["not_found"], "fonts_from_the_file": d["fonts"]["file"], "megabytes": round(d.get("media_bytes", 0) / 1e6, 1), "errors": d["errors"]}

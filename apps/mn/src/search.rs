@@ -44,7 +44,7 @@ impl Search {
     /// Begins: the collection's notes in the tree's order.
     pub fn new(query: &str, col: &Collection) -> Search {
         fn walk(col: &Collection, parent: Option<BlockId>, out: &mut Vec<(BlockId, String)>) { for e in col.list(parent).unwrap_or_default() {
-            if e.kind == DocKind::Note { let t = if !e.title.is_empty() { e.title.clone() } else { col.first_line(e.id).unwrap_or_default() }; out.push((e.id, if t.is_empty() { "Untitled".to_string() } else { t })); }
+            if e.kind.has_doc() { let t = if !e.title.is_empty() { e.title.clone() } else { col.first_line(e.id).unwrap_or_default() }; out.push((e.id, if t.is_empty() { "Untitled".to_string() } else { t })); }
             if e.kind == DocKind::Folder { walk(col, Some(e.id), out); } } }
         let mut todo = vec![]; walk(col, None, &mut todo);
         Search { query: query.to_string(), terms: terms(query), todo, at: 0, found: vec![] }

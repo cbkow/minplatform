@@ -50,10 +50,15 @@ impl std::fmt::Display for Error {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DocKind { Folder, Note, Canvas }
+pub enum DocKind { Folder, Note, Canvas, /// a page written as HTML beside the collection - a deck - shown live in the note's place (canon row 653). It HAS a
+    /// note's document: the page's words, block by block, with links to its parts - what Search reads, what a link to a
+    /// place lands on, and what a build from before this kind shows (to such a build it is a note).
+    Page }
 impl DocKind {
-    fn name(self) -> &'static str { match self { DocKind::Folder => "folder", DocKind::Note => "note", DocKind::Canvas => "canvas" } }
-    fn parse(s: &str) -> DocKind { match s { "folder" => DocKind::Folder, "canvas" => DocKind::Canvas, _ => DocKind::Note } }
+    fn name(self) -> &'static str { match self { DocKind::Folder => "folder", DocKind::Note => "note", DocKind::Canvas => "canvas", DocKind::Page => "page" } }
+    fn parse(s: &str) -> DocKind { match s { "folder" => DocKind::Folder, "canvas" => DocKind::Canvas, "page" => DocKind::Page, _ => DocKind::Note } }
+    /// An entry with a note's document: a note, or a page (whose document is its words).
+    pub fn has_doc(self) -> bool { matches!(self, DocKind::Note | DocKind::Page) }
 }
 /// One entry of the collection's tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,6 +235,8 @@ impl Collection {
         let t: Option<String> = self.db.query_row("SELECT text FROM note_blocks WHERE doc = ?1 AND parent IS NULL AND kind NOT IN ('media', 'divider', 'columns', 'table') ORDER BY rank, rowid LIMIT 1", [note.to_string()], |r| r.get(0)).optional()?;
         Ok(t.unwrap_or_default().lines().next().unwrap_or("").trim().chars().take(80).collect())
     }
+    /// An entry becomes another kind of the kinds that have a note's document (a note imported as a page's words becomes the page).
+    pub fn set_kind(&self, id: BlockId, kind: DocKind) -> Result<(), Error> { self.db.execute("UPDATE documents SET kind = ?2, modified = ?3 WHERE id = ?1", params![id.to_string(), kind.name(), now_ms()])?; Ok(()) }
     pub fn rename(&self, id: BlockId, title: &str) -> Result<(), Error> { self.db.execute("UPDATE documents SET title = ?2, modified = ?3 WHERE id = ?1", params![id.to_string(), title, now_ms()])?; Ok(()) }
     /// The collection's custom colours (canon row 301), in the order they were added: "#rrggbb". A file made before
     /// the table existed (or opened read-only without it) has none.
