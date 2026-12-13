@@ -1,0 +1,103 @@
+{
+ "Motion": [
+  "motion"
+ ],
+ "Graphic": [
+  "graphic",
+  "graphics"
+ ],
+ "Title": [
+  "title",
+  "titles",
+  "super",
+  "supers",
+  "end card"
+ ],
+ "Legal": [
+  "legal",
+  "legals",
+  "disclaimer"
+ ],
+ "VFX": [
+  "vfx"
+ ],
+ "Composite": [
+  "composite",
+  "composited",
+  "compositing",
+  "comp"
+ ],
+ "Animation": [
+  "animate",
+  "animates",
+  "animated",
+  "animation",
+  "animations"
+ ],
+ "AI": [
+  "AI"
+ ],
+ "2D": [
+  "2d"
+ ],
+ "3D": [
+  "3d"
+ ],
+ "Kinetic": [
+  "kinetic"
+ ],
+ "Typography": [
+  "typography",
+  "type"
+ ],
+ "Fonts": [
+  "font",
+  "fonts"
+ ],
+ "Lower Third": [
+  "lower third",
+  "lower thirds",
+  "l3rd",
+  "l3"
+ ],
+ "Keyframe": [
+  "keyframe",
+  "keyframes"
+ ],
+ "Tracking": [
+  "track",
+  "tracked",
+  "tracking"
+ ],
+ "Render": [
+  "render",
+  "renders",
+  "rendering"
+ ],
+ "After Effects": [
+  "After Effects"
+ ],
+ "Flame": [
+  "flame"
+ ],
+ "Logo": [
+  "logo",
+  "logos"
+ ],
+ "UI": [
+  "UI"
+ ],
+ "Screen": [
+  "screen",
+  "screens",
+  "green screen",
+  "phone",
+  "tablet",
+  "TV"
+ ],
+ "Demo": [
+  "demo",
+  "demos",
+  "demonstration"
+ ]
+}

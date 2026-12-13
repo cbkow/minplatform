@@ -1,0 +1,151 @@
+---
+name: minnotes-import
+description: Import Google Sheets and Google Docs (or XLSX, DOCX, Markdown and CSV files already on disk) into a new minNotes collection, with their pictures, and optionally write a summary of asks whose lines link to the exact rows and paragraphs. Use when the user asks to bring a job's documents, a Drive folder, a tracker sheet or a brief into minNotes, to "import this into minNotes", or to summarise what a client's documents ask for inside minNotes. macOS only.
+---
+
+# Import documents into minNotes
+
+Google files are found with the Drive connector, downloaded by Chrome from Google's own export address, and imported
+by minNotes itself, so pictures in cells and pages arrive whole. The summary is an ordinary note written afterwards
+from the list of blocks minNotes prints.
+
+Everything mechanical is in `scripts/job.py` (standard library, run with `python3`). Do not rebuild its steps by hand,
+and never type a `minnotes:` link yourself: the script copies links from minNotes' list.
+
+## Before anything else: two questions
+
+Ask both in one message, at the start of EVERY run. There is no stored default for either.
+
+1. **What to import**: a Drive folder, file names, links, or files on disk.
+2. **Summary of asks: yes or no.**
+
+## Steps
+
+### 1. Find the files
+
+Search with the Drive connector (`search_files`). Show the user the list you found - title, kind, size when known -
+and which of them will be imported. A file is imported when it is a Google Sheet, a Google Doc, or a file of a kind
+minNotes reads (xlsx, ods, docx, odt, rtf, md, csv, tsv, txt, html). Google Slides and PPTX are downloaded and kept in
+the job's `Sources` folder but not imported yet; say so. If the request was a named file or folder and the match is
+plain, go on; if several things fit, ask which.
+
+Do not read the files' contents through the Docs or Sheets connectors. They return no pictures and cost far more than
+the download.
+
+### 2. Name and place
+
+```
+python3 scripts/job.py place "<suggested name>"
+```
+
+This opens the system's save panel on the user's screen; tell them it is up. It prints the job's folder and the path
+of `job.json`, which every later step takes. Exit 3 means the user cancelled: stop. Exit 4 means the folder is in
+use: ask again.
+
+### 3. Download
+
+Needs Claude in Chrome (`claude --chrome`). Take the time first, then open each export address in a tab; the file
+lands in `~/Downloads` with no prompt.
+
+```
+date +%s
+```
+
+| Kind | Address |
+|---|---|
+| Sheet | `https://docs.google.com/spreadsheets/d/<id>/export?format=xlsx` |
+| Doc | `https://docs.google.com/document/d/<id>/export?format=docx` |
+| Slides | `https://docs.google.com/presentation/d/<id>/export/pptx` |
+| A file stored in Drive | `https://drive.google.com/uc?export=download&id=<id>` |
+
+Then, with the titles exactly as Drive gave them:
+
+```
+python3 scripts/job.py collect <job.json> <the time> "<title>" "<title>" ...
+```
+
+It waits for each download to finish (up to ten minutes, `JOB_WAIT` in seconds to change it), moves it into
+`Sources`, and lists what it did not find. A 100 MB sheet takes about two minutes. Close the tabs you opened.
+
+Without Chrome tools: ask the user to download the files themselves (File > Download in each), then run `collect`
+with the same titles, or `add` with the paths. Files already on disk go in with:
+
+```
+python3 scripts/job.py add <job.json> <file> ...
+```
+
+### 4. Import
+
+```
+python3 scripts/job.py import <job.json>
+```
+
+Prints each note with its number of blocks and `pictures_not_found`. Report any picture count above zero and
+anything under `not_imported`; do not hide them.
+
+### 5. The summary (only when the answer was yes)
+
+Read the imported text as numbered lines. Words of the flag list are marked in brackets as hints.
+
+```
+python3 scripts/job.py lines <job.json>            # all
+python3 scripts/job.py lines <job.json> 1 400      # a part, for a long job
+```
+
+Read every line, in parts of about 400 when there are more. Then gather ASKS: one ask per distinct thing the studio's
+motion graphics or effects team would have to make or handle - text or a title set on the picture, a graphic, an
+animation, a logo, an interface, the content of a screen or device, a composited element. Rules that held in tests:
+
+- A mention counts whether or not a flag word is used; a flag word alone does not make a mention (a figure of
+  speech, spoken dialogue, a camera or acting direction, the document's own headings are not asks).
+- Lines that speak of the same thing, in other rows or other documents, are ONE ask with several lines.
+- In a tracker sheet where every row is a deliverable, group rows by what is to be made (a kind of title, a
+  format), not one ask per row, unless there are few rows.
+- Rules to follow (a style guide's "always", "never") are not asks. Put them in one last ask named "Rules to follow"
+  when there are any.
+- Use only what the lines say. No guesses about deadlines, counts or formats that are not written there.
+
+Write `asks.json` into the job's `.job` folder:
+
+```json
+{"asks": [{"name": "two to six words", "what": "One sentence saying what is asked for.", "flags": ["Title", "Legal"], "lines": [14, 15, 62]}]}
+```
+
+`flags` takes names from the flag list only. Then:
+
+```
+python3 scripts/job.py write <job.json> <asks.json>
+```
+
+It writes `Summary.md` with a link for every line and imports it as the note "Summary".
+
+### 6. Open and report
+
+```
+python3 scripts/job.py open <job.json>
+```
+
+Tell the user: where the job is, the notes made with their block counts, pictures not found, files kept but not
+imported, and for a summary the number of asks. A link in the summary is followed with a Command-click (a plain
+click in Reading mode); View > Back returns.
+
+## The flag list
+
+The first of these that exists is used: `<job>/.job/flags.json`, `~/.config/minnotes-import/flags.json`, the
+`flags.json` beside this file. Its form is `{"Flag": ["word", "words", ...]}`; a word starting with a capital is
+matched with its case. When the user wants a flag added, edit their own file under `~/.config`, not the one shipped
+here.
+
+## What this does not do
+
+- Decks are not imported (kept in `Sources`).
+- Comments in a Google Doc are not read.
+- Chips in a sheet's dropdowns arrive without their colours; the cell's own fill is kept.
+- Nothing is imported into a collection that exists; each run makes a new one.
+- Nothing is sent anywhere. The files stay in the job's folder; their text passes through the assistant only for
+  the summary.
+
+## Which minNotes is used
+
+`MINNOTES_BIN` when set, else the newest walk bundle from b148 on, else the installed minNotes from 3.0.5 on. Older
+versions have no import without a window and are refused.
