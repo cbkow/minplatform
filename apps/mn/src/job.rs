@@ -1,5 +1,5 @@
 //! Work done without a window, for a script or an assistant's skill (canon row 647):
-//!   minNotes --job-import <collection.mnd> <file> [<file> ...] [--job-first] [--job-out <list.json>]
+//!   minNotes --job-import <collection.mnd> <file> [<file> ...] [--job-first | --job-summary] [--job-out <list.json>]
 //!   minNotes --job-list <collection.mnd> [--job-out <list.json>]
 //! `--job-import` makes the collection when it is not there, imports each file as File > Import does (a note named
 //! after the file, light paper for a document made for white paper, pictures kept beside the collection) and lists
@@ -54,7 +54,7 @@ fn listed(col: &Collection, notes: &[(BlockId, Option<(PathBuf, usize)>)]) -> Re
     Ok(out)
 }
 fn every_note(col: &Collection, parent: Option<BlockId>, out: &mut Vec<(BlockId, Option<(PathBuf, usize)>)>) -> Result<(), String> {
-    for e in col.list(parent).map_err(|e| e.to_string())? { match e.kind { DocKind::Note | DocKind::Page => out.push((e.id, None)), DocKind::Folder => every_note(col, Some(e.id), out)?, _ => {} } }
+    for e in col.list(parent).map_err(|e| e.to_string())? { match e.kind { DocKind::Note | DocKind::Page | DocKind::Summary => out.push((e.id, None)), DocKind::Folder => every_note(col, Some(e.id), out)?, _ => {} } }
     Ok(())
 }
 
@@ -90,9 +90,11 @@ pub fn run(args: &[String]) -> Option<i32> {
     let rest = |i: usize| -> Vec<PathBuf> { args[i + 1..].iter().take_while(|a| !a.starts_with("--")).map(PathBuf::from).collect() };
     let (path, result) = if let Some(i) = at("--job-import") {
         let mut v = rest(i); if v.len() < 2 { eprintln!("--job-import <collection.mnd> <file> [<file> ...]"); return Some(2) } let path = v.remove(0);
-        let first = at("--job-first").is_some();
+        // `--job-summary`: what is made is a summary (row 654), and heads the list as with `--job-first`
+        let summary = at("--job-summary").is_some(); let first = summary || at("--job-first").is_some();
         let r = import(&path, &v).and_then(|(col, made, failed)| {
             // `--job-first`: what was made goes to the head of the collection's list, in the files' order (a summary above what it sums up)
+            if summary { for m in &made { col.set_kind(m.0, DocKind::Summary).map_err(|e| e.to_string())?; } }
             if first { let ids: Vec<BlockId> = made.iter().map(|m| m.0).collect(); if let Some(head) = col.list(None).map_err(|e| e.to_string())?.into_iter().map(|e| e.id).find(|id| !ids.contains(id)) { for id in &ids { col.move_entry(*id, None, Some(head)).map_err(|e| e.to_string())?; } } }
             Ok((listed(&col, &made)?, failed)) }); (path, r)
     } else if let Some(i) = at("--job-list") {

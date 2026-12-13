@@ -1538,7 +1538,7 @@ impl App {
                 // an entry on the way to an exported one is kept as a heading
                 if !w.entries[i + 1..].iter().take_while(|x| x.depth > e.depth).any(|x| chosen.contains(&x.id)) { continue } K::Folder
             } else { match e.kind {
-                mn_store::DocKind::Note | mn_store::DocKind::Page => K::Note(if e.id == st.note && !self.blank { self.ed.doc.clone() } else { match st.col.load_note(e.id) { Ok(d) => d, Err(_) => continue } }),
+                mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary => K::Note(if e.id == st.note && !self.blank { self.ed.doc.clone() } else { match st.col.load_note(e.id) { Ok(d) => d, Err(_) => continue } }),
                 mn_store::DocKind::Canvas => { let els: Vec<mn_store::Element> = match self.files.canvas.as_ref().filter(|cv| cv.id == e.id) { Some(cv) => cv.ordered().into_iter().cloned().collect(), None => match st.col.load_canvas(e.id) { Ok(c) => canvas::Canvas::new(e.id, c).ordered().into_iter().cloned().collect(), Err(_) => continue } };
                     for x in els.iter().filter(|x| x.kind == "note") { if let Some(id) = BlockId::parse(&x.record) { if let Ok(d) = st.col.load_note(id) { cards.insert(id, (title(id, ""), d)); } } }
                     K::Canvas(els) }
@@ -1889,7 +1889,7 @@ impl App {
         self.ctx_for = sb.id_at(x, y); if self.ctx_for.is_some_and(|id| sb.is_guide(id)) { self.ctx_for = None; return }   // (the guide's rows have no menu: nothing of it can be renamed, deleted or added to)
         if let Some(id) = self.ctx_for { sb.selected = Some(id); sb.focused = true; }
         let mut items = vec![];
-        if self.ctx_for.is_some() { items.push(I::with_shortcut("Rename", true, "\u{21b5}")); if let Some(id) = self.ctx_for.filter(|id| sb.row(*id).is_some_and(|r| r.kind == mn_store::DocKind::Note)) { items.push(I::action(if self.files.beside.as_ref().is_some_and(|b| b.note == id && !b.off) { "Close Beside" } else { "Open Beside" }, true)); } items.push(I::Separator); }
+        if self.ctx_for.is_some() { items.push(I::with_shortcut("Rename", true, "\u{21b5}")); match self.ctx_for.and_then(|id| sb.row(id).map(|r| (id, r.kind))) { Some((id, mn_store::DocKind::Summary)) => { items.push(I::action(if self.files.beside.as_ref().is_some_and(|b| b.note == id && !b.off) { "Hide Summary" } else { "Show Summary" }, true)); items.push(I::action("Make Regular Note", true)); } Some((_, mn_store::DocKind::Note)) => items.push(I::action("Make Summary", true)), _ => {} } items.push(I::Separator); }
         items.push(I::with_shortcut("New Note", true, &key(""))); items.push(I::action("New Canvas", true)); items.push(I::with_shortcut("New Folder", true, &key("\u{21e7}")));
         if self.ctx_for.is_some() { items.push(I::Separator); items.push(I::with_shortcut("Delete\u{2026}", true, "\u{232b}")); }
         let (w, h) = g.presenter.size(); let s = g.window.scale_factor();
@@ -2019,7 +2019,9 @@ impl App {
             self.apply(d); return
         }
         match (label.as_str(), self.ctx_for) {
-            ("Open Beside" | "Close Beside", Some(id)) => self.beside_toggle(Some(id)),
+            ("Show Summary" | "Hide Summary", Some(id)) => self.beside_toggle(Some(id)),
+            ("Make Summary", Some(id)) => self.summary_set(id, true),
+            ("Make Regular Note", Some(id)) => self.summary_set(id, false),
             ("Rename", Some(id)) => if let (Some(sb), Some(g)) = (self.sidebar.as_mut(), self.gpu.as_mut()) { sb.start_rename(id, &mut g.fonts); },
             ("New Note", _) => self.new_entry(mn_store::DocKind::Note), ("New Folder", _) => self.new_entry(mn_store::DocKind::Folder), ("New Canvas", _) => self.new_entry(mn_store::DocKind::Canvas),
             (_, Some(id)) => self.ask_delete(id),
@@ -3137,7 +3139,7 @@ impl App {
         let opened = mn_store::staging::Session::open(&root, &path).and_then(|s| mn_store::Collection::open(&s.work()).map(|c| (s, c)).map_err(std::io::Error::other));
         match opened {
             Ok((session, col)) => {
-                fn first_note(c: &mn_store::Collection, parent: Option<BlockId>) -> Option<BlockId> { for e in c.list(parent).ok()? { if e.kind.has_doc() { return Some(e.id) } if let Some(n) = first_note(c, Some(e.id)) { return Some(n) } } None }
+                fn first_note(c: &mn_store::Collection, parent: Option<BlockId>) -> Option<BlockId> { for e in c.list(parent).ok()? { if e.kind.in_page() { return Some(e.id) } if let Some(n) = first_note(c, Some(e.id)) { return Some(n) } } None }
                 let note = first_note(&col, None).unwrap_or(st.note);
                 self.ed = Editor::new(col.load_note(note).unwrap_or_default()); self.others.clear();
                 *st = Store { session: Some(session), col, note, title: String::new(), edited: None, unpublished: false, edited_since_stage: false };
@@ -3268,6 +3270,8 @@ impl App {
         let own = self.store.as_ref().and_then(|st| st.col.entry(note).ok().flatten()).is_some_and(|x| x.parent == Some(cv.id)); Some((el, note, own))
     }
     fn open_note(&mut self, id: BlockId) {
+        // a summary (row 654) is never the page's: whatever asks for it gets it in the column beside the page
+        if self.is_summary(id) { self.summary_show(id, None); return }
         self.canvas_leave();
         self.swap_note(id);
     }
@@ -3292,18 +3296,43 @@ impl App {
     fn beside_ready(&mut self) {
         let Some(note) = self.files.beside.as_ref().map(|b| b.note) else { return };
         let Some(st) = self.store.as_ref() else { self.files.beside = None; return };
-        if !matches!(st.col.entry(note), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { self.files.beside = None; self.beside_keep(); return }
+        if !matches!(st.col.entry(note), Ok(Some(e)) if matches!(e.kind, mn_store::DocKind::Note | mn_store::DocKind::Summary)) { self.files.beside = None; self.beside_keep(); return }
         if st.note != note && !self.others.contains_key(&note) { match st.col.load_note(note) { Ok(d) => { self.others.insert(note, Editor::new(d)); } Err(e) => { eprintln!("beside: {e}"); self.files.beside = None; } } }
     }
     /// A note's "Open Beside" / "Close Beside" (row 649) names the note for the column left of the page; View > Side
     /// Note and the footer's button (row 650) name none: the column is put away or brought back with the note it had
     /// (the open note when it never had one). Put away, the note is remembered.
+    fn is_summary(&self, id: BlockId) -> bool { self.store.as_ref().is_some_and(|st| matches!(st.col.entry(id), Ok(Some(e)) if e.kind == mn_store::DocKind::Summary)) }
+    /// A summary is shown in the column beside the page (brought back when it was put away), at a block of it when
+    /// one is asked for; the sidebar's selection stays with what the page shows.
+    fn summary_show(&mut self, id: BlockId, goto: Option<BlockId>) {
+        match self.files.beside.as_mut() { Some(b) if b.note == id => b.off = false, old => { let w = old.map(|b| b.w).unwrap_or(beside::WIDTH); self.files.beside = Some(beside::Beside::new(id, w)); } }
+        if let Some(b) = self.files.beside.as_mut() { if goto.is_some() { b.goto = goto; } }
+        let shown = if let Some(g) = self.guide.as_ref().and_then(|g| g.shown) { Some(g) } else if let Some(c) = self.files.canvas.as_ref() { Some(c.id) } else { self.store.as_ref().filter(|_| !self.blank).map(|st| st.note) };
+        if let Some(sb) = self.sidebar.as_mut() { sb.selected = shown; }
+        self.beside_keep(); self.layout = None; if let Some(g) = &self.gpu { g.window.request_redraw(); }
+    }
+    /// A note becomes a summary, or a summary a regular note (the row's menu). A note that is the page's own gives the
+    /// page to another entry first; a summary that stops being one leaves the column.
+    fn summary_set(&mut self, id: BlockId, on: bool) {
+        let Some(st) = self.store.as_ref() else { return };
+        if on && st.note == id && !self.blank {
+            fn all(c: &mn_store::Collection, p: Option<BlockId>, out: &mut Vec<BlockId>) { for e in c.list(p).unwrap_or_default() { if e.kind.in_page() { out.push(e.id); } all(c, Some(e.id), out); } }
+            let mut v = vec![]; all(&st.col, None, &mut v); let Some(next) = v.into_iter().find(|n| *n != id) else { self.notice = Some(("A summary is read beside another note: this collection has no other".to_string(), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &self.gpu { g.window.request_redraw(); } return };
+            self.open_note(next);
+        }
+        let Some(st) = self.store.as_mut() else { return };
+        if st.col.set_kind(id, if on { mn_store::DocKind::Summary } else { mn_store::DocKind::Note }).is_err() { return }
+        st.unpublished = true; if let Some(sb) = self.sidebar.as_mut() { sb.set_tree(&st.col); }
+        if on { self.summary_show(id, None); } else { if self.files.beside.as_ref().is_some_and(|b| b.note == id) { self.files.beside = None; self.beside_keep(); self.layout = None; } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
+    }
     fn beside_toggle(&mut self, note: Option<BlockId>) {
         let Some(st) = self.store.as_ref() else { return };
         match (note, self.files.beside.as_mut()) {
             (None, Some(b)) => b.off = !b.off,
             (Some(id), Some(b)) if b.note == id => b.off = !b.off,
-            (id, old) => { let id = id.unwrap_or(st.note); if self.blank || !matches!(st.col.entry(id), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { return }
+            (id, old) => { let Some(id) = id.or_else(|| { fn first(c: &mn_store::Collection, p: Option<BlockId>) -> Option<BlockId> { for e in c.list(p).ok()? { if e.kind == mn_store::DocKind::Summary { return Some(e.id) } if let Some(n) = first(c, Some(e.id)) { return Some(n) } } None } first(&st.col, None) }) else { return };
+                if !matches!(st.col.entry(id), Ok(Some(e)) if e.kind == mn_store::DocKind::Summary) { return }
                 let w = old.map(|b| b.w).unwrap_or(beside::WIDTH); self.files.beside = Some(beside::Beside::new(id, w)); }
         }
         self.beside_keep(); self.layout = None; if let Some(g) = &self.gpu { g.window.request_redraw(); }
@@ -3316,11 +3345,11 @@ impl App {
     /// At a collection's opening: the note named on the command line (`--beside <title>`), else what this machine kept.
     fn beside_restore(&mut self, title: Option<String>) {
         let Some(st) = self.store.as_ref() else { return };
-        let named = title.and_then(|t| self.shots_find(&t, mn_store::DocKind::Note)).map(|id| (id, beside::WIDTH, false));
+        let named = title.and_then(|t| self.shots_find(&t, mn_store::DocKind::Summary).or_else(|| self.shots_find(&t, mn_store::DocKind::Note))).map(|id| (id, beside::WIDTH, false));
         let kept = || if std::env::var_os("MN_NO_DIALOGS").is_some() { None } else { st.session.as_ref().and_then(|s| beside_known(s.original())) };
         // named on the command line while it is also the note the collection opened with: the page takes the next note, so the two sides differ
-        let page = named.filter(|n| n.0 == st.note).and_then(|n| { let mut all = vec![]; fn go(col: &mn_store::Collection, p: Option<BlockId>, out: &mut Vec<BlockId>) { for e in col.list(p).unwrap_or_default() { match e.kind { mn_store::DocKind::Note => out.push(e.id), mn_store::DocKind::Folder => go(col, Some(e.id), out), _ => {} } } } go(&st.col, None, &mut all); all.into_iter().find(|id| *id != n.0) });
-        if let Some((note, w, off)) = named.or_else(kept) { if matches!(st.col.entry(note), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { let mut b = beside::Beside::new(note, w); b.off = off; self.files.beside = Some(b); } }
+        let page = named.filter(|n| n.0 == st.note).and_then(|n| { let mut all = vec![]; fn go(col: &mn_store::Collection, p: Option<BlockId>, out: &mut Vec<BlockId>) { for e in col.list(p).unwrap_or_default() { match e.kind { mn_store::DocKind::Note | mn_store::DocKind::Page => out.push(e.id), mn_store::DocKind::Folder => go(col, Some(e.id), out), _ => {} } } } go(&st.col, None, &mut all); all.into_iter().find(|id| *id != n.0) });
+        if let Some((note, w, off)) = named.or_else(kept) { if matches!(st.col.entry(note), Ok(Some(e)) if matches!(e.kind, mn_store::DocKind::Note | mn_store::DocKind::Summary)) { let mut b = beside::Beside::new(note, w); b.off = off; self.files.beside = Some(b); } }
         if let Some(id) = page { self.open_note(id); self.blank = false; if let Some(sb) = self.sidebar.as_mut() { sb.selected = Some(id); } }
     }
     /// A pointer event is offered to the column first. True: it was the column's.
@@ -3360,6 +3389,7 @@ impl App {
         let told = |me: &mut App, t: &str| { me.notice = Some((t.to_string(), Instant::now() + std::time::Duration::from_secs(6))); if let Some(g) = &me.gpu { g.window.request_redraw(); } };
         let Some(st) = self.store.as_ref() else { return };
         if !matches!(st.col.entry(note), Ok(Some(e)) if e.kind.has_doc()) { told(self, "The note this link points to is not in this collection"); return }
+        if matches!(st.col.entry(note), Ok(Some(e)) if e.kind == mn_store::DocKind::Summary) { self.summary_show(note, block); return }
         let from = (!self.blank && self.files.canvas.is_none() && !self.guide_shown()).then_some((st.note, self.scroll));
         self.open_note(note); self.blank = false;
         if !self.store.as_ref().is_some_and(|st| st.note == note) { return }
@@ -3452,7 +3482,7 @@ impl App {
                 if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             sidebar::Act::NewCanvas => self.new_entry(mn_store::DocKind::Canvas),
             sidebar::Act::Open(id) if self.guide.as_ref().is_some_and(|g| g.has(id)) => { if self.guide.as_ref().is_some_and(|g| g.folder != id) { self.guide_open(id); } }
-            sidebar::Act::Open(id) => { match self.sidebar.as_ref().and_then(|sb| sb.row(id)).map(|r| r.kind) { Some(mn_store::DocKind::Note | mn_store::DocKind::Page) => self.open_note(id), Some(mn_store::DocKind::Canvas) => self.open_canvas(id), _ => {} } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
+            sidebar::Act::Open(id) => { match self.sidebar.as_ref().and_then(|sb| sb.row(id)).map(|r| r.kind) { Some(mn_store::DocKind::Note | mn_store::DocKind::Page | mn_store::DocKind::Summary) => self.open_note(id), Some(mn_store::DocKind::Canvas) => self.open_canvas(id), _ => {} } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             sidebar::Act::Fold(id) => { if let (Some(sb), Some(st)) = (self.sidebar.as_mut(), self.store.as_ref()) { sb.toggle_fold(id); sb.set_tree(&st.col); } if let Some(g) = &self.gpu { g.window.request_redraw(); } }
             sidebar::Act::NewNote => self.new_entry(mn_store::DocKind::Note), sidebar::Act::NewFolder => self.new_entry(mn_store::DocKind::Folder),
             sidebar::Act::Renamed(id, name) => self.rename_entry(id, &name) }

@@ -186,7 +186,7 @@ impl Sidebar {
                 self.last_down = Some((now, id)); self.selected = Some(id);
                 if double { self.start_rename(id, fonts); return (Act::Redraw, true) }
                 // the row selects; a note is also opened by it
-                match kind { DocKind::Note if self.defer_open => { self.pressed_row = Some(id); (Act::Redraw, true) } DocKind::Note | DocKind::Canvas | DocKind::Page => (Act::Open(id), true), _ => (Act::Redraw, true) }
+                match kind { DocKind::Note if self.defer_open => { self.pressed_row = Some(id); (Act::Redraw, true) } DocKind::Note | DocKind::Canvas | DocKind::Page | DocKind::Summary => (Act::Open(id), true), _ => (Act::Redraw, true) }
             }
             // a deferred open: the release on the row that was pressed
             Event::Up { button: Button::Primary, .. } => match (self.pressed_row.take(), at.map(|i| self.rows[i].id)) { (Some(p), Some(id)) if p == id => (Act::Open(id), true), _ => (Act::None, true) },
@@ -262,8 +262,8 @@ impl Sidebar {
             // the caret (folders with something in them), then the kind's icon, then the name
             if row.kind == DocKind::Folder && row.has_children { if let Some(g) = fonts.icon(if self.folded.contains(&row.id) { "caret-right" } else { "caret-down" }, (CARET * s) as f32, paint::color(t::RAIL_GROUP_HEADER_COLOR)) { draw_layout(scene, &g, Affine::translate((x, mid(g.height() as f64)))); } }
             x += (CARET + t::SPACING_75 as f64) * s;
-            let slug = match row.kind { DocKind::Note => Some("note"), DocKind::Page => Some("presentation"), DocKind::Canvas => Some("bounding-box"), DocKind::Folder => None };
-            if let Some(g) = slug.and_then(|g| fonts.icon(g, icon as f32, paint::color(label))) { draw_layout(scene, &g, Affine::translate((x, mid(g.height() as f64)))); x += icon + t::TEXT_TO_VISUAL_75 as f64 * s; }
+            let slug = match row.kind { DocKind::Note => Some("note"), DocKind::Page => Some("presentation"), DocKind::Summary => Some("list-checks"), DocKind::Canvas => Some("bounding-box"), DocKind::Folder => None };
+            if let Some(g) = slug.and_then(|g| fonts.icon(g, icon as f32, paint::color(if row.kind == DocKind::Summary { t::ACCENT_CONTENT_COLOR_DEFAULT } else { label }))) { draw_layout(scene, &g, Affine::translate((x, mid(g.height() as f64)))); x += icon + t::TEXT_TO_VISUAL_75 as f64 * s; }
             if self.rename.as_ref().is_some_and(|(id, _)| *id == row.id) { continue }
             // something of this note is not in the document yet
             let dot = 6.0 * s; let has_dot = changed.contains(&row.id);

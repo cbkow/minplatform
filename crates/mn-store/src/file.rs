@@ -53,12 +53,16 @@ impl std::fmt::Display for Error {
 pub enum DocKind { Folder, Note, Canvas, /// a page written as HTML beside the collection - a deck - shown live in the note's place (canon row 653). It HAS a
     /// note's document: the page's words, block by block, with links to its parts - what Search reads, what a link to a
     /// place lands on, and what a build from before this kind shows (to such a build it is a note).
-    Page }
+    Page, /// a note written to sum up the others (canon row 654): read in the column beside the page, where its links are
+    /// pressed, and never opened in the page itself. To a build from before this kind it is a note.
+    Summary }
 impl DocKind {
-    fn name(self) -> &'static str { match self { DocKind::Folder => "folder", DocKind::Note => "note", DocKind::Canvas => "canvas", DocKind::Page => "page" } }
-    fn parse(s: &str) -> DocKind { match s { "folder" => DocKind::Folder, "canvas" => DocKind::Canvas, "page" => DocKind::Page, _ => DocKind::Note } }
+    fn name(self) -> &'static str { match self { DocKind::Folder => "folder", DocKind::Note => "note", DocKind::Canvas => "canvas", DocKind::Page => "page", DocKind::Summary => "summary" } }
+    fn parse(s: &str) -> DocKind { match s { "folder" => DocKind::Folder, "canvas" => DocKind::Canvas, "page" => DocKind::Page, "summary" => DocKind::Summary, _ => DocKind::Note } }
     /// An entry with a note's document: a note, or a page (whose document is its words).
-    pub fn has_doc(self) -> bool { matches!(self, DocKind::Note | DocKind::Page) }
+    pub fn has_doc(self) -> bool { matches!(self, DocKind::Note | DocKind::Page | DocKind::Summary) }
+    /// An entry that is opened in the page's place (a summary is not: it has the column beside the page).
+    pub fn in_page(self) -> bool { matches!(self, DocKind::Note | DocKind::Page) }
 }
 /// One entry of the collection's tree.
 #[derive(Clone, Debug, PartialEq, Eq)]

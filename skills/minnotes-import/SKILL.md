@@ -164,5 +164,5 @@ here.
 
 ## Which minNotes is used
 
-`MINNOTES_BIN` when set, else the newest walk bundle from b155 on, else the installed minNotes from 3.0.5 on. Older
+`MINNOTES_BIN` when set, else the newest walk bundle from b157 on, else the installed minNotes from 3.0.5 on. Older
 versions have no import without a window and are refused.
