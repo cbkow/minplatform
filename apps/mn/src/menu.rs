@@ -52,7 +52,7 @@ pub fn spec() -> Vec<(&'static str, Vec<Node>)> {
             item("Copy as Markdown", sc_shift('c'), Cmd::CopyMarkdown), Node::Sep,
             Node::Check { label: "Include File Paths", cmd: Cmd::ExportPaths }, Node::Check { label: "Include Video Notes", cmd: Cmd::ExportVideoNotes },
         ]),
-        ("View", vec![item("Sidebar", sc('1'), Cmd::Sidebar), item("Toolbar", sc('2'), Cmd::Toolbar), item("Footer", sc('3'), Cmd::Footer), Node::Sep, item("Reading Mode", sc('r'), Cmd::Reading), item("Back", sc_alt('['), Cmd::Back), item("Open Note Beside", None, Cmd::Beside), item("Show / Hide the User Guide", None, Cmd::GuideToggle), Node::Sep, Node::Check { label: "Light Paper", cmd: Cmd::PaperLight }, Node::Check { label: "New Notes on Light Paper", cmd: Cmd::PaperNew }, Node::Sep, Node::CheckKey { label: "Always on Top", sc: sc_alt('t'), cmd: Cmd::Pin }, Node::Sep, item("Toolbar Over the Page / Across the Window", None, Cmd::ToolbarWide)]),
+        ("View", vec![item("Sidebar", sc('1'), Cmd::Sidebar), item("Toolbar", sc('2'), Cmd::Toolbar), item("Footer", sc('3'), Cmd::Footer), Node::Sep, item("Reading Mode", sc('r'), Cmd::Reading), item("Back", sc_alt('['), Cmd::Back), item("Side Note", sc('4'), Cmd::Beside), item("Show / Hide the User Guide", None, Cmd::GuideToggle), Node::Sep, Node::Check { label: "Light Paper", cmd: Cmd::PaperLight }, Node::Check { label: "New Notes on Light Paper", cmd: Cmd::PaperNew }, Node::Sep, Node::CheckKey { label: "Always on Top", sc: sc_alt('t'), cmd: Cmd::Pin }, Node::Sep, item("Toolbar Over the Page / Across the Window", None, Cmd::ToolbarWide)]),
         ("Help", vec![item("User Guide", None, Cmd::UserGuide), item("Keyboard Shortcuts", sc('/'), Cmd::ShortcutsPage)]),
     ]
 }
@@ -139,7 +139,7 @@ mod native {
     pub struct AppMenu { pub menu: Menu, ids: HashMap<MenuId, Cmd>, recent: Submenu, seen: Option<Vec<String>>, checks: Vec<(Cmd, CheckMenuItem)> }
 
     fn accel(s: Sc) -> Option<Accelerator> {
-        let code = match s.key { 'a' => Code::KeyA, 'b' => Code::KeyB, 'c' => Code::KeyC, 'e' => Code::KeyE, 'h' => Code::KeyH, 'i' => Code::KeyI, 'n' => Code::KeyN, 'o' => Code::KeyO, 'q' => Code::KeyQ, 's' => Code::KeyS, 'u' => Code::KeyU, 'v' => Code::KeyV, 'w' => Code::KeyW, 'x' => Code::KeyX, 'z' => Code::KeyZ, '1' => Code::Digit1, '2' => Code::Digit2, '3' => Code::Digit3, '\\' => Code::Backslash, '[' => Code::BracketLeft, _ => return None };
+        let code = match s.key { 'a' => Code::KeyA, 'b' => Code::KeyB, 'c' => Code::KeyC, 'e' => Code::KeyE, 'h' => Code::KeyH, 'i' => Code::KeyI, 'n' => Code::KeyN, 'o' => Code::KeyO, 'q' => Code::KeyQ, 's' => Code::KeyS, 'u' => Code::KeyU, 'v' => Code::KeyV, 'w' => Code::KeyW, 'x' => Code::KeyX, 'z' => Code::KeyZ, '1' => Code::Digit1, '2' => Code::Digit2, '3' => Code::Digit3, '4' => Code::Digit4, '\\' => Code::Backslash, '[' => Code::BracketLeft, _ => return None };
         let mut m = Modifiers::META; if s.shift { m |= Modifiers::SHIFT; } if s.alt { m |= Modifiers::ALT; }
         Some(Accelerator::new(m, code))
     }

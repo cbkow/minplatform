@@ -117,7 +117,7 @@ Write `asks.json` into the job's `.job` folder:
 python3 scripts/job.py write <job.json> <asks.json>
 ```
 
-It writes `Summary.md` with a link for every line and imports it as the note "Summary".
+It writes `Summary.md` with a link for every line and imports it as the note "Summary", first in the list.
 
 ### 6. Open and report
 
@@ -147,5 +147,5 @@ here.
 
 ## Which minNotes is used
 
-`MINNOTES_BIN` when set, else the newest walk bundle from b148 on, else the installed minNotes from 3.0.5 on. Older
+`MINNOTES_BIN` when set, else the newest walk bundle from b150 on, else the installed minNotes from 3.0.5 on. Older
 versions have no import without a window and are refused.

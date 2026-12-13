@@ -16,10 +16,11 @@ pub enum Out { None, Redraw, Close, Link(String), Width }
 
 pub struct Beside { pub note: BlockId, pub w: f64, /// where it is this frame; zero wide while the window is too narrow for it
     pub rect: Rect, bar: ScrollBar, close: ActionButton, layout: Option<(NoteLayout, (u64, usize, i64, i64, bool))>, drag: Option<f64>, over_grip: bool, s: f64, /// set by the window: bring this block into view at the next paint
-    pub goto: Option<BlockId> }
+    pub goto: Option<BlockId>, /// put away: the note is remembered, the column takes no room
+    pub off: bool }
 
 impl Beside {
-    pub fn new(note: BlockId, w: f64) -> Beside { let mut close = ActionButton::new("x", "Close").size_s(); close.icon_size = Some(min_theme::tokens::ICON_SIZE_SMALL); Beside { note, w: if w >= LEAST { w } else { WIDTH }, rect: Rect::ZERO, bar: ScrollBar::default(), close, layout: None, drag: None, over_grip: false, s: 1.0, goto: None } }
+    pub fn new(note: BlockId, w: f64) -> Beside { let mut close = ActionButton::new("x", "Close").size_s(); close.icon_size = Some(min_theme::tokens::ICON_SIZE_SMALL); Beside { note, w: if w >= LEAST { w } else { WIDTH }, rect: Rect::ZERO, bar: ScrollBar::default(), close, layout: None, drag: None, over_grip: false, s: 1.0, goto: None, off: false } }
     pub fn shown(&self) -> bool { self.rect.width() > 0.0 }
     pub fn hit(&self, x: f64, y: f64) -> bool { self.shown() && (self.drag.is_some() || Rect::new(self.rect.x0, self.rect.y0, self.rect.x1 + GRIP * self.s, self.rect.y1).contains(kurbo::Point::new(x, y))) }
     pub fn dragging(&self) -> bool { self.drag.is_some() || self.bar.dragging() }

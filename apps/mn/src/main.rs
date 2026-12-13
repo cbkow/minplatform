@@ -415,8 +415,8 @@ impl App {
         // the band: across the window (the sidebar starts below it) or over the page only (beside the sidebar)
         // (Windows, row 370: the menu bar is a strip of the window's own, above them both)
         let menu_h = match self.menubar.as_mut() { Some(mb) => { let o = self.files.xopts.unwrap_or_else(export_settings); mb.sync([o.paths, o.video_notes, self.pinned, paint::light(), *self.files.paper_new.get_or_insert_with(new_paper_light)], &mut g.fonts); mb.bar.layout(&mut g.fonts, 0.0, 0.0, w as f64, Rect::new(0.0, 0.0, w as f64, h as f64), s); mb.bar.rect.height() } None => 0.0 };
-        if self.bar_wide { self.top = menu_h + self.bar.layout(&mut g.fonts, 0.0, w as f64, menu_h, s); self.side_w = self.sidebar.as_mut().map(|sb| sb.layout(self.top, h as f64, s, now)).unwrap_or(0.0); if let Some(b) = self.files.beside.as_mut() { self.side_w += b.place(self.side_w, self.top, if beside_ok { w as f64 } else { 0.0 }, h as f64, s); } }
-        else { self.side_w = self.sidebar.as_mut().map(|sb| sb.layout(menu_h, h as f64, s, now)).unwrap_or(0.0); if let Some(b) = self.files.beside.as_mut() { self.side_w += b.place(self.side_w, menu_h, if beside_ok { w as f64 } else { 0.0 }, h as f64, s); } self.top = menu_h + self.bar.layout(&mut g.fonts, self.side_w, w as f64, menu_h, s); }
+        if self.bar_wide { self.top = menu_h + self.bar.layout(&mut g.fonts, 0.0, w as f64, menu_h, s); self.side_w = self.sidebar.as_mut().map(|sb| sb.layout(self.top, h as f64, s, now)).unwrap_or(0.0); if let Some(b) = self.files.beside.as_mut() { self.side_w += b.place(self.side_w, self.top, if beside_ok && !b.off { w as f64 } else { 0.0 }, h as f64, s); } }
+        else { self.side_w = self.sidebar.as_mut().map(|sb| sb.layout(menu_h, h as f64, s, now)).unwrap_or(0.0); if let Some(b) = self.files.beside.as_mut() { self.side_w += b.place(self.side_w, menu_h, if beside_ok && !b.off { w as f64 } else { 0.0 }, h as f64, s); } self.top = menu_h + self.bar.layout(&mut g.fonts, self.side_w, w as f64, menu_h, s); }
         // the sidebar's caret floats over the page's top left corner: it is hit before the band
 
         self.bottom = self.foot.layout(&mut g.fonts, self.side_w, w as f64, h as f64, s);
@@ -437,7 +437,7 @@ impl App {
                 else if self.store.as_ref().and_then(|st| st.session.as_ref()).is_some_and(|x| x.is_untitled()) { ("Untitled \u{2014} not saved to a document yet".to_string(), false) }
                 else if unsaved { (match n { 0 => "Changes not saved to the document".to_string(), 1 => "1 note changed \u{2014} not saved to the document".to_string(), n => format!("{n} notes changed \u{2014} not saved to the document") }, false) }
                 else { (self.status.as_ref().map(|x| x.0.clone()).unwrap_or_else(|| "Saved".to_string()), false) };
-            self.foot.sync(&footer::Shown { pinned: self.pinned, light: paint::light(), can_paper: !self.blank && self.store.is_some() && self.files.canvas.is_none() && !self.guide.as_ref().is_some_and(|g| g.shown.is_some()), text: &text, warn, link: ((self.files.paper_offer.is_some_and(|until| now < until) && !paint::light() || self.files.choice_offer.as_ref().is_some_and(|x| now < x.0)) && self.files.unpack.is_none() && self.files.gather.as_ref().is_none_or(|w| w.readout().is_none()) && self.files.site.as_ref().is_none_or(|w| w.readout().is_none())) || (self.files.gather.as_ref().is_some_and(|w| w.readout().is_some()) || self.files.site.as_ref().is_some_and(|w| w.readout().is_some())) && self.saving.is_none() && !self.status.as_ref().is_some_and(|x| x.1), finding: self.files.find.is_some(), has_note: !self.blank || self.files.canvas.is_some(), has_file: self.store.is_some(), sidebar_open: self.sidebar.as_ref().is_some_and(|sb| !sb.rail.collapsed), can_undo: self.files.canvas.as_ref().filter(|_| self.files.card.is_none()).map(|c| c.can_undo()).unwrap_or(st.can_undo), can_redo: self.files.canvas.as_ref().filter(|_| self.files.card.is_none()).map(|c| c.can_redo()).unwrap_or(st.can_redo), unsaved, saving: self.saving.is_some() }); }
+            self.foot.sync(&footer::Shown { pinned: self.pinned, light: paint::light(), can_paper: !self.blank && self.store.is_some() && self.files.canvas.is_none() && !self.guide.as_ref().is_some_and(|g| g.shown.is_some()), text: &text, warn, link: ((self.files.paper_offer.is_some_and(|until| now < until) && !paint::light() || self.files.choice_offer.as_ref().is_some_and(|x| now < x.0)) && self.files.unpack.is_none() && self.files.gather.as_ref().is_none_or(|w| w.readout().is_none()) && self.files.site.as_ref().is_none_or(|w| w.readout().is_none())) || (self.files.gather.as_ref().is_some_and(|w| w.readout().is_some()) || self.files.site.as_ref().is_some_and(|w| w.readout().is_some())) && self.saving.is_none() && !self.status.as_ref().is_some_and(|x| x.1), finding: self.files.find.is_some(), has_note: !self.blank || self.files.canvas.is_some(), has_file: self.store.is_some(), sidebar_open: self.sidebar.as_ref().is_some_and(|sb| !sb.rail.collapsed), beside_on: self.files.beside.as_ref().is_some_and(|b| !b.off), can_undo: self.files.canvas.as_ref().filter(|_| self.files.card.is_none()).map(|c| c.can_undo()).unwrap_or(st.can_undo), can_redo: self.files.canvas.as_ref().filter(|_| self.files.card.is_none()).map(|c| c.can_redo()).unwrap_or(st.can_redo), unsaved, saving: self.saving.is_some() }); }
         if let (Some(c), Some(cv)) = (self.files.card.as_mut(), self.files.canvas.as_ref()) { if let Some(r) = cv.rect_of(c.el) { if r != c.rect { self.geom_moved = Some(Instant::now()); } c.rect = r; } }
         if let Some(sb) = self.sidebar.as_mut() { sb.defer_open = self.files.canvas.is_some() && self.files.card.is_none(); }
         let page_w = match &self.files.card { Some(c) => (c.rect.width() - 2.0 * CARD_PAD * s).max(120.0 * s), None => (w as f64 - self.side_w - 2.0 * MARGIN * s).max(320.0 * s) };
@@ -655,6 +655,7 @@ impl App {
         self.bar.paint(scene, &mut g.fonts, now); self.foot.paint(scene, &mut g.fonts, now);
         if let Some(sb) = self.sidebar.as_mut() {
             let mut changed = self.changed.clone(); if let Some(st) = self.store.as_ref() { if st.edited.is_some() { changed.insert(st.note); } }
+            sb.beside = self.files.beside.as_ref().filter(|b| !b.off).map(|b| b.note);
             sb.paint(scene, &mut g.fonts, self.guide.as_ref().and_then(|g| g.shown).or(self.files.canvas.as_ref().map(|c| c.id)).or(self.store.as_ref().map(|st| st.note)), &changed, now); if sb.rail.animating(now) || sb.tick(now) { g.window.request_redraw(); }
             if let Some((y, x0)) = sb.drop_line { let c = sb.rail.content_rect(); scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, min_ui::paint::color(min_theme::tokens::ACCENT_BACKGROUND_COLOR_DEFAULT), None, &Rect::new(x0, y - s, c.x1 - 6.0 * s, y + s)); }
             sb.paint_tooltip(scene, &mut g.fonts, view, now); }
@@ -1830,7 +1831,7 @@ impl App {
         self.ctx_for = sb.id_at(x, y); if self.ctx_for.is_some_and(|id| sb.is_guide(id)) { self.ctx_for = None; return }   // (the guide's rows have no menu: nothing of it can be renamed, deleted or added to)
         if let Some(id) = self.ctx_for { sb.selected = Some(id); sb.focused = true; }
         let mut items = vec![];
-        if self.ctx_for.is_some() { items.push(I::with_shortcut("Rename", true, "\u{21b5}")); if let Some(id) = self.ctx_for.filter(|id| sb.row(*id).is_some_and(|r| r.kind == mn_store::DocKind::Note)) { items.push(I::action(if self.files.beside.as_ref().is_some_and(|b| b.note == id) { "Close Beside" } else { "Open Beside" }, true)); } items.push(I::Separator); }
+        if self.ctx_for.is_some() { items.push(I::with_shortcut("Rename", true, "\u{21b5}")); if let Some(id) = self.ctx_for.filter(|id| sb.row(*id).is_some_and(|r| r.kind == mn_store::DocKind::Note)) { items.push(I::action(if self.files.beside.as_ref().is_some_and(|b| b.note == id && !b.off) { "Close Beside" } else { "Open Beside" }, true)); } items.push(I::Separator); }
         items.push(I::with_shortcut("New Note", true, &key(""))); items.push(I::action("New Canvas", true)); items.push(I::with_shortcut("New Folder", true, &key("\u{21e7}")));
         if self.ctx_for.is_some() { items.push(I::Separator); items.push(I::with_shortcut("Delete\u{2026}", true, "\u{232b}")); }
         let (w, h) = g.presenter.size(); let s = g.window.scale_factor();
@@ -3235,27 +3236,33 @@ impl App {
         if !matches!(st.col.entry(note), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { self.files.beside = None; self.beside_keep(); return }
         if st.note != note && !self.others.contains_key(&note) { match st.col.load_note(note) { Ok(d) => { self.others.insert(note, Editor::new(d)); } Err(e) => { eprintln!("beside: {e}"); self.files.beside = None; } } }
     }
-    /// View > Open Note Beside, a note's "Open Beside" (row 649): the note (the open one when none is named) is shown
-    /// in a column left of the page; asked for the note that is there already, the column closes.
+    /// A note's "Open Beside" / "Close Beside" (row 649) names the note for the column left of the page; View > Side
+    /// Note and the footer's button (row 650) name none: the column is put away or brought back with the note it had
+    /// (the open note when it never had one). Put away, the note is remembered.
     fn beside_toggle(&mut self, note: Option<BlockId>) {
-        let Some(st) = self.store.as_ref() else { return }; let note = note.unwrap_or(st.note);
-        if self.files.beside.as_ref().is_some_and(|b| b.note == note) { self.files.beside = None; }
-        else { if !matches!(st.col.entry(note), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { return }
-            let w = self.files.beside.as_ref().map(|b| b.w).or_else(|| st.session.as_ref().and_then(|s| beside_known(s.original())).map(|k| k.1)).unwrap_or(beside::WIDTH);
-            self.files.beside = Some(beside::Beside::new(note, w)); }
+        let Some(st) = self.store.as_ref() else { return };
+        match (note, self.files.beside.as_mut()) {
+            (None, Some(b)) => b.off = !b.off,
+            (Some(id), Some(b)) if b.note == id => b.off = !b.off,
+            (id, old) => { let id = id.unwrap_or(st.note); if self.blank || !matches!(st.col.entry(id), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { return }
+                let w = old.map(|b| b.w).unwrap_or(beside::WIDTH); self.files.beside = Some(beside::Beside::new(id, w)); }
+        }
         self.beside_keep(); self.layout = None; if let Some(g) = &self.gpu { g.window.request_redraw(); }
     }
     /// This machine remembers the column per collection (not in a scripted run).
     fn beside_keep(&self) {
         if std::env::var_os("MN_NO_DIALOGS").is_some() { return }
-        if let Some(p) = self.store.as_ref().and_then(|st| st.session.as_ref()).map(|s| s.original().to_path_buf()) { beside_keep(&p, self.files.beside.as_ref().map(|b| (b.note, b.w))); }
+        if let Some(p) = self.store.as_ref().and_then(|st| st.session.as_ref()).map(|s| s.original().to_path_buf()) { beside_keep(&p, self.files.beside.as_ref().map(|b| (b.note, b.w, b.off))); }
     }
     /// At a collection's opening: the note named on the command line (`--beside <title>`), else what this machine kept.
     fn beside_restore(&mut self, title: Option<String>) {
         let Some(st) = self.store.as_ref() else { return };
-        let named = title.and_then(|t| self.shots_find(&t, mn_store::DocKind::Note)).map(|id| (id, beside::WIDTH));
+        let named = title.and_then(|t| self.shots_find(&t, mn_store::DocKind::Note)).map(|id| (id, beside::WIDTH, false));
         let kept = || if std::env::var_os("MN_NO_DIALOGS").is_some() { None } else { st.session.as_ref().and_then(|s| beside_known(s.original())) };
-        if let Some((note, w)) = named.or_else(kept) { if matches!(st.col.entry(note), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { self.files.beside = Some(beside::Beside::new(note, w)); } }
+        // named on the command line while it is also the note the collection opened with: the page takes the next note, so the two sides differ
+        let page = named.filter(|n| n.0 == st.note).and_then(|n| { let mut all = vec![]; fn go(col: &mn_store::Collection, p: Option<BlockId>, out: &mut Vec<BlockId>) { for e in col.list(p).unwrap_or_default() { match e.kind { mn_store::DocKind::Note => out.push(e.id), mn_store::DocKind::Folder => go(col, Some(e.id), out), _ => {} } } } go(&st.col, None, &mut all); all.into_iter().find(|id| *id != n.0) });
+        if let Some((note, w, off)) = named.or_else(kept) { if matches!(st.col.entry(note), Ok(Some(e)) if e.kind == mn_store::DocKind::Note) { let mut b = beside::Beside::new(note, w); b.off = off; self.files.beside = Some(b); } }
+        if let Some(id) = page { self.open_note(id); self.blank = false; if let Some(sb) = self.sidebar.as_mut() { sb.selected = Some(id); } }
     }
     /// A pointer event is offered to the column first. True: it was the column's.
     fn beside_event(&mut self, e: &min_ui::Event) -> bool {
@@ -3273,7 +3280,7 @@ impl App {
         if self.cursor != want { self.cursor = want; g.window.set_cursor(winit::cursor::Cursor::Icon(want)); }
         g.window.request_redraw();
         match out {
-            beside::Out::Close => { self.files.beside = None; self.beside_keep(); self.layout = None; }
+            beside::Out::Close => { if let Some(b) = self.files.beside.as_mut() { b.off = true; } self.beside_keep(); self.layout = None; }
             beside::Out::Width => self.beside_keep(),
             beside::Out::Link(u) => { if u.starts_with(place::LINK) { self.place_open(&u); } else if !u.starts_with(guide::LINK) && !open::url(&u) { self.notice = Some((format!("This link is not one minNotes opens: {u}"), Instant::now() + std::time::Duration::from_secs(6))); } }
             beside::Out::Redraw | beside::Out::None => {}
@@ -3467,7 +3474,7 @@ impl App {
             // a press on a button is the button's to the end: the release must come back here, not go to the page
             if hit.is_some() || e.pos().is_some_and(|(x, y)| self.splash.iter().any(|b| b.hit(x, y))) { return true } }
         let (did, on_foot) = self.foot.event(&e, now);
-        if !did.is_empty() || on_foot { for d in did { self.menu_cmd(match d { footer::Do::Pin => menu::Cmd::Pin, footer::Do::Paper => menu::Cmd::PaperLight, footer::Do::Undo => menu::Cmd::Undo, footer::Do::Redo => menu::Cmd::Redo, footer::Do::Save => menu::Cmd::Save, footer::Do::Sidebar => menu::Cmd::Sidebar, footer::Do::Readout => { if self.files.paper_offer.take().is_some_and(|until| Instant::now() < until) && !paint::light() { self.set_paper(true); } else if self.files.choice_offer.as_ref().is_some_and(|x| Instant::now() < x.0) { self.choice_offer_take(); } else if let Some(w) = self.files.gather.as_mut() { w.shown = true; } else if let Some(w) = self.files.site.as_mut() { w.shown = true; } continue } footer::Do::Find => { if self.files.find.is_some() { self.find_close(); } else { self.find_open(); } continue } }); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return true }
+        if !did.is_empty() || on_foot { for d in did { self.menu_cmd(match d { footer::Do::Pin => menu::Cmd::Pin, footer::Do::Paper => menu::Cmd::PaperLight, footer::Do::Undo => menu::Cmd::Undo, footer::Do::Redo => menu::Cmd::Redo, footer::Do::Save => menu::Cmd::Save, footer::Do::Sidebar => menu::Cmd::Sidebar, footer::Do::Beside => menu::Cmd::Beside, footer::Do::Readout => { if self.files.paper_offer.take().is_some_and(|until| Instant::now() < until) && !paint::light() { self.set_paper(true); } else if self.files.choice_offer.as_ref().is_some_and(|x| Instant::now() < x.0) { self.choice_offer_take(); } else if let Some(w) = self.files.gather.as_mut() { w.shown = true; } else if let Some(w) = self.files.site.as_mut() { w.shown = true; } continue } footer::Do::Find => { if self.files.find.is_some() { self.find_close(); } else { self.find_open(); } continue } }); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return true }
         let (tools, on_bar) = self.bar.event(&e, now);
         if !tools.is_empty() || on_bar { for tool in tools { self.tool(tool); } if let Some(g) = &self.gpu { g.window.request_redraw(); } return true }
         let (Some(sb), Some(g)) = (self.sidebar.as_mut(), self.gpu.as_mut()) else { return false };
@@ -4636,13 +4643,13 @@ fn same_but_view(a: &Doc, b: &Doc) -> bool {
 const READING_HINT: &str = if cfg!(target_os = "macos") { "Reading \u{2014} press \u{2318}R to edit" } else { "Reading \u{2014} press Ctrl+R to edit" };
 /// The note beside the page and the column's width, as this machine last left each collection (row 649): `beside.json`.
 fn beside_file() -> std::path::PathBuf { sessions_root().parent().unwrap_or(std::path::Path::new(".")).join("beside.json") }
-fn beside_known(path: &std::path::Path) -> Option<(BlockId, f64)> {
+fn beside_known(path: &std::path::Path) -> Option<(BlockId, f64, bool)> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(beside_file()).ok()?).ok()?; let e = v.get(path.to_string_lossy().as_ref())?;
-    Some((BlockId::parse(e.get("note")?.as_str()?)?, e.get("w").and_then(|w| w.as_f64()).unwrap_or(beside::WIDTH)))
+    Some((BlockId::parse(e.get("note")?.as_str()?)?, e.get("w").and_then(|w| w.as_f64()).unwrap_or(beside::WIDTH), e.get("off").and_then(|o| o.as_bool()).unwrap_or(false)))
 }
-fn beside_keep(path: &std::path::Path, what: Option<(BlockId, f64)>) {
+fn beside_keep(path: &std::path::Path, what: Option<(BlockId, f64, bool)>) {
     let f = beside_file(); let mut v: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let k = path.to_string_lossy().into_owned(); match what { Some((n, w)) => { v.insert(k, serde_json::json!({ "note": n.to_string(), "w": w })); } None => { if v.remove(&k).is_none() { return } } }
+    let k = path.to_string_lossy().into_owned(); match what { Some((n, w, off)) => { v.insert(k, serde_json::json!({ "note": n.to_string(), "w": w, "off": off })); } None => { if v.remove(&k).is_none() { return } } }
     if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); } let _ = std::fs::write(&f, serde_json::Value::Object(v).to_string());
 }
 fn reading_file() -> std::path::PathBuf { sessions_root().parent().unwrap_or(std::path::Path::new(".")).join("reading.json") }

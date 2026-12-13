@@ -9,14 +9,15 @@ use vello::Scene;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Do { Pin, /// this note's paper, light or dark (row 643) - where Reading was until it went to the toolbar
-    Paper, Find, Undo, Redo, Save, Sidebar, /// the readout was pressed while it stands for something that can be shown
+    Paper, Find, Undo, Redo, Save, Sidebar, /// the note beside the page, put away or brought back (row 650)
+    Beside, /// the readout was pressed while it stands for something that can be shown
     Readout }
 const ORDER: [Do; 6] = [Do::Pin, Do::Paper, Do::Find, Do::Undo, Do::Redo, Do::Save];
 
 pub struct Shown<'a> { pub text: &'a str, /// the readout is a warning (a save that failed)
     pub warn: bool, /// the readout can be pressed (a copy under way whose window is put away)
     pub link: bool, /// the find bar is open
-    pub finding: bool, pub has_note: bool, pub has_file: bool, pub sidebar_open: bool, pub can_undo: bool, pub can_redo: bool, pub unsaved: bool, pub saving: bool, /// reading (row 358); `locked`: and it cannot be left (a page of the guide)
+    pub finding: bool, pub has_note: bool, pub has_file: bool, pub sidebar_open: bool, pub beside_on: bool, pub can_undo: bool, pub can_redo: bool, pub unsaved: bool, pub saving: bool, /// reading (row 358); `locked`: and it cannot be left (a page of the guide)
     pub light: bool, pub can_paper: bool, /// the window is kept above the others (row 366)
     pub pinned: bool }
 
@@ -34,7 +35,7 @@ impl Footer {
             b("arrow-counter-clockwise", format!("Undo ({})", key("Z")), true), b("arrow-clockwise", format!("Redo ({})", key("Shift+Z")), true),
             b("floppy-disk", format!("Save ({})", key("S")), true),
         ]).compact();
-        let side = ActionGroup::new(vec![ActionButton::new("sidebar-simple", &format!("Sidebar ({})", key("1")))]).compact();
+        let side = ActionGroup::new(vec![ActionButton::new("sidebar-simple", &format!("Sidebar ({})", key("1"))), ActionButton::new("square-split-horizontal", &format!("Side Note ({})", key("4")))]).compact();
         Footer { side, group, rect: Rect::ZERO, tooltips: Tooltips::default(), hidden: false, scale: 1.0, text: String::new(), warn: false, link: false }
     }
     /// Places the row from `x0` to `x1` with its bottom at `bottom`; returns its height (0 when hidden).
@@ -51,8 +52,9 @@ impl Footer {
     pub fn sync(&mut self, s: &Shown) {
         self.text = s.text.to_string(); self.warn = s.warn; self.link = s.link;
         if let Some(b) = self.side.buttons.first_mut() { b.enabled = s.has_file; b.selected = s.has_file && s.sidebar_open; }
+        if let Some(b) = self.side.buttons.get_mut(1) { b.enabled = s.has_note; b.selected = s.has_note && s.beside_on; }
         for (b, what) in self.group.buttons.iter_mut().zip(ORDER) {
-            let (enabled, selected) = match what { Do::Sidebar | Do::Readout => (false, false), Do::Paper => { b.icon = if s.light { "sun" } else { "moon" }; b.tooltip = if s.light { "Light paper \u{2014} press for dark".to_string() } else { "Dark paper \u{2014} press for light".to_string() }; (s.can_paper, false) } Do::Pin => (true, s.pinned), Do::Find => (s.has_note, s.finding), Do::Undo => (s.has_note && s.can_undo, false), Do::Redo => (s.has_note && s.can_redo, false),
+            let (enabled, selected) = match what { Do::Sidebar | Do::Beside | Do::Readout => (false, false), Do::Paper => { b.icon = if s.light { "sun" } else { "moon" }; b.tooltip = if s.light { "Light paper \u{2014} press for dark".to_string() } else { "Dark paper \u{2014} press for light".to_string() }; (s.can_paper, false) } Do::Pin => (true, s.pinned), Do::Find => (s.has_note, s.finding), Do::Undo => (s.has_note && s.can_undo, false), Do::Redo => (s.has_note && s.can_redo, false),
                 // lit while something is not in the document yet
                 Do::Save => (s.has_file && !s.saving, s.unsaved) };
             b.enabled = enabled; b.selected = selected && enabled;
@@ -63,7 +65,7 @@ impl Footer {
     pub fn event(&mut self, e: &Event, now: Instant) -> (Vec<Do>, bool) {
         if self.hidden { return (vec![], false) }
         let mut out: Vec<Do> = self.group.event(e, now).into_iter().filter(|(_, r)| *r == Response::Clicked).map(|(i, _)| ORDER[i]).collect();
-        if self.side.event(e, now).into_iter().any(|(_, r)| r == Response::Clicked) { out.push(Do::Sidebar); }
+        for (i, r) in self.side.event(e, now) { if r == Response::Clicked { out.push(if i == 0 { Do::Sidebar } else { Do::Beside }); } }
         if let (true, Event::Down { x, y, .. }) = (self.link, e) { if Rect::new(self.side.rect.x1, self.rect.y0, self.group.rect.x0, self.rect.y1).contains(kurbo::Point::new(*x, *y)) { out.push(Do::Readout); } }
         if matches!(e, Event::Down { .. }) { self.tooltips.pressed(now); }
         let over = self.group.buttons.iter().chain(self.side.buttons.iter()).enumerate().find(|(_, b)| b.hovered()).map(|(i, b)| (i as u64, b.rect, b.tooltip.clone()));

@@ -29,7 +29,8 @@ pub enum Act { None, Redraw, /// the header's buttons
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav { Up, Down, Left, Right }
 
-pub struct Sidebar {
+pub struct Sidebar { /// the note shown beside the page (row 650): its row carries a mark
+    pub beside: Option<BlockId>,
     /// a note's row that dragged blocks would go to: outlined (row 307)
     pub drop_row: Option<BlockId>, /// a dragged row would go BETWEEN rows here: the line's height in the window and where it begins
     pub drop_line: Option<(f64, f64)>,
@@ -51,7 +52,7 @@ impl Sidebar {
         let key = |k: &str| if cfg!(target_os = "macos") { format!("{}\u{2318}N", k) } else { format!("Ctrl+{}N", if k.is_empty() { "" } else { "Shift+" }) };
         let head = ActionGroup::new(vec![ActionButton::new("note-pencil", &format!("New note ({})", key(""))), ActionButton::new("bounding-box", "New canvas"), ActionButton::new("folder-simple-plus", &format!("New folder ({})", key("\u{21e7}")))]).compact();
         let mut query = TextField::new(Family::Sans, t::RAIL_LABEL_SIZE); query.placeholder = "Search".into();
-        Sidebar { defer_open: false, pressed_row: None, query, results: None, scanning: false, rhover: None, drop_row: None, drop_line: None, head, search: Rect::ZERO, tooltips: Tooltips::default(), rail, guide: vec![], rows: vec![], folded: HashSet::new(), selected: None, focused: false, hover: None, rename: None, last_down: None, scale: 1.0 } }
+        Sidebar { beside: None, defer_open: false, pressed_row: None, query, results: None, scanning: false, rhover: None, drop_row: None, drop_line: None, head, search: Rect::ZERO, tooltips: Tooltips::default(), rail, guide: vec![], rows: vec![], folded: HashSet::new(), selected: None, focused: false, hover: None, rename: None, last_down: None, scale: 1.0 } }
     /// Reads the tree again (after a create, a rename, a delete, a merge).
     pub fn set_tree(&mut self, col: &Collection) {
         fn walk(col: &Collection, parent: Option<BlockId>, depth: usize, folded: &HashSet<BlockId>, out: &mut Vec<Row>) {
@@ -267,7 +268,9 @@ impl Sidebar {
             // something of this note is not in the document yet
             let dot = 6.0 * s; let has_dot = changed.contains(&row.id);
             if has_dot { scene.fill(peniko::Fill::NonZero, Affine::IDENTITY, paint::color(label), None, &kurbo::Circle::new((r.x1 - t::SPACING_100 as f64 * s - dot / 2.0, r.y0 + r.height() / 2.0), dot / 2.0)); }
-            let l = fonts.layout_fit(&row.title, Family::Sans, t::RAIL_LABEL_SIZE * s as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(label), (r.x1 - x - t::SPACING_75 as f64 * s - if has_dot { dot + t::SPACING_100 as f64 * s } else { 0.0 }).max(10.0));
+            // the note shown beside the page: the column's glyph at the row's end, left of the dot
+            let mut mark_w = 0.0; if self.beside == Some(row.id) { if let Some(g) = fonts.icon("square-split-horizontal", icon as f32, paint::color(label)) { mark_w = icon + t::SPACING_75 as f64 * s; draw_layout(scene, &g, Affine::translate((r.x1 - t::SPACING_100 as f64 * s - if has_dot { dot + t::SPACING_100 as f64 * s } else { 0.0 } - icon, mid(g.height() as f64)))); } }
+            let l = fonts.layout_fit(&row.title, Family::Sans, t::RAIL_LABEL_SIZE * s as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(label), (r.x1 - x - t::SPACING_75 as f64 * s - mark_w - if has_dot { dot + t::SPACING_100 as f64 * s } else { 0.0 }).max(10.0));
             draw_layout(scene, &l, Affine::translate((x, mid(l.height() as f64))));
         }
         if let Some((id, f)) = self.rename.as_mut() { if let Some(i) = self.rows.iter().position(|r| r.id == *id) {

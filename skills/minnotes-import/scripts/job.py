@@ -37,7 +37,7 @@ def minnotes():
     best = None
     for d in walks.glob("b*/minNotes.app/Contents/MacOS/minNotes"):
         m = re.fullmatch(r"b(\d+)", d.parents[3].name)
-        if m and int(m.group(1)) >= 148 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
+        if m and int(m.group(1)) >= 150 and (best is None or int(m.group(1)) > best[0]): best = (int(m.group(1)), d)
     if best: return str(best[1])
     app = Path("/Applications/minNotes.app")
     if app.exists():
@@ -181,7 +181,7 @@ def write(args):
                 out.append(f"- [{esc(note)}{where}]({l['link']}): {esc(words)}")
         out.append("")
     md = Path(job["folder"]) / ".job" / "Summary.md"; md.write_text("\n".join(out))
-    run_minnotes(["--job-import", job["collection"], str(md), "--job-out", str(md.with_suffix(".json"))])
+    run_minnotes(["--job-import", job["collection"], str(md), "--job-first", "--job-out", str(md.with_suffix(".json"))])   # the summary heads the list
     print(json.dumps({"summary": str(md), "asks": len(asks), "links": sum(len(set(a["lines"])) for a in asks)}, indent=1))
 
 
