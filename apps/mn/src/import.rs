@@ -26,20 +26,21 @@ const LARGEST_PAGE: u64 = 1 << 30;
 pub enum Family { Markdown, Html, Text, /// one code block; the language is the extension
     Code(String), /// a table; the separator (None: found from the first line)
     Table(Option<char>), Docx, Xlsx, Odt, Ods, /// through the system's converter (macOS)
-    Rtf }
+    Rtf, /// an entry of its own kind, shown by the PDF's view (row 655): its block, then its pages' words
+    Pdf }
 
 const CODE: [&str; 38] = ["py", "js", "ts", "jsx", "tsx", "c", "cc", "cpp", "cxx", "h", "hpp", "m", "mm", "cs", "java", "kt", "swift", "go", "rs", "rb", "php", "sh", "bash", "zsh", "sql", "json", "yaml", "yml", "toml", "xml", "ini", "css", "scss", "lua", "pl", "r", "cmake", "ps1"];
 /// What the file panel offers, a family at a time.
 #[cfg(target_os = "macos")] const RICH: &[&str] = &["docx", "odt", "rtf", "doc"];
 #[cfg(not(target_os = "macos"))] const RICH: &[&str] = &["docx", "odt"];
-pub const FILTERS: [(&str, &[&str]); 7] = [("Word, OpenDocument, RTF", RICH), ("Spreadsheet (Excel, OpenDocument)", &["xlsx", "ods"]), ("Markdown", &["md", "markdown", "mdown"]), ("Web page", &["html", "htm"]), ("Plain text", &["txt", "text", "log"]), ("Table (CSV, TSV)", &["csv", "tsv", "tab"]), ("Source code", &CODE)];
+pub const FILTERS: [(&str, &[&str]); 8] = [("PDF", &["pdf"]), ("Word, OpenDocument, RTF", RICH), ("Spreadsheet (Excel, OpenDocument)", &["xlsx", "ods"]), ("Markdown", &["md", "markdown", "mdown"]), ("Web page", &["html", "htm"]), ("Plain text", &["txt", "text", "log"]), ("Table (CSV, TSV)", &["csv", "tsv", "tab"]), ("Source code", &CODE)];
 pub fn extensions() -> Vec<&'static str> { FILTERS.iter().flat_map(|f| f.1.iter().copied()).collect() }
 
 pub fn family(path: &Path) -> Option<Family> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() { "md" | "markdown" | "mdown" => Family::Markdown, "html" | "htm" => Family::Html, "txt" | "text" => Family::Text, "csv" => Family::Table(None), "tsv" | "tab" => Family::Table(Some('\t')),
         // a log is lines to be read as they are, in one face: a code block of no language
-        "docx" => Family::Docx, "xlsx" => Family::Xlsx, "odt" => Family::Odt, "ods" => Family::Ods, "rtf" | "doc" if cfg!(target_os = "macos") => Family::Rtf,
+        "pdf" => Family::Pdf, "docx" => Family::Docx, "xlsx" => Family::Xlsx, "odt" => Family::Odt, "ods" => Family::Ods, "rtf" | "doc" if cfg!(target_os = "macos") => Family::Rtf,
         "log" => Family::Code(String::new()), e if CODE.contains(&e) => Family::Code(ext), _ => return None })
 }
 
@@ -53,6 +54,8 @@ pub struct Done {
     pub lost: usize,
     /// the largest table's rows and cells, when it is over [`CAP`]
     pub big: Option<(usize, usize)>,
+    /// a PDF: the entry made of it is a PDF entry, not a note
+    pub pdf: bool,
 }
 
 fn block(kind: Kind, text: String) -> Block { Block { id: BlockId::new(), parent: None, rank: Rank::first(), kind, text, spans: Spans::new(), conflict: None, children: vec![] } }
@@ -158,11 +161,12 @@ pub fn read(path: &Path, places: &Places) -> Result<Done, String> {
     let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     let text_kind = matches!(fam, Family::Markdown | Family::Text | Family::Code(_) | Family::Table(_));
     if len > if text_kind { LARGEST } else { LARGEST_PAGE } { return Err("The file is too large to be a note \u{2014} drop it into a note to attach it instead.".into()) }
-    let text = if matches!(fam, Family::Docx | Family::Xlsx | Family::Odt | Family::Ods | Family::Rtf) { String::new() } else { decode(&std::fs::read(path).map_err(|e| e.to_string())?) };
+    let text = if matches!(fam, Family::Pdf | Family::Docx | Family::Xlsx | Family::Odt | Family::Ods | Family::Rtf) { String::new() } else { decode(&std::fs::read(path).map_err(|e| e.to_string())?) };
     let mut lost = 0;
     let folder = path.parent().unwrap_or(Path::new("."));
     let opts = crate::paste::Opts { colours: true, local: true, cells: true };
     let rich = matches!(fam, Family::Markdown | Family::Html | Family::Rtf);
+    let pdf = fam == Family::Pdf;
     let light = matches!(fam, Family::Docx | Family::Xlsx | Family::Odt | Family::Ods | Family::Rtf);
     let mut clip: Clip = match fam {
         Family::Markdown => crate::paste::from_markdown_with(&text, true),
@@ -176,11 +180,31 @@ pub fn read(path: &Path, places: &Places) -> Result<Done, String> {
         Family::Xlsx => { let (c, n) = crate::import_office::xlsx(path, places)?; lost = n; c }
         Family::Ods => { let (c, n) = crate::import_office::ods(path, places)?; lost = n; c }
         Family::Rtf => crate::paste::from_html_with(&converted(path)?, opts),
+        Family::Pdf => pdf_clip(path, places)?,
     };
     if rich { lost += keep_pictures(&mut clip, folder, places); }
     if clip.is_empty() { return Err("Nothing in the file could be read as a note.".into()) }
     let big = clip.iter().filter_map(|t| size(t)).filter(|s| s.1 > CAP).max_by_key(|s| s.1);
-    Ok(Done { title: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), clip, lost, big, light })
+    Ok(Done { title: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), clip, lost, big, light, pdf })
+}
+
+/// A PDF entry's document: the PDF's block - the file kept with the collection as a picture is, so its folder can be
+/// moved (a file that cannot be copied is referenced where it lies) - then a section a page: "Page N" and the page's
+/// words, lines joined into paragraphs. A page without words (a scan, a picture) has no section.
+fn pdf_clip(path: &Path, places: &Places) -> Result<Clip, String> {
+    let record = { let r = places.record(path)?; match (serde_json::from_str::<serde_json::Value>(&r), places.keep(path)) { (Ok(mut v), Ok(kept)) => { if let Some(o) = v.as_object_mut() { o.insert("src".into(), kept); } v.to_string() } _ => r } };
+    let (pages, _, _) = crate::pdf::info(path)?; let mut clip: Clip = vec![vec![block(Kind::Media { descriptor: record }, String::new())]];
+    for p in 0..pages.min(2000) {
+        let Ok(t) = crate::pdf::text(path, p) else { continue }; if t.chars.is_empty() { continue }
+        let words = t.words(0, t.chars.len() - 1); let mut paras: Vec<String> = vec![];
+        for line in words.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let fresh = paras.last().is_none_or(|l| l.ends_with(['.', '?', '!', ':']) || l.chars().count() < 40);
+            if fresh { paras.push(line.to_string()) } else if let Some(l) = paras.last_mut() { l.push(' '); l.push_str(line); } }
+        if paras.is_empty() { continue }
+        clip.push(vec![block(Kind::Heading { level: 2 }, format!("Page {}", p + 1))]);
+        for para in paras { clip.push(vec![block(Kind::Paragraph, para)]); }
+    }
+    Ok(clip)
 }
 
 /// The blocks as a note.

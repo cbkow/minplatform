@@ -1686,8 +1686,8 @@ impl App {
     fn import_land(&mut self, done: import::Done) {
         let (Some(st), Some(sb)) = (self.store.as_mut(), self.sidebar.as_mut()) else { return };
         let parent = match self.files.import_parent { Some(p) => p, None => sb.selected.or(Some(st.note)).and_then(|s| sb.row(s)).and_then(|r| if r.kind == mn_store::DocKind::Folder { Some(r.id) } else { r.parent }) };
-        let made = st.col.create(parent, mn_store::DocKind::Note, &done.title).and_then(|id| st.col.save_note(id, &import::doc_of(&done.clip)).map(|_| id));
-        if let Ok(id) = &made { if done.light || new_paper_light() { let _ = st.col.set_paper(*id, "light"); } }
+        let made = st.col.create(parent, if done.pdf { mn_store::DocKind::Pdf } else { mn_store::DocKind::Note }, &done.title).and_then(|id| st.col.save_note(id, &import::doc_of(&done.clip)).map(|_| id));
+        if let Ok(id) = &made { if !done.pdf && (done.light || new_paper_light()) { let _ = st.col.set_paper(*id, "light"); } }
         let id = match made { Ok(id) => id, Err(e) => { eprintln!("import: {e}"); use min_ui::text_button::Variant as V; self.ask(Ask::Notice, &format!("Couldn\u{2019}t import \u{201c}{}\u{201d}", done.title), &e.to_string(), vec![("OK", V::Primary)]); return } };
         st.unpublished = true; st.edited_since_stage = true; sb.set_tree(&st.col); sb.selected = Some(id); sb.focused = false; self.changed.insert(id);
         println!("imported: {} ({} blocks, {} pictures not found)", done.title, done.clip.iter().map(|t| t.len()).sum::<usize>(), done.lost);
