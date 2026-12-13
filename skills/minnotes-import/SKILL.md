@@ -65,10 +65,19 @@ python3 scripts/job.py collect <job.json> <the time> "<title>" "<title>" ...
 ```
 
 It waits for each download to finish (up to ten minutes, `JOB_WAIT` in seconds to change it), moves it into
-`Sources`, and lists what it did not find. A 100 MB sheet takes about two minutes. Close the tabs you opened.
+`Sources`, and lists what it did not find. A 100 MB sheet takes about two minutes.
 
-Without Chrome tools: ask the user to download the files themselves (File > Download in each), then run `collect`
-with the same titles, or `add` with the paths. Files already on disk go in with:
+When the browser tools answer that the extension is not connected, do not give up at the first answer:
+
+1. Check that Chrome is running (`pgrep -x "Google Chrome"`). If it is not, start it (`open -a "Google Chrome"`) and
+   wait a few seconds.
+2. Ask for the tab list again, up to three times a few seconds apart. A connection that dropped usually comes back on
+   the second try.
+3. Only then tell the user, and offer the two ways on: they download the files themselves (File > Download in each),
+   after which `collect` with the same titles or `add` with the paths takes over; or they start the session again with
+   `claude --chrome`. A session started without the browser tools cannot gain them from inside.
+
+Close every tab you opened. Files already on disk go in with:
 
 ```
 python3 scripts/job.py add <job.json> <file> ...
