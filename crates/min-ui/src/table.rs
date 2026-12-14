@@ -261,7 +261,7 @@ impl Table {
         let rh = self.rh(); let (first, end) = visible_rows(self.bar.offset, body.height(), rh, self.rows.min(src.len())); let px = t::BODY_SIZE_S * s as f32;
         for i in first..end {
             let r = self.row_rect(i); let info = src.row(i); let selected = self.sel.is_selected(i);
-            if selected { paint::rect(scene, r, if self.focused { t::SELECTION_BACKGROUND_COLOR_EMPHASIZED } else { t::SELECTION_BACKGROUND_COLOR }); }
+            if selected { paint::rect(scene, r, if self.focused { t::RAIL_ROW_ACTIVE_FILL } else { t::SELECTION_BACKGROUND_COLOR }); }
             else if self.hover == Some(i) { paint::rect(scene, r, t::HOVER_BACKGROUND_COLOR); }
             for (c, (x0, x1)) in self.cols.iter().enumerate() {
                 let mut x = x0 + pad;

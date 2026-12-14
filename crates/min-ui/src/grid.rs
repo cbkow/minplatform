@@ -161,7 +161,7 @@ impl Grid {
         let (first, end) = self.geom.visible(self.bar.offset, self.rect.height(), self.n.min(src.len())); let px = t::BODY_SIZE_S * s as f32; let side = self.tile * s;
         for i in first..end {
             let c = self.cell_rect(i); let back = c.inflate(-2.0 * s, -2.0 * s); let radius = t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s;
-            if self.sel.is_selected(i) { paint::rounded(scene, back, radius, if self.focused { t::SELECTION_BACKGROUND_COLOR_EMPHASIZED } else { t::SELECTION_BACKGROUND_COLOR }); }
+            if self.sel.is_selected(i) { paint::rounded(scene, back, radius, if self.focused { t::RAIL_ROW_ACTIVE_FILL } else { t::SELECTION_BACKGROUND_COLOR }); }
             else if self.hover == Some(i) { paint::rounded(scene, back, radius, t::HOVER_BACKGROUND_COLOR); }
             let side = side.min(c.width() - 2.0 * s); let pic = Rect::new(c.x0 + (c.width() - side) / 2.0, c.y0 + PAD * s, c.x0 + (c.width() + side) / 2.0, c.y0 + PAD * s + side);
             match src.image(i) {

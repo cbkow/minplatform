@@ -92,6 +92,8 @@ struct SideRow { rect: Rect, path: Option<PathBuf>, enabled: bool, /// a subscri
 /// Logical px.
 /// The sidebar's and the bars' own grey (row 661): #272727, between the theme's gray-75 and gray-100 - gray-100 was
 /// tried first and the owner asked for "a slight shade darker" (2026-12-14).
+/// A section's tile on the sidebar: #2f2f2f, as far above the bars' grey as layer 2 is above layer 1.
+const TILE: min_theme::Color = min_theme::Color { r: 47.0 / 255.0, g: 47.0 / 255.0, b: 47.0 / 255.0, a: 1.0 };
 const BARS: min_theme::Color = min_theme::Color { r: 39.0 / 255.0, g: 39.0 / 255.0, b: 39.0 / 255.0, a: 1.0 };
 /// The rows the tasks' panel shows at a time.
 const TASK_ROWS: usize = 8;
@@ -2532,8 +2534,9 @@ impl Ui {
             rows.push(SideRow { rect: r, path: path.map(Path::to_path_buf), enabled, job, all, share: None });
         };
         for (i, (rows, empty)) in lists.iter().enumerate() {
-            let open = self.sections[i].expanded; let _body_h = if !open { 0.0 } else if rows.is_empty() { row_h } else { rows.len() as f64 * row_h } + if open { 6.0 * s } else { 0.0 };
-            // (no tile behind a section: the whole sidebar is one lighter surface now, and a tile would be a darker hole in it)
+            let open = self.sections[i].expanded; let body_h = if !open { 0.0 } else if rows.is_empty() { row_h } else { rows.len() as f64 * row_h } + if open { 6.0 * s } else { 0.0 };
+            // (the tile behind a section, as in the family's rail - a step lighter than the sidebar it lies on, as layer 2 is over layer 1)
+            if body_h + head_h2 > 0.0 { paint::rounded(scene, Rect::new(x0, y, x1, y + head_h2 + body_h), t::CORNER_RADIUS_500 as f64 * s, TILE); }
             self.sections[i].rect = Rect::new(x0, y, x1, y + head_h2); self.sections[i].paint(scene, fonts, s, now, i == 0);
             // (the shares' header carries the plus)
             if i == 1 { let sb = t::ACTION_BUTTON_HEIGHT_S as f64 * s; self.share_add.rect = Rect::new(x1 - 8.0 * s - sb, y + (head_h2 - sb) / 2.0, x1 - 8.0 * s, y + (head_h2 + sb) / 2.0); self.share_add.corners = Corners::all(t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s); self.share_add.paint(scene, fonts, s, now); }
