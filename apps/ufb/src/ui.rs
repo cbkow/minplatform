@@ -188,7 +188,8 @@ pub struct Ui {
     /// application that took the files moves them AFTER the drag is over - the owner's walk, 2026-11-16)
     recheck: Vec<Instant>,
     asks: VecDeque<Arc<crate::ops::Question>>, /// what copies and moves could not do, each waiting to be shown (the failures, how many more there were, whether it was a move)
-    fails: VecDeque<(Vec<crate::ops::Failure>, u64, bool)>, op_cancel: ActionButton, op_rect: Rect, op_list: bool, /// the tasks' panel (row 508): its card, a button a row (stop or dismiss), Clear Finished, the list as last seen
+    fails: VecDeque<(Vec<crate::ops::Failure>, u64, bool)>, op_cancel: ActionButton, op_rect: Rect, op_list: bool, /// the panel opens by itself while tasks run and closes a beat after the last is over (row 662): tasks ran when last looked, the panel is open by our doing, when to close it
+    op_ran: bool, op_auto: bool, op_close: Option<Instant>, /// the tasks' panel (row 508): its card, a button a row (stop or dismiss), Clear Finished, the list as last seen
     task_card: Rect, /// how many rows the panel is scrolled back from its newest
     task_off: usize, task_btns: Vec<(u64, ActionButton)>, task_clear: min_ui::text_button::TextButton, tasks_rev: u64,
     /// the context menu drawn by us (Windows, row 460; `UFB_DRAWN_MENU=1` shows it on macOS too, to look at): what each of its rows is, the files it is about, where it was asked for
@@ -235,7 +236,7 @@ impl Ui {
             menubar: InWindowMenu::wanted().then(InWindowMenu::new), pointer: (0.0, 0.0), mods: Mods::default(), alt: false,
             titled: String::new(), id, rename: None, dialog: None, toast: min_ui::toast::Toast::new(), rename_next: None, ctx: min_ui::Menu::new(), ctx_rows: vec![], ctx_paths: vec![], ctx_at: (0.0, 0.0), lightbox, lb_close: ActionButton::new("x", "Close  (Space)"), lb_press: None, lb_tiles: vec![], lb_hover: None, seq_btn: icon_button("stack", "Group sequences".to_string()),
             lb_play: ActionButton::new("play", "Play / pause  (K)"), lb_rew: ActionButton::new("rewind", "Rewind  (hold; J)").hold(), lb_ff: ActionButton::new("fast-forward", "Fast-forward  (hold; L)").hold(), lb_loop: ActionButton::new("repeat", "Loop  (V)"), lb_mute: ActionButton::new("speaker-high", "Mute  (M)"), lb_qcv: { let mut b = ActionButton::new("", "Open in QCView").size_s(); b.label = Some("Open in QCView".into()); b }, lb_fps: { let mut b = ActionButton::new("", "Frames a second: press to change (remembered for this sequence)").size_s(); b.label = Some("24 fps".into()); b }, lb_stride: { let mut b = ActionButton::new("", "Cache stride: keep every frame (1x) or every 2nd to 4th, for heavy sequences. Press to change (remembered for this sequence)").size_s(); b.label = Some("1x".into()); b }, screen_checked: None, lb_layer: { let mut b = ActionButton::new("stack", "Layer shown: press to choose another").size_s(); b.label = Some("Layers".into()); b }, lb_line: Rect::ZERO, lb_click: None, lb_bar: min_ui::anim::Ramp::new(0.0, 160), lb_bar_rect: Rect::ZERO, lb_moved: Instant::now(), lb_at: None, hw: None, lb_last: None, lb_gaps: vec![], lb_cost: vec![], lb_key: None, preview_btn: icon_button("eye", "Preview  (Space)".to_string()),
-            dnd: Default::default(), recheck: vec![], asks: VecDeque::new(), fails: VecDeque::new(), op_cancel: ActionButton::new("x", "Stop").size_s(), op_rect: Rect::ZERO, op_list: false, task_card: Rect::ZERO, task_off: 0, task_btns: vec![], task_clear: min_ui::text_button::TextButton::new("Clear Finished", min_ui::text_button::Variant::Secondary).size_s(), tasks_rev: 0, menu_for: None, demo, demo_until: None, shot: std::env::var_os("UFB_SHOT").filter(|_| first).map(PathBuf::from), settled: None, tip_demo: None, born: Instant::now(), done: false, out: vec![] };
+            dnd: Default::default(), recheck: vec![], asks: VecDeque::new(), fails: VecDeque::new(), op_cancel: ActionButton::new("x", "Stop").size_s(), op_rect: Rect::ZERO, op_list: false, op_ran: false, op_auto: false, op_close: None, task_card: Rect::ZERO, task_off: 0, task_btns: vec![], task_clear: min_ui::text_button::TextButton::new("Clear Finished", min_ui::text_button::Variant::Secondary).size_s(), tasks_rev: 0, menu_for: None, demo, demo_until: None, shot: std::env::var_os("UFB_SHOT").filter(|_| first).map(PathBuf::from), settled: None, tip_demo: None, born: Instant::now(), done: false, out: vec![] };
         // (a window opens on a browser view: with its second pane when the settings say so, row 543)
         if crate::prefs::second_pane() { me.set_two(true); me.active = 0; }
         Some(me)
@@ -958,6 +959,13 @@ impl Ui {
         while let Ok(n) = self.share_rx.try_recv() { any = true; self.share_news(n); }
         // something arrived from another machine (or left for one): the lists show it
         { let r = crate::tasks::rev(); if r != self.tasks_rev { self.tasks_rev = r; any = true; } }
+        // the tasks' panel shows itself while something runs, and goes a beat after the last task is over - unless it
+        // was closed or opened by hand meanwhile: then it is left as the hand left it
+        { let runs = crate::tasks::busy(); let now = Instant::now();
+            if runs && !self.op_ran { if !self.op_list && self.prefs.is_none() && !self.lightbox.is_open() { self.op_list = true; self.op_auto = true; self.task_off = 0; if std::env::var_os("UFB_DEMO").is_some() { eprintln!("UFB_DEMO: the tasks' panel opened by itself"); } } self.op_close = None; any = true; }
+            if !runs && self.op_ran && self.op_auto { self.op_close = Some(now + Duration::from_millis(1600)); }
+            self.op_ran = runs;
+            if self.op_close.is_some_and(|t| t <= now) { self.op_close = None; if self.op_auto { self.op_list = false; self.op_auto = false; if std::env::var_os("UFB_DEMO").is_some() { eprintln!("UFB_DEMO: the tasks' panel closed by itself"); } } any = true; } }
         { let r = crate::mesh::rev(); if r != self.mesh_rev { self.mesh_rev = r; any = true; if self.list_mut().edit.is_none() && self.chip.is_none() && self.coledit.is_none() && !self.board.as_ref().is_some_and(|b| b.dragging()) { self.reload_lists(); } } }
         // what a page in the web view told: Escape pressed inside it closes the lightbox
         for m in self.lightbox.web_msgs() { if std::env::var_os("UFB_DEMO").is_some() { eprintln!("UFB_DEMO: the page: {m}"); } if m == "key:Escape" { self.close_lightbox(); break }
@@ -1768,7 +1776,7 @@ impl Ui {
         }
         if self.op_rect.width() > 0.0 {
             if self.op_cancel.rect.width() > 0.0 && self.op_cancel.event(e, now) == Response::Clicked { crate::ops::cancel(); return }
-            if let Event::Down { x, y, button: Button::Primary } = *e { if self.op_rect.contains(kurbo::Point::new(x, y)) && !(self.op_cancel.rect.width() > 0.0 && self.op_cancel.hit(x, y)) { self.op_list = !self.op_list; return } else if self.op_list { self.op_list = false; } }
+            if let Event::Down { x, y, button: Button::Primary } = *e { if self.op_rect.contains(kurbo::Point::new(x, y)) && !(self.op_cancel.rect.width() > 0.0 && self.op_cancel.hit(x, y)) { self.op_list = !self.op_list; self.op_auto = false; self.op_close = None; return } else if self.op_list { self.op_list = false; self.op_auto = false; self.op_close = None; } }
         }
         // the strip of tabs (row 480; drawn when there are two or more): a press shows a tab, its cross or the middle
         // button closes it, the plus makes a new one
@@ -2246,7 +2254,7 @@ impl Ui {
     // ---------------------------------------------------------------- drawing
     pub fn animating(&self) -> bool {
         let now = Instant::now(); let n = self.shown();
-        self.tips.next_change(now).is_some() || self.prefs.as_ref().is_some_and(|p| p.animating(now)) || self.side_bar.animating(now) || self.panes.iter().take(n).any(|p| p.animating(now) || (p.load == Load::Loading)) || [&self.back, &self.forward, &self.up, &self.list_btn, &self.grid_btn, &self.pane2_btn, &self.tab_new].iter().any(|b| b.animating(now)) || self.tab_close.iter().any(|b| b.animating(now))
+        self.op_close.is_some() || self.tips.next_change(now).is_some() || self.prefs.as_ref().is_some_and(|p| p.animating(now)) || self.side_bar.animating(now) || self.panes.iter().take(n).any(|p| p.animating(now) || (p.load == Load::Loading)) || [&self.back, &self.forward, &self.up, &self.list_btn, &self.grid_btn, &self.pane2_btn, &self.tab_new].iter().any(|b| b.animating(now)) || self.tab_close.iter().any(|b| b.animating(now))
             || self.crumbs.iter().any(|(b, _)| b.animating(now)) || self.sections.iter().any(|sec| sec.animating(now)) || self.size.animating(now) || self.text_focus() || self.dialog.is_some() || self.making || self.job.as_ref().is_some_and(|j| j.loading) || self.items.animating(now) || !self.share_busy.is_empty() || self.share_add.animating(now) || self.share_btns.iter().any(|b| b.animating(now)) || self.board.as_ref().is_some_and(|b| b.animating(now)) || self.board_btn.animating(now) || self.tracker.as_ref().is_some_and(|t| t.list.animating(now)) || self.trk_btn.animating(now) || self.due_btns.iter().any(|b| b.animating(now)) || self.chip.is_some() || self.coledit.as_ref().is_some_and(|e| e.animating(now)) || self.job_meta.animating(now) || self.job_refresh.animating(now) || self.job_add.animating(now) || self.job_secs.iter().any(|b| b.animating(now)) || self.toast.is_shown() || self.rename_next.is_some() || self.path_error.is_some() || self.lightbox_live(now)
             // (a scripted look keeps the window drawing by itself - which HID that a playing clip did not: `UFB_DEMO_IDLE=1`
             // stops that once the lightbox is open, so that what is measured is what a person gets)
