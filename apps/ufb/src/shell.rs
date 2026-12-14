@@ -268,7 +268,9 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => { w.ui.redraw(); redraw = w.ui.animating(); }
             WindowEvent::SurfaceResized(sz) => w.ui.resize(sz.width, sz.height),
             WindowEvent::ScaleFactorChanged { .. } => {}
-            WindowEvent::Focused(on) => { if on { self.focused = Some(id); w.ui.activated(); } else { remember_win(w); w.ui.deactivated(); self.alt_clean = false; } }
+            // (a window that comes into view, or to the front, is drawn: what was drawn while it was not seen is not on the screen)
+            WindowEvent::Occluded(false) => redraw = true,
+            WindowEvent::Focused(on) => { if on { self.focused = Some(id); w.ui.activated(); redraw = true; } else { remember_win(w); w.ui.deactivated(); self.alt_clean = false; } }
             // (sideways too: a trackpad's swipe, a tilting wheel - and macOS turns the wheel sideways itself while Shift is held)
             WindowEvent::MouseWheel { delta, .. } => { let s = w.window.scale_factor(); let (dx, dy) = match delta { MouseScrollDelta::LineDelta(x, y) => (x as f64 * 60.0 * s, y as f64 * 60.0 * s), MouseScrollDelta::PixelDelta(p) => (p.x, p.y), _ => (0.0, 0.0) }; if dy != 0.0 { w.ui.wheel(-dy); } if dx != 0.0 { w.ui.wheel_x(-dx); } }
             WindowEvent::ModifiersChanged(m) => { let st = m.state(); self.ctrl = st.control_key(); self.mods = (st.shift_key(), if cfg!(target_os = "macos") { st.meta_key() } else { st.control_key() }, st.alt_key()); w.ui.mods = min_ui::Mods { shift: self.mods.0, cmd: self.mods.1 }; w.ui.alt = self.mods.2; redraw = false; }
