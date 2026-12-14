@@ -97,6 +97,8 @@ struct SideRow { rect: Rect, path: Option<PathBuf>, enabled: bool, /// a subscri
 const TILE: min_theme::Color = min_theme::Color { r: 47.0 / 255.0, g: 47.0 / 255.0, b: 47.0 / 255.0, a: 1.0 };
 /// A chip on the bars (a job's sections): #383838.
 const CHIP: min_theme::Color = min_theme::Color { r: 56.0 / 255.0, g: 56.0 / 255.0, b: 56.0 / 255.0, a: 1.0 };
+/// The tab and the section in FRONT: a lighter grey, #5a5a5a (the selection's blue first; the owner, 2026-12-14: "we probably have too much blue right now").
+const FRONT: min_theme::Color = min_theme::Color { r: 90.0 / 255.0, g: 90.0 / 255.0, b: 90.0 / 255.0, a: 1.0 };
 const BARS: min_theme::Color = min_theme::Color { r: 39.0 / 255.0, g: 39.0 / 255.0, b: 39.0 / 255.0, a: 1.0 };
 /// The rows the tasks' panel shows at a time.
 const TASK_ROWS: usize = 8;
@@ -2449,7 +2451,7 @@ impl Ui {
             let at = kurbo::Point::new(self.pointer.0, self.pointer.1); let py = strip.y0 + (strip.height() - ph) / 2.0 + s;
             for (i, (name, _)) in places.iter().enumerate() {
                 let x0 = strip.x0 + pad + i as f64 * (tw + gap); let r = Rect::new(x0, py, x0 + tw, py + ph); let front = i == self.tab; let hot = r.contains(at) && self.drag.is_none();
-                paint::rounded(scene, r, radius, if front { t::RAIL_ROW_ACTIVE_FILL } else { TILE }); if hot && !front { paint::rounded(scene, r, radius, t::HOVER_BACKGROUND_COLOR); }
+                paint::rounded(scene, r, radius, if front { FRONT } else { TILE }); if hot && !front { paint::rounded(scene, r, radius, t::HOVER_BACKGROUND_COLOR); }
                 let color = paint::color(if front { t::RAIL_ROW_ACTIVE_LABEL } else { t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT });
                 // (the cross: always in the tab in front, in the others under the pointer; none where a tab is too narrow for it and a name)
                 let b = &mut self.tab_close[i]; let room = tw > 64.0 * s; let bs = sb.min(ph - 4.0 * s);
@@ -2481,11 +2483,11 @@ impl Ui {
                 let w = b.measure(fonts, s).0; if x + w > end { b.rect = Rect::ZERO; continue }
                 b.rect = Rect::new(x, cy, x + w, cy + sb); b.corners = Corners::all(radius);
                 // every section is a chip one can see - a lighter grey on the bar -, and the one in front is the blue of what is chosen everywhere else (the button's own grey for "selected" would be the chips' colour now)
-                let front = !trk && j.section.as_deref() == Some(name.as_str()); b.selected = false; paint::rounded(scene, b.rect, radius, if front { t::RAIL_ROW_ACTIVE_FILL } else { CHIP });
+                let front = !trk && j.section.as_deref() == Some(name.as_str()); b.selected = false; paint::rounded(scene, b.rect, radius, if front { FRONT } else { CHIP });
                 b.paint(scene, fonts, s, now); x += w + 6.0 * s;
             }
             // ... and, after them, the job's tracker
-            { let w = self.trk_btn.measure(fonts, s).0; self.trk_btn.rect = if x + 10.0 * s + w <= end { Rect::new(x + 10.0 * s, cy, x + 10.0 * s + w, cy + sb) } else { Rect::ZERO }; self.trk_btn.corners = Corners::all(radius); self.trk_btn.selected = false; if self.trk_btn.rect.width() > 0.0 { paint::rect(scene, Rect::new(x + 4.0 * s, cy + 4.0 * s, x + 4.0 * s + s, cy + sb - 4.0 * s), t::DIVIDER_COLOR); paint::rounded(scene, self.trk_btn.rect, radius, if trk { t::RAIL_ROW_ACTIVE_FILL } else { CHIP }); self.trk_btn.paint(scene, fonts, s, now); } }
+            { let w = self.trk_btn.measure(fonts, s).0; self.trk_btn.rect = if x + 10.0 * s + w <= end { Rect::new(x + 10.0 * s, cy, x + 10.0 * s + w, cy + sb) } else { Rect::ZERO }; self.trk_btn.corners = Corners::all(radius); self.trk_btn.selected = false; if self.trk_btn.rect.width() > 0.0 { paint::rect(scene, Rect::new(x + 4.0 * s, cy + 4.0 * s, x + 4.0 * s + s, cy + sb - 4.0 * s), t::DIVIDER_COLOR); paint::rounded(scene, self.trk_btn.rect, radius, if trk { FRONT } else { CHIP }); self.trk_btn.paint(scene, fonts, s, now); } }
             if !trk {
             // the item list (`itemlist.rs`): the star, the name, the metadata columns, the date; Add and Columns at its foot
             let lr = self.job_list; let foot = 40.0 * s;
