@@ -83,7 +83,8 @@ enum Drag { Sidebar(f64, f64), Split, /// the item list's edge in a job (the poi
 #[derive(Default)]
 struct Tab { panes: Vec<Pane>, active: usize, two: bool, split: f64, /// the tab shows a job (row 482): its sections and items beside the panes
     job: Option<Job>, /// ... or the tracker: one job's tracked items, or every subscribed job's (row 491)
-    tracker: Option<crate::tracker::Tracker> }
+    tracker: Option<crate::tracker::Tracker>, /// a tab of the last window that was not looked at yet: what it will show (it reads nothing until it comes to the front)
+    pending: Option<serde_json::Value> }
 struct SideRow { rect: Rect, path: Option<PathBuf>, enabled: bool, /// a subscribed job: it opens as a job, not as a folder
     job: bool, /// All Tracked: it opens the tracker of every subscribed job
     all: bool, /// a saved share: its place in the list (it has a menu of its own, connected or not)
@@ -189,7 +190,8 @@ pub struct Ui {
     recheck: Vec<Instant>,
     asks: VecDeque<Arc<crate::ops::Question>>, /// what copies and moves could not do, each waiting to be shown (the failures, how many more there were, whether it was a move)
     fails: VecDeque<(Vec<crate::ops::Failure>, u64, bool)>, op_cancel: ActionButton, op_rect: Rect, op_list: bool, /// the panel opens by itself while tasks run and closes a beat after the last is over (row 662): tasks ran when last looked, the panel is open by our doing, when to close it
-    op_ran: bool, op_auto: bool, op_close: Option<Instant>, /// the tasks' panel (row 508): its card, a button a row (stop or dismiss), Clear Finished, the list as last seen
+    op_ran: bool, op_auto: bool, op_close: Option<Instant>, /// when the last window's tabs were set up (the log says how long the tab in front took to show its folder)
+    opened: Option<Instant>, /// the tasks' panel (row 508): its card, a button a row (stop or dismiss), Clear Finished, the list as last seen
     task_card: Rect, /// how many rows the panel is scrolled back from its newest
     task_off: usize, task_btns: Vec<(u64, ActionButton)>, task_clear: min_ui::text_button::TextButton, tasks_rev: u64,
     /// the context menu drawn by us (Windows, row 460; `UFB_DRAWN_MENU=1` shows it on macOS too, to look at): what each of its rows is, the files it is about, where it was asked for
@@ -236,7 +238,7 @@ impl Ui {
             menubar: InWindowMenu::wanted().then(InWindowMenu::new), pointer: (0.0, 0.0), mods: Mods::default(), alt: false,
             titled: String::new(), id, rename: None, dialog: None, toast: min_ui::toast::Toast::new(), rename_next: None, ctx: min_ui::Menu::new(), ctx_rows: vec![], ctx_paths: vec![], ctx_at: (0.0, 0.0), lightbox, lb_close: ActionButton::new("x", "Close  (Space)"), lb_press: None, lb_tiles: vec![], lb_hover: None, seq_btn: icon_button("stack", "Group sequences".to_string()),
             lb_play: ActionButton::new("play", "Play / pause  (K)"), lb_rew: ActionButton::new("rewind", "Rewind  (hold; J)").hold(), lb_ff: ActionButton::new("fast-forward", "Fast-forward  (hold; L)").hold(), lb_loop: ActionButton::new("repeat", "Loop  (V)"), lb_mute: ActionButton::new("speaker-high", "Mute  (M)"), lb_qcv: { let mut b = ActionButton::new("", "Open in QCView").size_s(); b.label = Some("Open in QCView".into()); b }, lb_fps: { let mut b = ActionButton::new("", "Frames a second: press to change (remembered for this sequence)").size_s(); b.label = Some("24 fps".into()); b }, lb_stride: { let mut b = ActionButton::new("", "Cache stride: keep every frame (1x) or every 2nd to 4th, for heavy sequences. Press to change (remembered for this sequence)").size_s(); b.label = Some("1x".into()); b }, screen_checked: None, lb_layer: { let mut b = ActionButton::new("stack", "Layer shown: press to choose another").size_s(); b.label = Some("Layers".into()); b }, lb_line: Rect::ZERO, lb_click: None, lb_bar: min_ui::anim::Ramp::new(0.0, 160), lb_bar_rect: Rect::ZERO, lb_moved: Instant::now(), lb_at: None, hw: None, lb_last: None, lb_gaps: vec![], lb_cost: vec![], lb_key: None, preview_btn: icon_button("eye", "Preview  (Space)".to_string()),
-            dnd: Default::default(), recheck: vec![], asks: VecDeque::new(), fails: VecDeque::new(), op_cancel: ActionButton::new("x", "Stop").size_s(), op_rect: Rect::ZERO, op_list: false, op_ran: false, op_auto: false, op_close: None, task_card: Rect::ZERO, task_off: 0, task_btns: vec![], task_clear: min_ui::text_button::TextButton::new("Clear Finished", min_ui::text_button::Variant::Secondary).size_s(), tasks_rev: 0, menu_for: None, demo, demo_until: None, shot: std::env::var_os("UFB_SHOT").filter(|_| first).map(PathBuf::from), settled: None, tip_demo: None, born: Instant::now(), done: false, out: vec![] };
+            dnd: Default::default(), recheck: vec![], asks: VecDeque::new(), fails: VecDeque::new(), op_cancel: ActionButton::new("x", "Stop").size_s(), op_rect: Rect::ZERO, op_list: false, op_ran: false, op_auto: false, op_close: None, opened: None, task_card: Rect::ZERO, task_off: 0, task_btns: vec![], task_clear: min_ui::text_button::TextButton::new("Clear Finished", min_ui::text_button::Variant::Secondary).size_s(), tasks_rev: 0, menu_for: None, demo, demo_until: None, shot: std::env::var_os("UFB_SHOT").filter(|_| first).map(PathBuf::from), settled: None, tip_demo: None, born: Instant::now(), done: false, out: vec![] };
         // (a window opens on a browser view: with its second pane when the settings say so, row 543)
         if crate::prefs::second_pane() { me.set_two(true); me.active = 0; }
         Some(me)
@@ -253,25 +255,37 @@ impl Ui {
             "job": job.as_ref().map(|j| j.path.to_string_lossy().into_owned()), "name": job.as_ref().map(|j| j.name.clone()),
             "tracker": tracker.is_some(), "all": tracker.as_ref().is_some_and(|t| t.scope == crate::tracker::Scope::All),
             "panes": panes.iter().take(if two { 2 } else { 1 }).map(|p| p.path().to_string_lossy().into_owned()).collect::<Vec<_>>(), "two": two, "active": active });
-        let tabs: Vec<serde_json::Value> = (0..self.tabs.len()).map(|i| if i == self.tab { one(&self.panes, self.active, self.two, &self.job, &self.tracker) } else { let t = &self.tabs[i]; one(&t.panes, t.active, t.two, &t.job, &t.tracker) }).collect();
+        let tabs: Vec<serde_json::Value> = (0..self.tabs.len()).map(|i| if i == self.tab { one(&self.panes, self.active, self.two, &self.job, &self.tracker) } else if let Some(p) = &self.tabs[i].pending { p.clone() } else { let t = &self.tabs[i]; one(&t.panes, t.active, t.two, &t.job, &t.tracker) }).collect();
         serde_json::json!({ "front": self.tab, "tabs": tabs }).to_string()
     }
     /// A window that was just made shows what [`Ui::session`] wrote. (Nothing is looked for on a disk here: a folder
     /// that is gone, or on a share that is not connected, says so in its pane as it does anywhere.)
     pub fn restore(&mut self, text: &str) {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return }; let Some(tabs) = v["tabs"].as_array().filter(|t| !t.is_empty() && t.len() <= 40) else { return };
-        for (i, t) in tabs.iter().enumerate() {
-            let panes: Vec<PathBuf> = t["panes"].as_array().map(|a| a.iter().filter_map(|p| p.as_str()).filter(|p| !p.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
-            let start = panes.first().cloned().unwrap_or_else(|| self.panes[0].path().to_path_buf());
-            if i > 0 { self.new_tab(start.clone()); }
-            if t["all"].as_bool() == Some(true) { self.open_tracker(true); continue }
-            if let Some(job) = t["job"].as_str().filter(|j| !j.is_empty()) { let name = t["name"].as_str().map(str::to_string).unwrap_or_else(|| Path::new(job).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()); self.open_job(PathBuf::from(job), name); if t["tracker"].as_bool() == Some(true) { self.open_tracker(false); } continue }
-            let two = t["two"].as_bool() == Some(true) && panes.len() > 1; if two != self.two { self.set_two(two); }
-            let port = self.port.clone();
-            for (k, p) in panes.iter().enumerate().take(if two { 2 } else { 1 }) { if k < self.panes.len() && self.panes[k].path() != p.as_path() { self.panes[k].go(&port, p.clone()); } }
-            self.active = if two { (t["active"].as_u64().unwrap_or(0) as usize).min(1) } else { 0 };
-        }
-        let front = (v["front"].as_u64().unwrap_or(0) as usize).min(self.tabs.len() - 1); self.show_tab(front);
+        if self.tabs.len() != 1 { return }
+        // ONLY the tab in front is read now. The others are names in the strip until they are looked at: all of them
+        // reading their folders at once - a job on a share, its items, two panes - made a window slow to open.
+        let front = (v["front"].as_u64().unwrap_or(0) as usize).min(tabs.len() - 1);
+        self.tabs = tabs.iter().enumerate().map(|(i, t)| Tab { pending: (i != front).then(|| t.clone()), ..Default::default() }).collect(); self.tab = front;
+        self.show_as(&tabs[front]); self.opened = Some(Instant::now());
+    }
+    /// The tab in front shows what one entry of [`Ui::session`] says.
+    fn show_as(&mut self, t: &serde_json::Value) {
+        let panes: Vec<PathBuf> = t["panes"].as_array().map(|a| a.iter().filter_map(|p| p.as_str()).filter(|p| !p.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
+        if t["all"].as_bool() == Some(true) { self.open_tracker(true); return }
+        if let Some(job) = t["job"].as_str().filter(|j| !j.is_empty()) { let name = t["name"].as_str().map(str::to_string).unwrap_or_else(|| Path::new(job).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()); self.open_job(PathBuf::from(job), name); if t["tracker"].as_bool() == Some(true) { self.open_tracker(false); } return }
+        let two = t["two"].as_bool() == Some(true) && panes.len() > 1; if two != self.two { self.set_two(two); }
+        let port = self.port.clone();
+        for (k, p) in panes.iter().enumerate().take(if two { 2 } else { 1 }) { if k < self.panes.len() && self.panes[k].path() != p.as_path() { self.panes[k].go(&port, p.clone()); } }
+        self.active = if two { (t["active"].as_u64().unwrap_or(0) as usize).min(1) } else { 0 };
+    }
+    /// The tab that just came to the front was only a name so far: it is made now.
+    fn wake_tab(&mut self) {
+        let Some(t) = self.tabs[self.tab].pending.take() else { return };
+        let start = t["panes"][0].as_str().filter(|p| !p.is_empty()).map(PathBuf::from).unwrap_or_else(crate::places::home);
+        let mut p = Pane::new(start, &self.port); seed(&mut p, crate::prefs::view()); p.set_hidden(self.hidden); p.set_folders_first(self.folders_first); p.view_synced();
+        self.panes = vec![p]; self.active = 0; self.two = false; self.split = 0.5; self.job = None; self.tracker = None;
+        self.show_as(&t);
     }
     /// The tab in front is put into its place in the list, or taken out of it (the same exchange both ways).
     fn swap_tab(&mut self) { let t = &mut self.tabs[self.tab]; std::mem::swap(&mut self.panes, &mut t.panes); std::mem::swap(&mut self.active, &mut t.active); std::mem::swap(&mut self.two, &mut t.two); std::mem::swap(&mut self.split, &mut t.split); std::mem::swap(&mut self.job, &mut t.job); std::mem::swap(&mut self.tracker, &mut t.tracker); }
@@ -279,7 +293,7 @@ impl Ui {
     fn leave_tab(&mut self) { self.note = None; if self.lightbox.is_open() { self.close_lightbox(); } self.end_rename(); self.leave_path(); self.leave_search(); self.ctx.close(); self.menu_for = None; self.rename_next = None; self.crumbs_for = None; self.side_hover = None; self.board = None; self.items.edit = None; if let Some(t) = self.tracker.as_mut() { t.list.edit = None; } self.chip = None; self.coledit = None; self.job_secs_for.clear(); self.focus = Focus::Pane; }
     /// The tab now in front is looked at again: its folders may have changed while it was behind.
     fn enter_tab(&mut self) { let port = self.port.clone(); let n = self.shown(); for p in self.panes.iter_mut().take(n) { p.activated(&port); } if let Some(j) = self.job.as_mut() { j.reload(); } }
-    fn show_tab(&mut self, i: usize) { if i == self.tab || i >= self.tabs.len() { return } self.leave_tab(); self.swap_tab(); self.tab = i; self.swap_tab(); self.enter_tab(); }
+    fn show_tab(&mut self, i: usize) { if i == self.tab || i >= self.tabs.len() { return } self.leave_tab(); self.swap_tab(); self.tab = i; self.swap_tab(); self.wake_tab(); self.enter_tab(); }
     /// A new tab on this folder, after the one in front, and shown: one pane, with the view of the pane it was asked from.
     fn new_tab(&mut self, path: PathBuf) {
         let mut p = Pane::new(path, &self.port); seed(&mut p, crate::prefs::view()); p.set_hidden(self.hidden); p.set_folders_first(self.folders_first);
@@ -293,11 +307,13 @@ impl Ui {
     /// A tab is closed; the last one closes the window.
     fn close_tab(&mut self, i: usize) {
         if self.tabs.len() <= 1 { self.out.push(Out::Close); return } if i >= self.tabs.len() { return }
-        if i == self.tab { self.leave_tab(); self.panes.clear(); self.job = None; self.tracker = None; self.tabs.remove(i); self.tab = i.min(self.tabs.len() - 1); self.swap_tab(); self.enter_tab(); }
+        if i == self.tab { self.leave_tab(); self.panes.clear(); self.job = None; self.tracker = None; self.tabs.remove(i); self.tab = i.min(self.tabs.len() - 1); self.swap_tab(); self.wake_tab(); self.enter_tab(); }
         else { self.tabs.remove(i); if i < self.tab { self.tab -= 1; } }
     }
     /// What a tab is called, and the folder it shows: its active pane's.
-    fn tab_place(&self, i: usize) -> (String, PathBuf) { let (panes, active, job) = if i == self.tab { (&self.panes, self.active, &self.job) } else { (&self.tabs[i].panes, self.tabs[i].active, &self.tabs[i].job) }; if let Some(j) = job { return (j.name.clone(), j.path.clone()) } if (if i == self.tab { &self.tracker } else { &self.tabs[i].tracker }).is_some() { return ("All Tracked".to_string(), PathBuf::new()) } match panes.get(active.min(panes.len().saturating_sub(1))) { Some(p) => (p.title(), p.path().to_path_buf()), None => (String::new(), PathBuf::new()) } }
+    fn tab_place(&self, i: usize) -> (String, PathBuf) {
+        if let Some(t) = self.tabs.get(i).filter(|_| i != self.tab).and_then(|t| t.pending.as_ref()) { let p = PathBuf::from(t["job"].as_str().filter(|j| !j.is_empty()).or_else(|| t["panes"][t["active"].as_u64().unwrap_or(0) as usize].as_str()).or_else(|| t["panes"][0].as_str()).unwrap_or("")); if t["all"].as_bool() == Some(true) { return ("All Tracked".to_string(), PathBuf::new()) } let name = t["name"].as_str().filter(|n| !n.is_empty() && t["job"].is_string()).map(str::to_string).unwrap_or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned())); return (name, p) }
+        let (panes, active, job) = if i == self.tab { (&self.panes, self.active, &self.job) } else { (&self.tabs[i].panes, self.tabs[i].active, &self.tabs[i].job) }; if let Some(j) = job { return (j.name.clone(), j.path.clone()) } if (if i == self.tab { &self.tracker } else { &self.tabs[i].tracker }).is_some() { return ("All Tracked".to_string(), PathBuf::new()) } match panes.get(active.min(panes.len().saturating_sub(1))) { Some(p) => (p.title(), p.path().to_path_buf()), None => (String::new(), PathBuf::new()) } }
     // ---------------------------------------------------------------- the project side (row 482; `jobview.rs`, `db.rs`)
     fn reload_jobs(&mut self) { self.jobs = crate::db::with(|d| d.subscriptions()).unwrap_or_default(); }
     /// The tab in front shows this job: its sections and items beside the browser, which follows them.
@@ -941,6 +957,7 @@ impl Ui {
     // ---------------------------------------------------------------- what the workers send
     /// Take in what the worker threads sent. True when anything came.
     pub fn poll(&mut self) -> bool {
+        if let Some(t) = self.opened { if !self.busy() { self.opened = None; eprintln!("UFB: the tab in front had its content {} ms after the tabs were set up", t.elapsed().as_millis()); } }
         let mut any = self.icons.poll(); any |= self.thumbs.poll(); any |= self.lightbox.poll();
         // the job in front was read: the browser follows a section that came to the front; what was being made is there
         if let Some(j) = self.job.as_mut() { let was = j.two_tier; let before = j.chosen_item().map(|i| i.path.clone()); if j.poll() { any = true;
