@@ -2564,7 +2564,8 @@ impl Ui {
         let mut y = sr.y0 + pad_s - self.side_bar.offset; let top = y;
         let all_front = self.tracker.as_ref().is_some_and(|t| t.scope == crate::tracker::Scope::All);
         let side_row = |scene: &mut Scene, fonts: &mut Fonts, rows: &mut Vec<SideRow>, y: f64, icon: &str, label: &str, path: Option<&Path>, enabled: bool, hover: Option<usize>, job: bool, all: bool, keep: f64| {
-            let r = Rect::new(x0 + 4.0 * s, y, x1 - 4.0 * s, y + row_h); let here = if all { all_front } else { !all_front && job == in_job && path.is_some_and(|p| p == current) }; let idx = rows.len();
+            // (a job's row ends before its button for the job view: the button is no part of the row, neither for a press nor for its colour)
+            let r = Rect::new(x0 + 4.0 * s, y, x1 - 4.0 * s - if job { t::ACTION_BUTTON_HEIGHT_S as f64 * s + 4.0 * s } else { 0.0 }, y + row_h); let here = if all { all_front } else { !all_front && job == in_job && path.is_some_and(|p| p == current) }; let idx = rows.len();
             if here { paint::rounded(scene, r, t::CORNER_RADIUS_SMALL_DEFAULT as f64 * s, t::RAIL_ROW_ACTIVE_FILL); } else if enabled && hover == Some(idx) { paint::rounded(scene, r, t::CORNER_RADIUS_SMALL_DEFAULT as f64 * s, t::HOVER_BACKGROUND_COLOR); }
             let color = paint::color(if !enabled { t::DISABLED_CONTENT_COLOR } else if here { t::RAIL_ROW_ACTIVE_LABEL } else { t::NEUTRAL_CONTENT_COLOR_DEFAULT });
             let mut tx = r.x0 + 8.0 * s;
@@ -2606,12 +2607,14 @@ impl Ui {
                     // a job's row opens its FOLDER; the button at its right end is the job view (it was only in the row's menu and behind Alt)
                     let sb = t::ACTION_BUTTON_HEIGHT_S as f64 * s; self.job_btns.retain(|(p, _)| rows.iter().any(|r| &r.path == p));
                     for p in rows {
-                        side_row(scene, fonts, &mut self.side_rows, y, p.icon, &p.label, Some(&p.path), true, self.side_hover, true, false, sb + 8.0 * s);
+                        side_row(scene, fonts, &mut self.side_rows, y, p.icon, &p.label, Some(&p.path), true, self.side_hover, true, false, 0.0);
                         let r = self.side_rows.last().map(|x| x.rect).unwrap_or(Rect::ZERO);
                         if !self.job_btns.iter().any(|(q, _)| q == &p.path) { self.job_btns.push((p.path.clone(), ActionButton::new("layout", "Open in job view").size_s())); }
                         let b = &mut self.job_btns.iter_mut().find(|(q, _)| q == &p.path).unwrap().1;
-                        b.rect = Rect::new(r.x1 - 6.0 * s - sb, y + (row_h - sb) / 2.0, r.x1 - 6.0 * s, y + (row_h + sb) / 2.0); b.corners = Corners::all(t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s);
-                        paint::rounded(scene, b.rect, t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s, CHIP); b.paint(scene, fonts, s, now);
+                        b.rect = Rect::new(r.x1 + 4.0 * s, y + (row_h - sb) / 2.0, r.x1 + 4.0 * s + sb, y + (row_h + sb) / 2.0); b.corners = Corners::all(t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s);
+                        // (the job view of this job is in front: the button is the selection's blue, as the row is for a folder)
+                        let viewed = in_job && !all_front && p.path.as_path() == current;
+                        paint::rounded(scene, b.rect, t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s, if viewed { t::RAIL_ROW_ACTIVE_FILL } else { CHIP }); b.paint(scene, fonts, s, now);
                         y += row_h; } }
                 else { for p in rows { side_row(scene, fonts, &mut self.side_rows, y, p.icon, &p.label, Some(&p.path), true, self.side_hover, false, false, 0.0); y += row_h; } }
                 y += 6.0 * s;
