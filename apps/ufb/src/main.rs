@@ -70,6 +70,7 @@ pub fn parse(args: &[String], home: &std::path::Path) -> (std::path::PathBuf, Ve
         i += 1;
     }
     let mut writes: Vec<std::path::PathBuf> = folder.iter().cloned().chain(favorites.iter().map(|f: &places::Place| f.path.clone())).chain(extra).collect(); writes.dedup();
+    if folder.is_some() { shell::ASKED.store(true, std::sync::atomic::Ordering::Relaxed); }
     (folder.unwrap_or_else(|| home.to_path_buf()), favorites, writes, jobs)
 }
 

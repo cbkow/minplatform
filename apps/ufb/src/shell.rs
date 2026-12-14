@@ -50,6 +50,10 @@ fn wanted_size() -> (f64, f64) {
 fn remembers() -> bool { std::env::var_os("UFB_DEMO").is_none() && std::env::var_os("UFB_SHOT").is_none() && std::env::var_os("UFB_SIZE").is_none() }
 /// The window's size is kept as it is now (when it loses the keys, when it closes, when the application ends): a window
 /// that fills the screen keeps the size it had before, and that it filled it.
+/// The command line named a folder to open: that is shown, not what the last window showed.
+pub static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What a window shows is kept with its size: its tabs, each one's folders or job, one pane or two.
+fn remember_win(w: &Win) { remember(&**w.window); if remembers() { let now = w.ui.session(); crate::settings::with(|s| if s.string("session/tabs") != now { s.set_str("session/tabs", &now); }); } }
 fn remember(window: &dyn Window) {
     if !remembers() || window.is_minimized() == Some(true) { return }
     let max = window.is_maximized(); let (sz, k) = (window.surface_size(), window.scale_factor().max(0.1));
@@ -154,7 +158,9 @@ impl App {
     /// The tray's status line follows sync (set when it changes).
     fn tray_refresh(&mut self) { if self.tray.is_none() { return } let says = format!("Sync: {}", crate::ui::Ui::sync_words()); if says != self.tray_says { if let Some(s) = &self.tray_status { s.set_text(&says); } if let Some(t) = &self.tray { let _ = t.set_tooltip(Some(format!("UFB - {says}"))); } self.tray_says = says; } }
     /// A window from the tray: the one in front is brought forward, or a new one is opened.
-    fn tray_open(&mut self, el: &dyn ActiveEventLoop) { match self.focused.and_then(|id| self.windows.get(&id)).or_else(|| self.windows.values().next()) { Some(w) => { w.window.set_minimized(false); w.window.focus_window(); } None => { let home = self.home.clone(); self.open(el, home); } } }
+    fn tray_open(&mut self, el: &dyn ActiveEventLoop) { match self.focused.and_then(|id| self.windows.get(&id)).or_else(|| self.windows.values().next()) { Some(w) => { w.window.set_minimized(false); w.window.focus_window(); } None => { let home = self.home.clone(); self.open(el, home); self.restore(); } } }
+    /// The only window, just made, shows what the last one showed.
+    fn restore(&mut self) { if !remembers() || self.windows.len() != 1 { return } let text = crate::settings::with(|s| s.string("session/tabs")); if let Some(w) = self.windows.values_mut().next() { w.ui.restore(&text); w.window.request_redraw(); } }
     fn settle(&mut self, el: &dyn ActiveEventLoop) {
         let mut asks: Vec<(WindowId, Out)> = vec![]; let mut done = false;
         if CLOSE_NOW.swap(false, std::sync::atomic::Ordering::Relaxed) { for w in self.windows.values_mut() { w.ui.out.push(Out::Close); } }
@@ -162,7 +168,7 @@ impl App {
         for (id, o) in asks { match o {
             Out::NewWindow(path) => self.open(el, path),
             // (the drag-and-drop layer lets go of the window first: what it keeps must not outlive it)
-            Out::Close => { if let Some(w) = self.windows.remove(&id) { remember(&**w.window); min_dnd::detach(&**w.window);
+            Out::Close => { if let Some(w) = self.windows.remove(&id) { remember_win(&w); min_dnd::detach(&**w.window);
                     // (a check without a hand, `UFB_CLOSE_AFTER`: who else still holds the window - anyone, and it stays on the screen)
                     if std::env::var_os("UFB_CLOSE_AFTER").is_some() { let Win { window, ui } = w; drop(ui); eprintln!("UFB: a window was closed; others still holding it: {}; windows left: {}; tray: {}", Arc::strong_count(&window) - 1, self.windows.len(), self.tray.is_some()); } }
                 if self.focused == Some(id) { self.focused = None; } }
@@ -211,7 +217,7 @@ impl App {
                 #[cfg(not(target_os = "macos"))] { let _ = (id, ask); } }
         } }
         // (with the tray the application stays when its last window is closed: sync goes on - rows 445, 457)
-        if done || (self.windows.is_empty() && self.tray.is_none()) { if let Some(w) = self.focused.and_then(|id| self.windows.get(&id)).or_else(|| self.windows.values().next()) { remember(&**w.window); } self.windows.clear(); crate::ops::shutdown(); el.exit(); }
+        if done || (self.windows.is_empty() && self.tray.is_none()) { if let Some(w) = self.focused.and_then(|id| self.windows.get(&id)).or_else(|| self.windows.values().next()) { remember_win(w); } self.windows.clear(); crate::ops::shutdown(); el.exit(); }
         self.tray_refresh();
         // macOS (row 525): in the Dock while a window is open; with only the tray left, out of it (and out of the
         // application switcher) - 1.4.2 hid its Dock icon when it started hidden; a window opened again brings it back
@@ -247,7 +253,7 @@ impl ApplicationHandler for App {
     fn can_create_surfaces(&mut self, el: &dyn ActiveEventLoop) {
         if !self.windows.is_empty() { return }
         #[cfg(target_os = "macos")] if self.menu.is_none() && !crate::menu::InWindowMenu::wanted() { let m = crate::menu::AppMenu::new(); m.menu.init_for_nsapp(); self.menu = Some(m); }
-        if let Some(path) = self.first.take() { self.open(el, path); }
+        if let Some(path) = self.first.take() { self.open(el, path); if !ASKED.load(std::sync::atomic::Ordering::Relaxed) { self.restore(); } }
         if self.windows.is_empty() { el.exit(); } else { self.make_tray();
             // the release's updater (macOS; row 536): started once the first window is there - not in a scripted look
             #[cfg(target_os = "macos")] if crate::identity::kind() == crate::identity::Kind::Release && std::env::var_os("UFB_DEMO").is_none() && std::env::var_os("UFB_SHOT").is_none() { crate::sparkle::start(); } }
@@ -262,7 +268,7 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => { w.ui.redraw(); redraw = w.ui.animating(); }
             WindowEvent::SurfaceResized(sz) => w.ui.resize(sz.width, sz.height),
             WindowEvent::ScaleFactorChanged { .. } => {}
-            WindowEvent::Focused(on) => { if on { self.focused = Some(id); w.ui.activated(); } else { remember(&**w.window); w.ui.deactivated(); self.alt_clean = false; } }
+            WindowEvent::Focused(on) => { if on { self.focused = Some(id); w.ui.activated(); } else { remember_win(w); w.ui.deactivated(); self.alt_clean = false; } }
             // (sideways too: a trackpad's swipe, a tilting wheel - and macOS turns the wheel sideways itself while Shift is held)
             WindowEvent::MouseWheel { delta, .. } => { let s = w.window.scale_factor(); let (dx, dy) = match delta { MouseScrollDelta::LineDelta(x, y) => (x as f64 * 60.0 * s, y as f64 * 60.0 * s), MouseScrollDelta::PixelDelta(p) => (p.x, p.y), _ => (0.0, 0.0) }; if dy != 0.0 { w.ui.wheel(-dy); } if dx != 0.0 { w.ui.wheel_x(-dx); } }
             WindowEvent::ModifiersChanged(m) => { let st = m.state(); self.ctrl = st.control_key(); self.mods = (st.shift_key(), if cfg!(target_os = "macos") { st.meta_key() } else { st.control_key() }, st.alt_key()); w.ui.mods = min_ui::Mods { shift: self.mods.0, cmd: self.mods.1 }; w.ui.alt = self.mods.2; redraw = false; }

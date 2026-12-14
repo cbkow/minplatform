@@ -17,7 +17,7 @@ use crate::places::{self, Place};
 use kurbo::{Affine, Rect};
 use min_present::{Output, Presenter};
 use min_theme::tokens as t;
-use min_ui::{action_button::Response, fonts::draw_layout, grid, paint, section, tooltip::Tooltips, ActionButton, Button, Corners, Event, Family, FieldResponse, Fonts, Key, KeyEvent, Mods, Named, ScrollBar, Section, Slider, TextField, UiLayer};
+use min_ui::{action_button::Response, fonts::draw_layout, grid, paint, tooltip::Tooltips, ActionButton, Button, Corners, Event, Family, FieldResponse, Fonts, Key, KeyEvent, Mods, Named, ScrollBar, Section, Slider, TextField, UiLayer};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -240,6 +240,33 @@ impl Ui {
     fn pane(&mut self) -> &mut Pane { let i = self.active.min(self.panes.len() - 1); &mut self.panes[i] }
     fn shown(&self) -> usize { if self.two { self.panes.len().min(2) } else { 1 } }
     // ---------------------------------------------------------------- tabs (row 480)
+    /// What the window shows, to be shown again at the next start (the owner 2026-12-14): every tab - a job, All
+    /// Tracked, or its folders and whether it has one pane or two - and the tab in front.
+    pub fn session(&self) -> String {
+        let one = |panes: &[Pane], active: usize, two: bool, job: &Option<Job>, tracker: &Option<crate::tracker::Tracker>| serde_json::json!({
+            "job": job.as_ref().map(|j| j.path.to_string_lossy().into_owned()), "name": job.as_ref().map(|j| j.name.clone()),
+            "tracker": tracker.is_some(), "all": tracker.as_ref().is_some_and(|t| t.scope == crate::tracker::Scope::All),
+            "panes": panes.iter().take(if two { 2 } else { 1 }).map(|p| p.path().to_string_lossy().into_owned()).collect::<Vec<_>>(), "two": two, "active": active });
+        let tabs: Vec<serde_json::Value> = (0..self.tabs.len()).map(|i| if i == self.tab { one(&self.panes, self.active, self.two, &self.job, &self.tracker) } else { let t = &self.tabs[i]; one(&t.panes, t.active, t.two, &t.job, &t.tracker) }).collect();
+        serde_json::json!({ "front": self.tab, "tabs": tabs }).to_string()
+    }
+    /// A window that was just made shows what [`Ui::session`] wrote. (Nothing is looked for on a disk here: a folder
+    /// that is gone, or on a share that is not connected, says so in its pane as it does anywhere.)
+    pub fn restore(&mut self, text: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return }; let Some(tabs) = v["tabs"].as_array().filter(|t| !t.is_empty() && t.len() <= 40) else { return };
+        for (i, t) in tabs.iter().enumerate() {
+            let panes: Vec<PathBuf> = t["panes"].as_array().map(|a| a.iter().filter_map(|p| p.as_str()).filter(|p| !p.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
+            let start = panes.first().cloned().unwrap_or_else(|| self.panes[0].path().to_path_buf());
+            if i > 0 { self.new_tab(start.clone()); }
+            if t["all"].as_bool() == Some(true) { self.open_tracker(true); continue }
+            if let Some(job) = t["job"].as_str().filter(|j| !j.is_empty()) { let name = t["name"].as_str().map(str::to_string).unwrap_or_else(|| Path::new(job).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()); self.open_job(PathBuf::from(job), name); if t["tracker"].as_bool() == Some(true) { self.open_tracker(false); } continue }
+            let two = t["two"].as_bool() == Some(true) && panes.len() > 1; if two != self.two { self.set_two(two); }
+            let port = self.port.clone();
+            for (k, p) in panes.iter().enumerate().take(if two { 2 } else { 1 }) { if k < self.panes.len() && self.panes[k].path() != p.as_path() { self.panes[k].go(&port, p.clone()); } }
+            self.active = if two { (t["active"].as_u64().unwrap_or(0) as usize).min(1) } else { 0 };
+        }
+        let front = (v["front"].as_u64().unwrap_or(0) as usize).min(self.tabs.len() - 1); self.show_tab(front);
+    }
     /// The tab in front is put into its place in the list, or taken out of it (the same exchange both ways).
     fn swap_tab(&mut self) { let t = &mut self.tabs[self.tab]; std::mem::swap(&mut self.panes, &mut t.panes); std::mem::swap(&mut self.active, &mut t.active); std::mem::swap(&mut self.two, &mut t.two); std::mem::swap(&mut self.split, &mut t.split); std::mem::swap(&mut self.job, &mut t.job); std::mem::swap(&mut self.tracker, &mut t.tracker); }
     /// What belongs to the tab in front and does not go with it is ended: a name or a path being typed, an open menu, the lightbox.
@@ -2339,6 +2366,9 @@ impl Ui {
         // The surfaces, as the family stacks them: the window is layer 1; the sidebar's sections are layer-2 tiles on it;
         // the path bar and the search are fields; the list lies on the window itself.
         paint::rect(scene, Rect::new(0.0, 0.0, w, h), t::BACKGROUND_LAYER_1_COLOR);
+        // the sidebar and the bars over the panes - tabs, a job's bar, the toolbar - stand two steps lighter than the
+        // panes (the owner 2026-12-14: "so that they are different from panels"), with a line where the panes begin
+        if !self.lightbox.is_open() { paint::rect(scene, self.side_rect, t::GRAY_100); paint::rect(scene, Rect::new(area.x0, area.y0, area.x1, tool.y1), t::GRAY_100); paint::hline(scene, area.x0, area.x1, tool.y1, s, t::DIVIDER_COLOR); }
 
         // -- the panes
         if blank && !trk { if let Some(j) = &self.job {
@@ -2499,8 +2529,8 @@ impl Ui {
             rows.push(SideRow { rect: r, path: path.map(Path::to_path_buf), enabled, job, all, share: None });
         };
         for (i, (rows, empty)) in lists.iter().enumerate() {
-            let open = self.sections[i].expanded; let body_h = if !open { 0.0 } else if rows.is_empty() { row_h } else { rows.len() as f64 * row_h } + if open { 6.0 * s } else { 0.0 };
-            section::paint_tile(scene, Rect::new(x0, y, x1, y + head_h2 + body_h), s);
+            let open = self.sections[i].expanded; let _body_h = if !open { 0.0 } else if rows.is_empty() { row_h } else { rows.len() as f64 * row_h } + if open { 6.0 * s } else { 0.0 };
+            // (no tile behind a section: the whole sidebar is one lighter surface now, and a tile would be a darker hole in it)
             self.sections[i].rect = Rect::new(x0, y, x1, y + head_h2); self.sections[i].paint(scene, fonts, s, now, i == 0);
             // (the shares' header carries the plus)
             if i == 1 { let sb = t::ACTION_BUTTON_HEIGHT_S as f64 * s; self.share_add.rect = Rect::new(x1 - 8.0 * s - sb, y + (head_h2 - sb) / 2.0, x1 - 8.0 * s, y + (head_h2 + sb) / 2.0); self.share_add.corners = Corners::all(t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s); self.share_add.paint(scene, fonts, s, now); }
@@ -2542,7 +2572,7 @@ impl Ui {
         { let hot = self.over_gap == Some(0) || matches!(self.drag, Some(Drag::Sidebar(..))); paint::rect(scene, Rect::new(sr.x1 - s, sr.y0, sr.x1 + if hot { s } else { 0.0 }, sr.y1), if hot { t::RAIL_SPLITTER_COLOR_HOVER } else { t::DIVIDER_COLOR }); }
 
         // -- the status bar: the active pane's items and choice; the room left on its volume
-        paint::rect(scene, status, t::BACKGROUND_LAYER_1_COLOR); paint::hline(scene, status.x0, status.x1, status.y0, s, t::DIVIDER_COLOR);
+        paint::rect(scene, status, t::GRAY_100);   // (the status bar is of the bars: lighter than the panes; what floats over either - the tasks' card, a drawn menu - is a step lighter again) paint::hline(scene, status.x0, status.x1, status.y0, s, t::DIVIDER_COLOR);
         { let p = &self.panes[self.active]; let size = t::BODY_SIZE_S * s as f32;
             let free = p.free.filter(|_| p.load != Load::Loading && !blank).map(|f| crate::format::free_text(f, crate::format::DECIMAL)).unwrap_or_default();
             let fl = fonts.layout(&free, Family::Sans, size, t::FONT_WEIGHT_REGULAR as f32, sub); let mut fx = status.x1 - 12.0 * s - fl.width() as f64;
@@ -2581,7 +2611,7 @@ impl Ui {
                     let running = crate::ops::statuses();
                     let (rh, pw, foot, bh) = (44.0 * s, 460.0 * s, 40.0 * s, t::ACTION_BUTTON_HEIGHT_S as f64 * s);
                     let card = Rect::new(status.x1 - 8.0 * s - pw, status.y0 - 8.0 * s - tasks.len() as f64 * rh - foot - 8.0 * s, status.x1 - 8.0 * s, status.y0 - 8.0 * s); self.task_card = card;
-                    paint::rounded(scene, card.inflate(s, s), t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s + s, t::DIVIDER_COLOR_MEDIUM); paint::rounded(scene, card, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, t::BACKGROUND_LAYER_2_COLOR);
+                    paint::rounded(scene, card.inflate(s, s), t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s + s, t::DIVIDER_COLOR_MEDIUM); paint::rounded(scene, card, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, t::GRAY_200);
                     self.task_btns.retain(|(id, _)| tasks.iter().any(|t| t.id == *id));
                     for (i, task) in tasks.iter().enumerate() {
                         let y0 = card.y0 + 8.0 * s + i as f64 * rh; let over = task.state.over();
@@ -2652,7 +2682,7 @@ impl Ui {
             let (cw, ch) = ((420.0 * s).min(w - 24.0 * s), (220.0 * s).min(h - 24.0 * s)); let x0 = (n.at.0 - 24.0 * s).clamp(12.0 * s, (w - cw - 12.0 * s).max(12.0 * s)); let y0 = if n.at.1 + 16.0 * s + ch < h - 12.0 * s { n.at.1 + 16.0 * s } else { (n.at.1 - 16.0 * s - ch).max(12.0 * s) };
             let card = Rect::new(x0, y0, x0 + cw, y0 + ch); n.card = card; let rad = t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s;
             for sh in t::POPOVER_SHADOW { scene.draw_blurred_rounded_rect(Affine::translate((sh.x as f64 * s, sh.y as f64 * s)), card.inflate(sh.spread as f64 * s, sh.spread as f64 * s), paint::color(sh.color), rad, (sh.blur as f64 * s / 2.0).max(0.1)); }
-            paint::rounded(scene, card.inflate(s, s), rad + s, t::DIVIDER_COLOR_MEDIUM); paint::rounded(scene, card, rad, t::BACKGROUND_LAYER_2_COLOR);
+            paint::rounded(scene, card.inflate(s, s), rad + s, t::DIVIDER_COLOR_MEDIUM); paint::rounded(scene, card, rad, t::GRAY_200);
             let (ink, sub) = (paint::color(t::NEUTRAL_CONTENT_COLOR_DEFAULT), paint::color(t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT)); let pad = 12.0 * s;
             let name = n.item.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             let tl = fonts.layout_fit(&format!("{}  \u{b7}  {name}", n.title), Family::Sans, t::DETAIL_SIZE_M * s as f32, t::FONT_WEIGHT_BOLD as f32, ink, cw - 2.0 * pad); draw_layout(scene, &tl, Affine::translate((card.x0 + pad, card.y0 + pad)));
