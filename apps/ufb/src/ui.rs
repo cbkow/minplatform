@@ -90,6 +90,9 @@ struct SideRow { rect: Rect, path: Option<PathBuf>, enabled: bool, /// a subscri
     share: Option<usize> }
 
 /// Logical px.
+/// The sidebar's and the bars' own grey (row 661): #272727, between the theme's gray-75 and gray-100 - gray-100 was
+/// tried first and the owner asked for "a slight shade darker" (2026-12-14).
+const BARS: min_theme::Color = min_theme::Color { r: 39.0 / 255.0, g: 39.0 / 255.0, b: 39.0 / 255.0, a: 1.0 };
 /// The rows the tasks' panel shows at a time.
 const TASK_ROWS: usize = 8;
 const LB_STRIP: f64 = 34.0; const LB_WEB_TOP: f64 = 52.0; const LB_BAR: f64 = 46.0; const TOOLBAR: f64 = 44.0; const JOB_BAR: f64 = 40.0; const JOB_LIST: f64 = 380.0; const JOB_LIST_MIN: f64 = 200.0; const TABS: f64 = 36.0; const TAB_PILL: f64 = 26.0; const TAB_MAX: f64 = 220.0; const STATUS: f64 = 26.0; const HEAD: f64 = 26.0; const SIDE_ROW: f64 = 28.0; const SIDE_MIN: f64 = 150.0; const SIDE_MAX: f64 = 420.0; const GAP: f64 = 5.0;
@@ -2368,7 +2371,7 @@ impl Ui {
         paint::rect(scene, Rect::new(0.0, 0.0, w, h), t::BACKGROUND_LAYER_1_COLOR);
         // the sidebar and the bars over the panes - tabs, a job's bar, the toolbar - stand two steps lighter than the
         // panes (the owner 2026-12-14: "so that they are different from panels"), with a line where the panes begin
-        if !self.lightbox.is_open() { paint::rect(scene, self.side_rect, t::GRAY_100); paint::rect(scene, Rect::new(area.x0, area.y0, area.x1, tool.y1), t::GRAY_100); paint::hline(scene, area.x0, area.x1, tool.y1, s, t::DIVIDER_COLOR); }
+        if !self.lightbox.is_open() { paint::rect(scene, self.side_rect, BARS); paint::rect(scene, Rect::new(area.x0, area.y0, area.x1, tool.y1), BARS); paint::hline(scene, area.x0, area.x1, tool.y1, s, t::DIVIDER_COLOR); }
 
         // -- the panes
         if blank && !trk { if let Some(j) = &self.job {
@@ -2572,7 +2575,7 @@ impl Ui {
         { let hot = self.over_gap == Some(0) || matches!(self.drag, Some(Drag::Sidebar(..))); paint::rect(scene, Rect::new(sr.x1 - s, sr.y0, sr.x1 + if hot { s } else { 0.0 }, sr.y1), if hot { t::RAIL_SPLITTER_COLOR_HOVER } else { t::DIVIDER_COLOR }); }
 
         // -- the status bar: the active pane's items and choice; the room left on its volume
-        paint::rect(scene, status, t::GRAY_100);   // (the status bar is of the bars: lighter than the panes; what floats over either - the tasks' card, a drawn menu - is a step lighter again) paint::hline(scene, status.x0, status.x1, status.y0, s, t::DIVIDER_COLOR);
+        paint::rect(scene, status, BARS);   // (the status bar is of the bars: lighter than the panes; what floats over either - the tasks' card, a drawn menu - is a step lighter again) paint::hline(scene, status.x0, status.x1, status.y0, s, t::DIVIDER_COLOR);
         { let p = &self.panes[self.active]; let size = t::BODY_SIZE_S * s as f32;
             let free = p.free.filter(|_| p.load != Load::Loading && !blank).map(|f| crate::format::free_text(f, crate::format::DECIMAL)).unwrap_or_default();
             let fl = fonts.layout(&free, Family::Sans, size, t::FONT_WEIGHT_REGULAR as f32, sub); let mut fx = status.x1 - 12.0 * s - fl.width() as f64;
