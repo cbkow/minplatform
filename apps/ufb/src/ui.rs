@@ -2611,10 +2611,11 @@ impl Ui {
                         let r = self.side_rows.last().map(|x| x.rect).unwrap_or(Rect::ZERO);
                         if !self.job_btns.iter().any(|(q, _)| q == &p.path) { self.job_btns.push((p.path.clone(), ActionButton::new("layout", "Open in job view").size_s())); }
                         let b = &mut self.job_btns.iter_mut().find(|(q, _)| q == &p.path).unwrap().1;
-                        b.rect = Rect::new(r.x1 + 4.0 * s, y + (row_h - sb) / 2.0, r.x1 + 4.0 * s + sb, y + (row_h + sb) / 2.0); b.corners = Corners::all(t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s);
+                        // (as tall as the row beside it, with the row's corners; its glyph smaller, so that it has room at its sides)
+                        b.rect = Rect::new(r.x1 + 4.0 * s, y, r.x1 + 4.0 * s + sb, y + row_h); b.corners = Corners::all(t::CORNER_RADIUS_SMALL_DEFAULT as f64 * s); b.icon_size = Some(14.0);
                         // (the job view of this job is in front: the button is the selection's blue, as the row is for a folder)
                         let viewed = in_job && !all_front && p.path.as_path() == current;
-                        paint::rounded(scene, b.rect, t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s, if viewed { t::RAIL_ROW_ACTIVE_FILL } else { CHIP }); b.paint(scene, fonts, s, now);
+                        paint::rounded(scene, b.rect, t::CORNER_RADIUS_SMALL_DEFAULT as f64 * s, if viewed { t::RAIL_ROW_ACTIVE_FILL } else { CHIP }); b.paint(scene, fonts, s, now);
                         y += row_h; } }
                 else { for p in rows { side_row(scene, fonts, &mut self.side_rows, y, p.icon, &p.label, Some(&p.path), true, self.side_hover, false, false, 0.0); y += row_h; } }
                 y += 6.0 * s;
