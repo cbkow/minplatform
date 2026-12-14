@@ -211,7 +211,7 @@ impl App {
                 #[cfg(not(target_os = "macos"))] { let _ = (id, ask); } }
         } }
         // (with the tray the application stays when its last window is closed: sync goes on - rows 445, 457)
-        if done || (self.windows.is_empty() && self.tray.is_none()) { if let Some(w) = self.focused.and_then(|id| self.windows.get(&id)).or_else(|| self.windows.values().next()) { remember(&**w.window); } self.windows.clear(); el.exit(); }
+        if done || (self.windows.is_empty() && self.tray.is_none()) { if let Some(w) = self.focused.and_then(|id| self.windows.get(&id)).or_else(|| self.windows.values().next()) { remember(&**w.window); } self.windows.clear(); crate::ops::shutdown(); el.exit(); }
         self.tray_refresh();
         // macOS (row 525): in the Dock while a window is open; with only the tray left, out of it (and out of the
         // application switcher) - 1.4.2 hid its Dock icon when it started hidden; a window opened again brings it back
@@ -324,10 +324,10 @@ impl ApplicationHandler for App {
                 if crate::tasks::busy() { match self.focused.filter(|id| self.windows.contains_key(id)).or_else(|| self.windows.keys().next().copied()) {
                     Some(id) => { let w = self.windows.get_mut(&id).unwrap(); w.window.set_minimized(false); w.window.focus_window(); w.ui.ask_quit(); w.window.request_redraw(); continue }
                     None => if !quit_anyway() { continue } } }
-                self.windows.clear(); el.exit(); return } _ => {} } } }
+                self.windows.clear(); crate::ops::shutdown(); el.exit(); return } _ => {} } } }
         #[cfg(not(target_os = "macos"))] MENU_EVENTS.lock().unwrap().clear();
         #[cfg(target_os = "macos")] { let events: Vec<muda::MenuEvent> = std::mem::take(&mut *MENU_EVENTS.lock().unwrap());
-            for ev in events { if self.windows.is_empty() && Cmd::from_id(&ev.id.0) == Some(Cmd::NewWindow) { let home = self.home.clone(); self.open(el, home); continue } if let (Some(c), Some(w)) = (Cmd::from_id(&ev.id.0), self.focused.and_then(|id| self.windows.get_mut(&id)).or(None)) { w.ui.command(c); w.window.request_redraw(); } else if Cmd::from_id(&ev.id.0) == Some(Cmd::Quit) { if crate::tasks::busy() && !quit_anyway() { continue } self.windows.clear(); el.exit(); return } } }
+            for ev in events { if self.windows.is_empty() && Cmd::from_id(&ev.id.0) == Some(Cmd::NewWindow) { let home = self.home.clone(); self.open(el, home); continue } if let (Some(c), Some(w)) = (Cmd::from_id(&ev.id.0), self.focused.and_then(|id| self.windows.get_mut(&id)).or(None)) { w.ui.command(c); w.window.request_redraw(); } else if Cmd::from_id(&ev.id.0) == Some(Cmd::Quit) { if crate::tasks::busy() && !quit_anyway() { continue } self.windows.clear(); crate::ops::shutdown(); el.exit(); return } } }
         // a row of ours chosen in a context menu goes to the window the menu was for
         for (id, row) in crate::ctxmenu::take() { if let Some(w) = self.windows.get_mut(&id) { w.ui.menu_chosen(row); w.window.request_redraw(); } }
         // what the workers sent: every window takes its own and draws again

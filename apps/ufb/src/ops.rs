@@ -63,6 +63,8 @@ pub enum Op {
     Delete { paths: Vec<PathBuf> },
     /// Copy (or move) these INTO the folder `dest`.
     Transfer { paths: Vec<PathBuf>, dest: PathBuf, mv: bool },
+    /// What a copy or a move could not do is tried again: each item into the folder it was going into.
+    Retry { items: Vec<Failure>, mv: bool },
     /// A job is made in the jobs folder `parent`, by that folder's project type (rows 461, 502).
     NewJob { parent: PathBuf, number: String, name: String },
     /// An item is added to a job's section `dir`, by the kind the project type gives the section.
@@ -88,10 +90,13 @@ pub enum Kind { NewFolder, Rename, Duplicate, Trash, Delete, Undo, Copy, Move, N
 pub enum Choice { Replace, Skip, KeepBoth, Stop }
 /// A name that is taken, as it is asked about: the item, the folder it goes into, whether more of them may follow.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Conflict { pub name: String, pub dest: PathBuf, pub mv: bool }
+pub struct Conflict { pub name: String, pub dest: PathBuf, pub mv: bool, /// not a name that is taken: there may not be room for all of it (bytes needed, bytes free). "Keep Both" is the answer that goes on.
+    pub room: Option<(u64, u64)> }
 /// How a running operation stands, for the status bar.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Status { pub label: String, pub items: (u64, u64), pub bytes: (u64, u64), pub current: String }
+pub struct Status { pub label: String, pub items: (u64, u64), pub bytes: (u64, u64), pub current: String, /// bytes a second of late; the seconds left at that pace (none: not known yet)
+    pub rate: u64, pub left: Option<u64>, /// the task of the list this is
+    pub task: Option<u64> }
 /// What a running operation is given: how to call it off, where to say how it stands, whom to ask.
 pub struct Ctl<'a> { pub cancel: &'a AtomicBool, pub status: &'a Mutex<Option<Status>>, pub ask: &'a mut dyn FnMut(&Conflict) -> (Choice, bool) }
 
@@ -115,7 +120,13 @@ pub struct Report {
     pub notice: Option<String>,
     /// a copy or a move that ended at a question answered "Stop" (or that nobody was there to answer): not all of it was done
     pub stopped: bool,
+    /// what a copy or a move could not do, each with its reason (the first five hundred by name; how many more)
+    pub failed: Vec<Failure>, pub more_failed: u64,
 }
+/// One item a copy or a move could not do: what, the folder it was going into, why - and the folder asked for that
+/// it is a part of (none: it was asked for itself).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure { pub src: PathBuf, pub dir: PathBuf, pub why: String, pub within: Option<PathBuf> }
 
 /// (size, modification time) of what a copy made: undo leaves an item alone that is not as it was made.
 type Stamp = (u64, Option<std::time::SystemTime>);
@@ -126,7 +137,8 @@ enum Record { NewFolder(PathBuf), /// several renamed in one step: (as it was, a
     Made { path: PathBuf, job: bool }, /// what a worker of the tasks' lane made
     Result { path: PathBuf, label: &'static str }, Rename { from: PathBuf, to: PathBuf }, Copies(Vec<(PathBuf, Stamp)>), Trash(Vec<(PathBuf, PathBuf)>),
     /// a copy or a move into a folder: what was copied; what was moved (from, to); what was replaced (where it was, where in the Trash it is)
-    Transfer { mv: bool, copied: Vec<(PathBuf, Stamp)>, moved: Vec<(PathBuf, PathBuf)>, replaced: Vec<(PathBuf, PathBuf)> } }
+    Transfer { mv: bool, copied: Vec<(PathBuf, Stamp)>, moved: Vec<(PathBuf, PathBuf)>, replaced: Vec<(PathBuf, PathBuf)>, /// folders a move made where it went
+        dirs: Vec<PathBuf> } }
 impl Record {
     fn label(&self) -> String {
         let items = |n: usize| if n == 1 { "1 Item".to_string() } else { format!("{n} Items") };
@@ -254,8 +266,12 @@ fn copy_file(src: &Path, dst: &Path, pr: &mut Progress) -> std::io::Result<()> {
             let pr = unsafe { &mut *(ctx as *mut Progress) }; if pr.cancel.load(Ordering::Relaxed) { return P(1) }   // PROGRESS_CANCEL
             (pr.bytes)(done.max(0) as u64); P(0)   // PROGRESS_CONTINUE
         }
-        // COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK
-        let r = unsafe { CopyFileExW(&long(src), &long(dst), Some(routine), Some(pr as *mut Progress as *const std::ffi::c_void), None, COPYFILE_FLAGS(0x1 | 0x800)) };
+        // COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK - and for a large file COPY_FILE_NO_BUFFERING (0x1000): its
+        // bytes do not go through the system's cache, which a copy of many gigabytes otherwise fills until the machine drags
+        let big = std::fs::symlink_metadata(src).is_ok_and(|m| m.is_file() && m.len() >= 256 << 20);
+        let mut r = unsafe { CopyFileExW(&long(src), &long(dst), Some(routine), Some(pr as *mut Progress as *const std::ffi::c_void), None, COPYFILE_FLAGS(0x1 | 0x800 | if big { 0x1000 } else { 0 })) };
+        // (a volume that will not have it unbuffered - ERROR_INVALID_PARAMETER: the usual way)
+        if big && r.as_ref().is_err_and(|e| e.code().0 & 0xffff == 87) && !pr.cancel.load(Ordering::Relaxed) { r = unsafe { CopyFileExW(&long(src), &long(dst), Some(routine), Some(pr as *mut Progress as *const std::ffi::c_void), None, COPYFILE_FLAGS(0x1 | 0x800)) }; }
         r.map_err(|e| if pr.cancel.load(Ordering::Relaxed) { std::io::ErrorKind::Interrupted.into() } else { std::io::Error::from_raw_os_error(e.code().0 & 0xffff) })
     }
     #[cfg(not(any(target_os = "macos", windows)))] { if pr.cancel.load(Ordering::Relaxed) { return Err(std::io::ErrorKind::Interrupted.into()) } if std::fs::symlink_metadata(dst).is_ok() { return Err(std::io::ErrorKind::AlreadyExists.into()) } let n = std::fs::copy(src, dst)?; (pr.bytes)(n); Ok(()) }
@@ -264,7 +280,9 @@ fn copy_file(src: &Path, dst: &Path, pr: &mut Progress) -> std::io::Result<()> {
 fn copy_dir_meta(src: &Path, dst: &Path) {
     #[cfg(target_os = "macos")] { use std::os::unix::ffi::OsStrExt;
         if let (Ok(a), Ok(b)) = (std::ffi::CString::new(src.as_os_str().as_bytes()), std::ffi::CString::new(dst.as_os_str().as_bytes())) { unsafe { libc::copyfile(a.as_ptr(), b.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_METADATA | libc::COPYFILE_STAT); } } }
-    #[cfg(not(target_os = "macos"))] { if let (Ok(m), Ok(f)) = (std::fs::metadata(src), std::fs::File::open(dst)) { if let Ok(t) = m.modified() { let _ = f.set_modified(t); } } }
+    // (Windows: a folder is opened only with FILE_FLAG_BACKUP_SEMANTICS, and FILE_WRITE_ATTRIBUTES is all that is asked for - its time was never kept)
+    #[cfg(windows)] { use std::os::windows::fs::OpenOptionsExt; if let (Ok(m), Ok(f)) = (std::fs::metadata(src), std::fs::OpenOptions::new().access_mode(0x0100).custom_flags(0x0200_0000).open(dst)) { if let Ok(t) = m.modified() { let _ = f.set_modified(t); } } }
+    #[cfg(not(any(target_os = "macos", windows)))] { if let (Ok(m), Ok(f)) = (std::fs::metadata(src), std::fs::File::open(dst)) { if let Ok(t) = m.modified() { let _ = f.set_modified(t); } } }
 }
 /// The name a file has while its copy is not whole.
 /// (A name near the longest a volume takes - 255 - has no room for what is put around it: it is cut, and told
@@ -279,18 +297,34 @@ fn beside(dst: &Path, tag: &str) -> PathBuf {
     dst.with_file_name(format!(".{}.{sum:016x}.{tag}", &name[..cut]))
 }
 
-/// Copy a file, a link or a whole folder to `dst`, which must not exist. A file appears under its name only when it
-/// is whole. On failure or cancel what this call made is removed again (it made all of it: `dst` was free).
+/// A file marked "Locked" in the Finder. Its copy takes the mark with everything else of the file - and could then
+/// neither be given its name nor be taken away again: the mark is lifted from the unfinished copy and set on the whole one.
+fn is_locked(m: &std::fs::Metadata) -> bool { #[cfg(target_os = "macos")] { use std::os::macos::fs::MetadataExt; m.is_file() && m.st_flags() & libc::UF_IMMUTABLE != 0 } #[cfg(not(target_os = "macos"))] { let _ = m; false } }
+fn set_lock(p: &Path, on: bool) {
+    #[cfg(target_os = "macos")] { use std::os::macos::fs::MetadataExt; use std::os::unix::ffi::OsStrExt;
+        let Ok(m) = std::fs::symlink_metadata(p) else { return }; if !m.is_file() { return }
+        let (has, want) = (m.st_flags(), if on { m.st_flags() | libc::UF_IMMUTABLE } else { m.st_flags() & !libc::UF_IMMUTABLE });
+        if has != want { if let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) { unsafe { libc::chflags(c.as_ptr(), want); } } } }
+    #[cfg(not(target_os = "macos"))] { let _ = (p, on); }
+}
+/// One file (or link) to `dst`, a name that must be free: it appears under that name only when it is whole. On
+/// failure or cancel nothing of it is left.
+fn copy_whole(src: &Path, dst: &Path, meta: &std::fs::Metadata, pr: &mut Progress) -> std::io::Result<()> {
+    let part = partial(dst); if std::fs::remove_file(&part).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) { set_lock(&part, false); let _ = std::fs::remove_file(&part); }
+    let locked = is_locked(meta);
+    // (row 468, point 6: the system's routine is trusted; the sizes are compared)
+    let whole = |_: ()| if meta.is_file() && std::fs::symlink_metadata(&part).map(|m| m.len()).ok() != Some(meta.len()) { Err(std::io::Error::other("the copy is not the size of the original")) } else { Ok(()) };
+    let r = copy_file(src, &part, pr).and_then(whole).and_then(|_| { if locked { set_lock(&part, false); } rename_no_replace(&part, dst) });
+    match &r { Ok(()) => if locked { set_lock(dst, true); }, Err(_) => { if locked { set_lock(&part, false); } let _ = std::fs::remove_file(&part); } }
+    r
+}
+
+/// Copy a file, a link or a whole folder to `dst`, which must not exist - ALL of it or nothing: on failure or cancel
+/// what this call made is removed again (it made all of it: `dst` was free). A duplicate and an undo use it; a copy
+/// into another folder keeps what it could do ([`Run::tree`]).
 pub fn copy_tree(src: &Path, dst: &Path, pr: &mut Progress) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(src)?;
-    if !meta.is_dir() {
-        let part = partial(dst); let _ = std::fs::remove_file(&part);
-        // (row 468, point 6: the system's routine is trusted; the sizes are compared)
-        let whole = |_: ()| if meta.is_file() && std::fs::symlink_metadata(&part).map(|m| m.len()).ok() != Some(meta.len()) { Err(std::io::Error::other("the copy is not the size of the original")) } else { Ok(()) };
-        let r = copy_file(src, &part, pr).and_then(whole).and_then(|_| rename_no_replace(&part, dst));
-        if r.is_err() { let _ = std::fs::remove_file(&part); }
-        return r
-    }
+    if !meta.is_dir() { return copy_whole(src, dst, &meta, pr) }
     std::fs::create_dir(dst)?;   // fails when the name is taken
     let r = (|| -> std::io::Result<()> {
         for e in std::fs::read_dir(src)? { let e = e?; if pr.cancel.load(Ordering::Relaxed) { return Err(std::io::ErrorKind::Interrupted.into()) } copy_tree(&e.path(), &dst.join(e.file_name()), pr)?; }
@@ -319,23 +353,30 @@ fn trash(path: &Path) -> Result<Option<PathBuf>, Option<String>> {
         r
     }
     #[cfg(windows)] {
-        use windows::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
-        // the shell's own delete with "allow undo": the Recycle Bin, no question, no window of the shell's. (FO_DELETE = 3;
-        // FOF_SILENT 0x4 | FOF_NOCONFIRMATION 0x10 | FOF_ALLOWUNDO 0x40 | FOF_NOERRORUI 0x400.) The shell takes an
-        // absolute path with backslashes, never the `\\?\` form (S18), ended by two zeros.
-        let s = path.to_string_lossy().replace('/', "\\"); let s = s.strip_prefix("\\\\?\\").unwrap_or(&s).to_string();
-        // A share has NO Recycle Bin: asked to "delete, undo allowed" there the shell deletes for good - and we told it
-        // to ask nothing. So it is not asked at all: the window asks the owner first (row 468, point 3).
-        // And the same wherever the bin would not take it: a removable drive has none, a drive's bin can be switched off,
-        // an item can be larger than its bin - there too the shell deletes for good, and says it succeeded.
-        if s.starts_with("\\\\") || win_no_bin(&s, path) { return Err(None) }
-        let since = std::time::SystemTime::now();
-        let from: Vec<u16> = s.encode_utf16().chain([0, 0]).collect();
-        let mut op = SHFILEOPSTRUCTW { wFunc: 3, pFrom: windows::core::PCWSTR(from.as_ptr()), fFlags: 0x4 | 0x10 | 0x40 | 0x400, ..Default::default() };
-        let r = unsafe { SHFileOperationW(&mut op) };
-        if r == 0 && !op.fAnyOperationsAborted.as_bool() { let at = win_recycled(&s, since); #[cfg(test)] if let Some(at) = &at { tests::TRASHED.with(|t| t.borrow_mut().push(at.clone())); } Ok(at) } else { Err(Some(format!("it could not be moved to the Recycle Bin (code {r})"))) }
+        let since = std::time::SystemTime::now(); let s = win_trash(path)?;
+        let at = win_recycled(&[s], since).pop().flatten(); #[cfg(test)] if let Some(at) = &at { tests::TRASHED.with(|t| t.borrow_mut().push(at.clone())); } Ok(at)
     }
     #[cfg(not(any(target_os = "macos", windows)))] { let _ = path; Err(None) }
+}
+
+/// Windows: the item goes to the Recycle Bin. Ok: its path as the shell took it (where the bin put it is looked up
+/// afterwards, [`win_recycled`] - once for all of them when there are many). `Err(None)`: there is no bin for it.
+#[cfg(windows)]
+fn win_trash(path: &Path) -> Result<String, Option<String>> {
+    use windows::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
+    // the shell's own delete with "allow undo": the Recycle Bin, no question, no window of the shell's. (FO_DELETE = 3;
+    // FOF_SILENT 0x4 | FOF_NOCONFIRMATION 0x10 | FOF_ALLOWUNDO 0x40 | FOF_NOERRORUI 0x400.) The shell takes an
+    // absolute path with backslashes, never the `\\?\` form (S18), ended by two zeros.
+    let s = path.to_string_lossy().replace('/', "\\"); let s = s.strip_prefix("\\\\?\\").unwrap_or(&s).to_string();
+    // A share has NO Recycle Bin: asked to "delete, undo allowed" there the shell deletes for good - and we told it
+    // to ask nothing. So it is not asked at all: the window asks the owner first (row 468, point 3).
+    // And the same wherever the bin would not take it: a removable drive has none, a drive's bin can be switched off,
+    // an item can be larger than its bin - there too the shell deletes for good, and says it succeeded.
+    if s.starts_with("\\\\") || win_no_bin(&s, path) { return Err(None) }
+    let from: Vec<u16> = s.encode_utf16().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW { wFunc: 3, pFrom: windows::core::PCWSTR(from.as_ptr()), fFlags: 0x4 | 0x10 | 0x40 | 0x400, ..Default::default() };
+    let r = unsafe { SHFileOperationW(&mut op) };
+    if r == 0 && !op.fAnyOperationsAborted.as_bool() { Ok(s) } else { Err(Some(format!("it could not be moved to the Recycle Bin (code {r})"))) }
 }
 
 /// How many items and bytes a copy of `p` is (links are not followed).
@@ -355,15 +396,136 @@ fn move_one(from: &Path, to: &Path, pr: &mut Progress) -> std::io::Result<()> {
     }
 }
 
+fn count(n: usize) -> String { if n == 1 { "1 item".into() } else { format!("{n} items") } }
+impl Status {
+    /// How far it is, 0 to 1: by its bytes when they were counted, else by its items.
+    pub fn fraction(&self) -> f64 { (if self.bytes.1 > 0 { self.bytes.0 as f64 / self.bytes.1 as f64 } else if self.items.1 > 0 { self.items.0 as f64 / self.items.1 as f64 } else { 0.0 }).clamp(0.0, 1.0) }
+    /// "12 of 340 · 85 MB/s · about 4 min left" - as much of it as is known.
+    pub fn pace(&self) -> String {
+        let mut parts = vec![]; if self.items.1 > 1 { parts.push(format!("{} of {}", self.items.0.min(self.items.1), self.items.1)); }
+        if self.rate > 0 { parts.push(format!("{}/s", crate::format::size_text(self.rate, crate::format::DECIMAL))); }
+        if let Some(s) = self.left { parts.push(if s < 60 { "less than a minute left".into() } else if s < 3600 { format!("about {} min left", (s + 30) / 60) } else { format!("about {} h {} min left", s / 3600, (s % 3600) / 60) }); }
+        parts.join("  \u{b7}  ")
+    }
+}
+
+/// How a running operation stands, told as it goes: at most ten times a second, with the pace of the last seconds
+/// and the time left at that pace - and every window is woken to show it (a copy used to be drawn only when
+/// something else made a window draw: the bar stood still under a pointer that did not move).
+struct Meter<'a> { status: &'a Mutex<Option<Status>>, label: String, items: (u64, u64), bytes: (u64, u64), current: String, told: Option<std::time::Instant>, marks: std::collections::VecDeque<(std::time::Instant, u64)>, rate: u64 }
+impl<'a> Meter<'a> {
+    fn new(status: &'a Mutex<Option<Status>>, label: String) -> Meter<'a> { let mut m = Meter { status, label, items: (0, 0), bytes: (0, 0), current: String::new(), told: None, marks: Default::default(), rate: 0 }; m.tell(0, true); m }
+    /// `within`: the bytes done of what is in hand. `now`: said at once, however lately it spoke.
+    fn tell(&mut self, within: u64, now: bool) {
+        use std::time::Duration;
+        let t = std::time::Instant::now(); if !now && self.told.is_some_and(|l| t.duration_since(l) < Duration::from_millis(100)) { return } self.told = Some(t);
+        let done = self.bytes.0 + within; let mut left = None;
+        if self.bytes.1 > 0 {
+            if self.marks.back().is_none_or(|m| t.duration_since(m.0) >= Duration::from_millis(500)) { self.marks.push_back((t, done)); }
+            while self.marks.len() > 2 && self.marks.front().is_some_and(|m| t.duration_since(m.0) > Duration::from_secs(10)) { self.marks.pop_front(); }
+            if let Some((t0, b0)) = self.marks.front().copied() { let span = t.duration_since(t0).as_secs_f64();
+                if span >= 1.0 { self.rate = (done.saturating_sub(b0) as f64 / span) as u64; }
+                if span >= 3.0 && self.rate > 0 { left = Some(self.bytes.1.saturating_sub(done) / self.rate); } }
+        }
+        *self.status.lock().unwrap() = Some(Status { label: self.label.clone(), items: self.items, bytes: (done, self.bytes.1), current: self.current.clone(), rate: self.rate, left, task: None });
+        wake();
+    }
+    /// The next item is in hand.
+    fn step(&mut self, name: &str) { self.items.0 += 1; self.current = name.to_string(); self.tell(0, false); }
+}
+
+/// The machine is kept awake, and the application out of the system's nap, while something that takes time runs (a
+/// copy left for the evening stopped when the machine went to sleep, and crawled with its window covered).
+struct Awake { #[cfg(target_os = "macos")] token: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> }
+impl Awake {
+    fn new() -> Awake {
+        #[cfg(target_os = "macos")] { use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+            // NSActivityUserInitiated (0x00FFFFFF): no sleep of an idle machine, no nap, no sudden end
+            let token: Option<Retained<AnyObject>> = unsafe { let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo]; msg_send![&*info, beginActivityWithOptions: 0x00FF_FFFFu64, reason: &*objc2_foundation::NSString::from_str("A file operation is running")] };
+            Awake { token } }
+        // ES_CONTINUOUS | ES_SYSTEM_REQUIRED: it holds for this thread, until it is taken back
+        #[cfg(windows)] { unsafe { windows::Win32::System::Power::SetThreadExecutionState(windows::Win32::System::Power::EXECUTION_STATE(0x8000_0000 | 0x1)); } Awake {} }
+        #[cfg(not(any(target_os = "macos", windows)))] { Awake {} }
+    }
+}
+impl Drop for Awake { fn drop(&mut self) {
+    #[cfg(target_os = "macos")] { use objc2::{class, msg_send, rc::Retained, runtime::AnyObject}; if let Some(t) = self.token.take() { unsafe { let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo]; let _: () = msg_send![&*info, endActivity: &*t]; } } }
+    #[cfg(windows)] { unsafe { windows::Win32::System::Power::SetThreadExecutionState(windows::Win32::System::Power::EXECUTION_STATE(0x8000_0000)); } }
+} }
+
+/// What the system itself leaves in every folder: never a question, never a reason to keep an emptied folder.
+fn litter(name: &std::ffi::OsStr) -> bool { name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini" }
+/// A folder that was emptied goes - also when all that is left in it is the system's own litter.
+fn remove_emptied(dir: &Path) -> bool {
+    if std::fs::remove_dir(dir).is_ok() { return true }
+    let Ok(rd) = std::fs::read_dir(dir) else { return false }; let left: Vec<std::fs::DirEntry> = rd.flatten().collect();
+    if left.is_empty() || !left.iter().all(|e| litter(&e.file_name()) && e.file_type().is_ok_and(|t| t.is_file())) { return false }
+    for e in &left { let _ = std::fs::remove_file(e.path()); }
+    std::fs::remove_dir(dir).is_ok()
+}
+/// `item` is on the volume of the folder `dir` (a move there is a rename, and nothing has to be counted for it).
+/// Windows: by the drive or the share the two paths begin with - should that be wrong, the rename says so.
+fn same_volume(item: &Path, dir: &Path) -> bool {
+    #[cfg(unix)] { use std::os::unix::fs::MetadataExt; matches!((std::fs::symlink_metadata(item), std::fs::metadata(dir)), (Ok(a), Ok(b)) if a.dev() == b.dev()) }
+    #[cfg(windows)] { let root = |p: &Path| std::path::absolute(p).ok().and_then(|p| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase())); let (a, b) = (root(item), root(dir)); a.is_some() && a == b }
+    #[cfg(not(any(unix, windows)))] { let _ = (item, dir); false }
+}
+/// The volume is full (or the owner's share of it is).
+fn full(e: &std::io::Error) -> bool { #[cfg(unix)] { matches!(e.raw_os_error(), Some(libc::ENOSPC) | Some(libc::EDQUOT)) } #[cfg(windows)] { matches!(e.raw_os_error(), Some(112) | Some(39) | Some(1295)) } #[cfg(not(any(unix, windows)))] { let _ = e; false } }
+/// Delete for good, entry by entry: it can be called off between two of them (what is gone is gone).
+#[cfg_attr(windows, allow(clippy::permissions_set_readonly_false))]
+fn remove_all(p: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(&Path)) -> std::io::Result<()> {
+    if cancel.load(Ordering::Relaxed) { return Err(std::io::ErrorKind::Interrupted.into()) }
+    let m = std::fs::symlink_metadata(p)?;
+    if m.is_dir() { for e in std::fs::read_dir(p)? { remove_all(&e?.path(), cancel, tell)?; } return std::fs::remove_dir(p) }
+    tell(p);
+    match std::fs::remove_file(p) {
+        // Windows: a link to a folder goes as a folder does; a file marked read-only goes once the mark is lifted
+        #[cfg(windows)] Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => { if std::fs::remove_dir(p).is_ok() { return Ok(()) } let mut perm = m.permissions(); perm.set_readonly(false); std::fs::set_permissions(p, perm)?; std::fs::remove_file(p).map_err(|_| e) }
+        r => r,
+    }
+}
+
+/// The most failures a copy keeps by name (it counts the rest); the failures in a row at which it gives up - a share
+/// that went away fails every file that is left, one after the other.
+const FAILURES_KEPT: usize = 500;
+const FAILURES_IN_A_ROW: u32 = 20;
+
 /// A copy or a move while it runs.
-struct Run<'a> { mv: bool, cancel: &'a AtomicBool, status: &'a Mutex<Option<Status>>, ask: &'a mut dyn FnMut(&Conflict) -> (Choice, bool), all: Option<Choice>, stopped: bool,
-    items: (u64, u64), bytes: (u64, u64), label: String,
-    copied: Vec<(PathBuf, Stamp)>, moved: Vec<(PathBuf, PathBuf)>, replaced: Vec<(PathBuf, PathBuf)>, changed: Vec<PathBuf>, made: Vec<PathBuf> }
+///
+/// What it holds to (the audit's second group, row 660): ONE file that cannot be copied is told and the rest goes on
+/// - what was copied stays (a folder used to be taken away whole again for one file in it); called off, the files
+/// that are whole stay and only the one in hand goes; a move to another volume lets each file go as its copy is
+/// whole, so that nothing is ever on both volumes or on neither; the questions are asked BEFORE the start.
+struct Run<'a> { mv: bool, cancel: &'a AtomicBool, ask: &'a mut dyn FnMut(&Conflict) -> (Choice, bool), all: Option<Choice>, stopped: bool, meter: Meter<'a>,
+    /// the answers given before the start, by the item each is for; how much each item asked for is (items, bytes);
+    /// whether the one in hand was counted entry by entry (a move within a volume is not: it is one rename)
+    decided: std::collections::HashMap<PathBuf, Choice>, sizes: std::collections::HashMap<PathBuf, (u64, u64)>, walked: bool,
+    copied: Vec<(PathBuf, Stamp)>, moved: Vec<(PathBuf, PathBuf)>, replaced: Vec<(PathBuf, PathBuf)>, /// folders a move made where it went (an undo takes them away again, emptied)
+    dirs: Vec<PathBuf>, changed: Vec<PathBuf>, made: Vec<PathBuf>,
+    failed: Vec<Failure>, more_failed: u64, streak: u32, /// why nothing more is tried (the volume is full, too many failed in a row)
+    halt: Option<String> }
 impl Run<'_> {
     fn note(&mut self, dir: &Path) { if !self.changed.iter().any(|c| c == dir) { self.changed.push(dir.to_path_buf()); } }
-    fn say(&self, current: &str, more: u64) { *self.status.lock().unwrap() = Some(Status { label: self.label.clone(), items: self.items, bytes: (self.bytes.0 + more, self.bytes.1), current: current.to_string() }); }
+    /// Nothing more is begun: called off, stopped at a question, or given up.
+    fn off(&self) -> bool { self.stopped || self.halt.is_some() || self.cancel.load(Ordering::Relaxed) }
+    fn fails(&self) -> u64 { self.failed.len() as u64 + self.more_failed }
+    fn fail(&mut self, src: &Path, dir: &Path, e: &std::io::Error, within: Option<&Path>) {
+        if e.kind() == std::io::ErrorKind::Interrupted && self.cancel.load(Ordering::Relaxed) { return }   // (called off: no failure)
+        if full(e) { self.halt = Some("the volume is full".into()); }
+        self.fail_with(src, dir, plain(e), within);
+    }
+    fn fail_with(&mut self, src: &Path, dir: &Path, why: String, within: Option<&Path>) {
+        if self.failed.len() < FAILURES_KEPT { self.failed.push(Failure { src: src.to_path_buf(), dir: dir.to_path_buf(), why, within: within.map(Path::to_path_buf) }); } else { self.more_failed += 1; }
+        self.streak += 1; if self.streak >= FAILURES_IN_A_ROW && self.halt.is_none() { self.halt = Some(format!("{FAILURES_IN_A_ROW} items in a row could not be done")); }
+    }
     /// The first name of the kind `name_of(n)` that nothing in `dir` has.
     fn free(dir: &Path, make: impl Fn(usize) -> String, from: usize) -> PathBuf { (from..100_000).map(|n| dir.join(make(n))).find(|p| std::fs::symlink_metadata(p).is_err()).unwrap_or_else(|| dir.join(make(0))) }
+    /// An item that is not copied counts as done all the same.
+    fn passed(&mut self, src: &Path, top: bool) {
+        let (n, b) = if top { self.sizes.get(src).copied().unwrap_or((1, 0)) } else if self.walked { let (mut n, mut b) = (0, 0); measure(src, self.cancel, &mut n, &mut b); (n, b) } else { (0, 0) };
+        self.meter.items.0 += n; self.meter.bytes.0 += b;
+    }
 
     /// What is at `target` makes room for the new one, which is WHOLE beside it under `staged` (it was the other way
     /// round before: the old one went first, and a copy that then failed or was called off left neither). To the Trash
@@ -382,37 +544,98 @@ impl Run<'_> {
         r
     }
 
+    /// A name that is taken: what was answered before the start, what was answered for all, or the question now.
+    fn decide(&mut self, src: &Path, name: &str, dir: &Path) -> Choice {
+        if let Some(c) = self.decided.remove(src) { return c }
+        if let Some(c) = self.all { return c }
+        let (c, all) = (self.ask)(&Conflict { name: name.to_string(), dest: dir.to_path_buf(), mv: self.mv, room: None });
+        if all && c != Choice::Stop { self.all = Some(c); }
+        c
+    }
+    /// BEFORE anything is copied: the names that are taken are asked about - those asked for, and inside two folders
+    /// of one name that will merge, as deep as both go. (The question used to come when the item was reached: hours
+    /// into a copy left to run, which then stood still until somebody came back.) Answered "for all": no more is looked for.
+    fn foresee(&mut self, src: &Path, dir: &Path) {
+        if self.off() || self.all.is_some() || src.parent().is_some_and(|p| p == dir) { return }
+        let target = dir.join(name_of(src));
+        let (Ok(sm), Ok(tm)) = (std::fs::symlink_metadata(src), std::fs::symlink_metadata(&target)) else { return };
+        if sm.is_dir() && tm.is_dir() { if let Ok(rd) = std::fs::read_dir(src) { for e in rd.flatten() { if !litter(&e.file_name()) { self.foresee(&e.path(), &target); } } } return }
+        let (c, all) = (self.ask)(&Conflict { name: name_of(src), dest: dir.to_path_buf(), mv: self.mv, room: None });
+        if c == Choice::Stop { self.stopped = true; } else if all { self.all = Some(c); } else { self.decided.insert(src.to_path_buf(), c); }
+    }
+
+    /// `src` to `dst`, a name that is free: a file under its name only when it is whole, a folder entry by entry.
+    /// True: all of it came (and, of a move, all of it went). What could not be done is noted, and the rest goes on.
+    /// `within`: the folder asked for that this is a part of.
+    fn tree(&mut self, src: &Path, dst: &Path, sm: &std::fs::Metadata, within: Option<&Path>) -> bool {
+        if self.off() { return false }
+        let dir = dst.parent().unwrap_or(dst).to_path_buf();
+        if !sm.is_dir() {
+            self.meter.current = name_of(src); self.meter.tell(0, false);
+            let r = { let cancel = self.cancel; let m = &mut self.meter; let mut bytes = |d: u64| m.tell(d, false); copy_whole(src, dst, sm, &mut Progress { cancel, bytes: &mut bytes }) };
+            if let Err(e) = r { self.fail(src, &dir, &e, within); return false }
+            self.meter.items.0 += 1; if sm.is_file() { self.meter.bytes.0 += sm.len(); } self.streak = 0;
+            if self.mv { match std::fs::remove_file(src) {
+                Ok(()) => self.moved.push((src.to_path_buf(), dst.to_path_buf())),
+                // (it is a copy then, and Undo knows it as one - it used to be left with no entry at all)
+                Err(e) => { if let Some(s) = stamp(dst) { self.copied.push((dst.to_path_buf(), s)); } self.fail_with(src, &dir, format!("it was copied, but the original could not be removed ({})", plain(&e)), within); return false }
+            } }
+            return true
+        }
+        if let Err(e) = std::fs::create_dir(dst) { self.fail(src, &dir, &e, within); return false }   // (it fails when the name is taken)
+        self.meter.items.0 += 1; if self.mv { self.dirs.push(dst.to_path_buf()); }
+        let rd = match std::fs::read_dir(src) { Ok(rd) => rd, Err(e) => { self.fail(src, &dir, &e, within); return false } };
+        let part_of = within.unwrap_or(src); let mut whole = true;
+        for e in rd {
+            if self.off() { whole = false; break }
+            let e = match e { Ok(e) => e, Err(err) => { self.fail(src, &dir, &err, within); whole = false; break } };
+            let p = e.path();
+            match std::fs::symlink_metadata(&p) { Ok(m) => whole &= self.tree(&p, &dst.join(e.file_name()), &m, Some(part_of)), Err(err) => { self.fail(&p, dst, &err, Some(part_of)); whole = false } }
+        }
+        copy_dir_meta(src, dst);
+        if self.mv && whole { whole = remove_emptied(src); }
+        whole
+    }
+
     /// One item into `dir`. `top`: it is one of those asked for (not something inside a folder being merged).
-    fn item(&mut self, src: &Path, dir: &Path, top: bool) -> std::io::Result<()> {
-        if self.cancel.load(Ordering::Relaxed) { return Err(std::io::ErrorKind::Interrupted.into()) }
-        let name = name_of(src); let sm = std::fs::symlink_metadata(src)?; let mut target = dir.join(&name); let mut replace = false;
-        let here = src.parent().is_some_and(|p| p == dir);
+    fn item(&mut self, src: &Path, dir: &Path, top: bool, within: Option<&Path>) {
+        if self.off() { return }
+        let name = name_of(src);
+        let sm = match std::fs::symlink_metadata(src) { Ok(m) => m, Err(e) => { self.fail(src, dir, &e, within); return } };
+        let mut target = dir.join(&name); let mut replace = false;
         // into the folder it is already in: a move is nothing; a copy is a duplicate, under the system's name for one
-        if here { if self.mv { return Ok(()) } target = Self::free(dir, |n| copy_name(&name, sm.is_dir(), n), 1); }
+        if src.parent().is_some_and(|p| p == dir) { if self.mv { self.passed(src, top); return } target = Self::free(dir, |n| copy_name(&name, sm.is_dir(), n), 1); }
         else if let Ok(tm) = std::fs::symlink_metadata(&target) {
             // two folders of one name: they merge - what is inside goes by the same rules (row 468, point 5)
             if sm.is_dir() && tm.is_dir() {
-                self.items.0 += 1;
-                for e in std::fs::read_dir(src)? { let e = e?; if self.stopped { return Ok(()) } self.item(&e.path(), &target, false)?; }
-                if self.mv { let _ = std::fs::remove_dir(src); if let Some(p) = src.parent() { self.note(p); } }   // (it goes only when nothing was left in it)
+                if top || self.walked { self.meter.items.0 += 1; }
+                let part_of = within.unwrap_or(src);
+                match std::fs::read_dir(src) {
+                    Ok(rd) => for e in rd.flatten() {
+                        if self.off() { break }
+                        // (the system's litter is no question: the one that is there stays, and a move drops its own)
+                        if litter(&e.file_name()) && std::fs::symlink_metadata(target.join(e.file_name())).is_ok() { if self.walked { self.meter.items.0 += 1; } if self.mv { let _ = std::fs::remove_file(e.path()); } continue }
+                        self.item(&e.path(), &target, false, Some(part_of));
+                    },
+                    Err(e) => self.fail(src, dir, &e, within),
+                }
+                if self.mv { remove_emptied(src); if let Some(p) = src.parent() { self.note(p); } }   // (it goes only when nothing was left in it)
                 self.note(dir); if top { self.made.push(target); }
-                return Ok(())
+                return
             }
-            let (choice, all) = match self.all { Some(c) => (c, true), None => (self.ask)(&Conflict { name: name.clone(), dest: dir.to_path_buf(), mv: self.mv }) };
-            if all && choice != Choice::Stop { self.all = Some(choice); }
-            match choice {
-                Choice::Stop => { self.stopped = true; return Ok(()) }
-                Choice::Skip => { let (mut n, mut b) = (0, 0); measure(src, self.cancel, &mut n, &mut b); self.items.0 += n; self.bytes.0 += b; return Ok(()) }
+            match self.decide(src, &name, dir) {
+                Choice::Stop => { self.stopped = true; return }
+                Choice::Skip => { self.passed(src, top); return }
                 Choice::KeepBoth => target = Self::free(dir, |n| keep_both_name(&name, sm.is_dir(), n), 2),
                 // what is replaced makes room only when the new one is WHOLE beside it ([`Run::put_in_place`])
                 Choice::Replace => replace = true,
             }
         }
-        self.say(&name, 0);
-        let (mut n, mut size) = (0, 0); measure(src, self.cancel, &mut n, &mut size);
+        self.meter.current = name.clone(); self.meter.tell(0, false);
         // (replacing: the new one is brought beside the old one under a name of our own first; a leftover of that name is ours)
         let staged = replace.then(|| beside(&target, "ufb-new"));
-        if let Some(st) = &staged { if let Ok(m) = std::fs::symlink_metadata(st) { let _ = if m.is_dir() { std::fs::remove_dir_all(st) } else { std::fs::remove_file(st) }; } }
+        let clear = |st: &Path| if let Ok(m) = std::fs::symlink_metadata(st) { let _ = if m.is_dir() { std::fs::remove_dir_all(st) } else { set_lock(st, false); std::fs::remove_file(st) }; };
+        if let Some(st) = &staged { clear(st); }
         if self.mv {
             // a move on one volume is a rename
             let direct = match &staged {
@@ -420,24 +643,40 @@ impl Run<'_> {
                 None => rename_no_replace(src, &target),
             };
             match direct {
-                Ok(()) => { self.moved.push((src.to_path_buf(), target.clone())); self.items.0 += n; self.bytes.0 += size; self.note(dir); if let Some(p) = src.parent() { self.note(p); } if top { self.made.push(target); } return Ok(()) }
-                Err(e) if other_volume(&e) => {}
-                Err(e) => return Err(e),
+                Ok(()) => { self.moved.push((src.to_path_buf(), target.clone())); self.passed(src, top); self.streak = 0; self.note(dir); if let Some(p) = src.parent() { self.note(p); } if top { self.made.push(target); } return }
+                // another volume after all: it is counted now
+                Err(e) if other_volume(&e) => if !self.walked { let (mut n, mut b) = (0, 0); measure(src, self.cancel, &mut n, &mut b); self.meter.items.1 += n.saturating_sub(top as u64); self.meter.bytes.1 += b; self.walked = true; },
+                Err(e) => { self.fail(src, dir, &e, within); return }
             }
         }
-        // a copy (or a move to another volume: the copy first, whole; only then the original goes)
-        let (status, label, items, base, total) = (self.status, self.label.clone(), self.items, self.bytes.0, self.bytes.1); let cur = name.clone();
-        let mut told = std::time::Instant::now() - std::time::Duration::from_secs(1); let mut within = 0u64; let mut last = 0u64;
-        let mut bytes = |file_done: u64| { if file_done < last { within += last; } last = file_done;   // (a folder's files come one after another)
-            if told.elapsed() >= std::time::Duration::from_millis(60) { told = std::time::Instant::now(); *status.lock().unwrap() = Some(Status { label: label.clone(), items, bytes: (base + within + file_done, total), current: cur.clone() }); } };
-        let mut pr = Progress { cancel: self.cancel, bytes: &mut bytes };
-        copy_tree(src, staged.as_deref().unwrap_or(&target), &mut pr)?;
-        if let Some(st) = &staged { if let Err(e) = self.put_in_place(st, &target) { let _ = if sm.is_dir() { std::fs::remove_dir_all(st) } else { std::fs::remove_file(st) }; return Err(e) } }
-        self.items.0 += n; self.bytes.0 += size; self.note(dir);
-        if self.mv { if sm.is_dir() { std::fs::remove_dir_all(src)?; } else { std::fs::remove_file(src)?; } self.moved.push((src.to_path_buf(), target.clone())); if let Some(p) = src.parent() { self.note(p); } }
-        else if let Some(s) = stamp(&target) { self.copied.push((target.clone(), s)); }
-        if top { self.made.push(target); }
-        Ok(())
+        // a copy (or a move to another volume)
+        if let Some(st) = &staged {
+            // replacing: ALL of the new one first, as a copy - the original of a move goes only when it stands in the old one's place
+            let (f0, more0, before) = (self.failed.len(), self.more_failed, self.fails());
+            let mv = std::mem::replace(&mut self.mv, false); let whole = self.tree(src, st, &sm, within); self.mv = mv;
+            if !whole {
+                let why = (self.fails() > before).then(|| self.failed.get(f0).map(|f| f.why.clone()).unwrap_or_else(|| "not all of it could be copied".into()));
+                self.failed.truncate(f0); self.more_failed = more0; clear(st);
+                if let Some(why) = why { self.fail_with(src, dir, why, within); }
+                return
+            }
+            if let Err(e) = self.put_in_place(st, &target) { clear(st); self.fail(src, dir, &e, within); return }
+            self.note(dir); if top { self.made.push(target.clone()); }
+            if self.mv { match if sm.is_dir() { std::fs::remove_dir_all(src) } else { std::fs::remove_file(src) } {
+                Ok(()) => { self.moved.push((src.to_path_buf(), target)); if let Some(p) = src.parent() { self.note(p); } }
+                Err(e) => { if let Some(s) = stamp(&target) { self.copied.push((target, s)); } self.fail_with(src, dir, format!("it was copied, but the original could not be removed ({})", plain(&e)), within); }
+            } } else if let Some(s) = stamp(&target) { self.copied.push((target, s)); }
+            return
+        }
+        let (m0, d0) = (self.moved.len(), self.dirs.len());
+        let whole = self.tree(src, &target, &sm, within);
+        if std::fs::symlink_metadata(&target).is_err() { return }   // (nothing of it came)
+        self.note(dir); if top { self.made.push(target.clone()); }
+        if self.mv {
+            if let Some(p) = src.parent() { self.note(p); }
+            // all of a folder went: ONE entry says so (a folder of a hundred thousand files is not as many entries)
+            if whole && sm.is_dir() { self.moved.truncate(m0); self.dirs.truncate(d0); self.moved.push((src.to_path_buf(), target)); }
+        } else if let Some(s) = stamp(&target) { self.copied.push((target, s)); }
     }
 }
 
@@ -465,36 +704,42 @@ fn win_no_bin(path: &str, item: &Path) -> bool {
 /// keeps, for every item, a small `$I...` file that names where it came from, beside the item itself (`$R...`): the
 /// newest one written since `since` that names `orig` is ours. None: not found (Undo then leaves it in the bin).
 #[cfg(windows)]
-fn win_recycled(orig: &str, since: std::time::SystemTime) -> Option<PathBuf> {
-    let bin = PathBuf::from(format!("{}\\$Recycle.Bin", orig.get(..2)?)); let since = since - std::time::Duration::from_secs(3);
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    // (one folder a user; only our own can be read)
-    for user in std::fs::read_dir(&bin).ok()?.flatten() {
-        let Ok(rd) = std::fs::read_dir(user.path()) else { continue };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned(); if !name.starts_with("$I") { continue }
-            let Ok(t) = e.metadata().and_then(|m| m.modified()) else { continue }; if t < since { continue }
-            let Ok(b) = std::fs::read(e.path()) else { continue }; if b.len() < 28 { continue }
-            // version 2 (Windows 10 on): the path's length in characters at 24, the path from 28; version 1: the path from 24
-            let from = if u64::from_le_bytes(b[0..8].try_into().ok()?) == 2 { 28 } else { 24 };
-            let wide: Vec<u16> = b[from.min(b.len())..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
-            if !String::from_utf16_lossy(&wide).eq_ignore_ascii_case(orig) { continue }
-            let item = e.path().with_file_name(format!("$R{}", &name[2..]));
-            if std::fs::symlink_metadata(&item).is_ok() && best.as_ref().is_none_or(|(bt, _)| t > *bt) { best = Some((t, item)); }
+fn win_recycled(origs: &[String], since: std::time::SystemTime) -> Vec<Option<PathBuf>> {
+    let mut best: Vec<Option<(std::time::SystemTime, PathBuf)>> = vec![None; origs.len()]; let since = since - std::time::Duration::from_secs(3);
+    let index: std::collections::HashMap<String, usize> = origs.iter().enumerate().map(|(i, o)| (o.to_lowercase(), i)).collect();
+    let mut drives: Vec<&str> = origs.iter().filter_map(|o| o.get(..2)).collect(); drives.sort_unstable(); drives.dedup();
+    for drive in drives {
+        // (one folder a user; only our own can be read)
+        let Ok(users) = std::fs::read_dir(format!("{drive}\\$Recycle.Bin")) else { continue };
+        for user in users.flatten() {
+            let Ok(rd) = std::fs::read_dir(user.path()) else { continue };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned(); if !name.starts_with("$I") { continue }
+                let Ok(t) = e.metadata().and_then(|m| m.modified()) else { continue }; if t < since { continue }
+                let Ok(b) = std::fs::read(e.path()) else { continue }; if b.len() < 28 { continue }
+                // version 2 (Windows 10 on): the path's length in characters at 24, the path from 28; version 1: the path from 24
+                let from = if b[0..8] == 2u64.to_le_bytes() { 28 } else { 24 };
+                let wide: Vec<u16> = b[from.min(b.len())..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+                let Some(&i) = index.get(&String::from_utf16_lossy(&wide).to_lowercase()) else { continue };
+                let item = e.path().with_file_name(format!("$R{}", &name[2..]));
+                if std::fs::symlink_metadata(&item).is_ok() && best[i].as_ref().is_none_or(|(bt, _)| t > *bt) { best[i] = Some((t, item)); }
+            }
         }
     }
-    best.map(|b| b.1)
+    best.into_iter().map(|b| b.map(|b| b.1)).collect()
 }
 /// Windows: an item was taken back out of the Recycle Bin: the bin's note of it goes too.
 fn forget_recycled(at: &Path) { #[cfg(windows)] { if let Some(name) = at.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| n.starts_with("$R")) { let _ = std::fs::remove_file(at.with_file_name(format!("$I{}", &name[2..]))); } } #[cfg(not(windows))] { let _ = at; } }
 
 // ---------------------------------------------------------------- the operations
 
-/// The engine's own state: the guard, and what can be undone (the newest last).
-pub struct Engine { pub guard: Guard, /// what can be undone, each with the operation that made it (none: something another worker made)
-    undo: Vec<(u64, Record, Option<Op>)>, /// what was undone and can be done again, the newest last; a new operation empties it
-    redo: Vec<(u64, Op)>, running: Option<Op>, /// the entries' numbers; how many records were ever made
-    next: u64, made: u64 }
+/// What can be undone and done again: ONE pair of lists for the application, shared by the engine's lanes. Each entry
+/// has a number; what can be undone carries the operation that made it (none: something another worker made).
+#[derive(Default)]
+struct Lists { undo: Vec<(u64, Record, Option<Op>)>, /// what was undone and can be done again, the newest last
+    redo: Vec<(u64, Op)>, next: u64 }
+/// An engine: the guard, the lists, and what it has in hand (`fresh`: asked for anew, not done again by Redo).
+pub struct Engine { pub guard: Guard, lists: Arc<Mutex<Lists>>, running: Option<Op>, fresh: bool }
 /// An operation's name as the Edit menu says it after "Redo".
 /// The names a stamped folder tries, in order: the stamp, then the stamp with a letter (1.4.2's `find_available_path`).
 pub fn stamped_names(base: &str) -> Vec<String> { std::iter::once(base.to_string()).chain(('a'..='z').map(|c| format!("{base}{c}"))).collect() }
@@ -504,19 +749,25 @@ pub fn dated_folder_name(dir: &Path, label: &str) -> Result<String, String> {
     let folders: Vec<String> = std::fs::read_dir(dir).map_err(|e| format!("{}: {}", dir.display(), plain(&e)))?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     ufb_projtype::dated_name(&folders, &crate::jobview::today(), label)
 }
-fn op_name(op: &Op) -> &'static str { match op { Op::NewFolder { .. } | Op::NewStamped { .. } | Op::NewDated { .. } => "New Folder", Op::Rename { .. } | Op::RenameMany { .. } => "Rename", Op::Duplicate { .. } | Op::DuplicateSequence { .. } => "Duplicate", Op::Trash { .. } => "Move to Trash", Op::Delete { .. } => "Delete", Op::Transfer { mv, .. } => if *mv { "Move" } else { "Copy" }, Op::NewJob { .. } => "New Job", Op::AddItem { .. } => "Add Item", Op::NewLink { .. } => "New Web Link", Op::NewNote { .. } => "New minNote", Op::Note { .. } | Op::Undo | Op::Redo | Op::UndoOf(_) | Op::RedoOf(_) => "" } }
+fn op_name(op: &Op) -> &'static str { match op { Op::NewFolder { .. } | Op::NewStamped { .. } | Op::NewDated { .. } => "New Folder", Op::Rename { .. } | Op::RenameMany { .. } => "Rename", Op::Duplicate { .. } | Op::DuplicateSequence { .. } => "Duplicate", Op::Trash { .. } => "Move to Trash", Op::Delete { .. } => "Delete", Op::Transfer { mv, .. } | Op::Retry { mv, .. } => if *mv { "Move" } else { "Copy" }, Op::NewJob { .. } => "New Job", Op::AddItem { .. } => "Add Item", Op::NewLink { .. } => "New Web Link", Op::NewNote { .. } => "New minNote", Op::Note { .. } | Op::Undo | Op::Redo | Op::UndoOf(_) | Op::RedoOf(_) => "" } }
 impl Engine {
-    pub fn new(guard: Guard) -> Engine { Engine { guard, undo: vec![], redo: vec![], running: None, next: 1, made: 0 } }
+    #[cfg(test)]
+    pub fn new(guard: Guard) -> Engine { Engine::sharing(guard, Arc::new(Mutex::new(Lists { next: 1, ..Default::default() }))) }
+    /// An engine of another lane: its own work, the application's ONE pair of lists.
+    fn sharing(guard: Guard, lists: Arc<Mutex<Lists>>) -> Engine { Engine { guard, lists, running: None, fresh: true } }
     /// What Undo would undo, as the Edit menu names it.
     #[cfg(test)]
-    pub fn undo_label(&self) -> Option<String> { self.undo.last().map(|r| r.1.label()) }
+    pub fn undo_label(&self) -> Option<String> { self.lists.lock().unwrap().undo.last().map(|r| r.1.label()) }
     /// Both lists as the menus need them: each entry's number and name, the newest last.
-    pub fn undo_list(&self) -> Vec<(u64, String)> { self.undo.iter().map(|r| (r.0, r.1.label())).collect() }
-    pub fn redo_list(&self) -> Vec<(u64, String)> { self.redo.iter().map(|r| (r.0, op_name(&r.1).to_string())).collect() }
+    #[cfg(test)]
+    pub fn undo_list(&self) -> Vec<(u64, String)> { self.lists.lock().unwrap().undo.iter().map(|r| (r.0, r.1.label())).collect() }
+    #[cfg(test)]
+    pub fn redo_list(&self) -> Vec<(u64, String)> { self.lists.lock().unwrap().redo.iter().map(|r| (r.0, op_name(&r.1).to_string())).collect() }
     /// What Redo would do again.
     #[cfg(test)]
-    pub fn redo_label(&self) -> Option<String> { self.redo.last().map(|r| op_name(&r.1).to_string()) }
-    fn done(&mut self, r: Record) { let id = self.next; self.next += 1; self.made += 1; self.undo.push((id, r, self.running.clone())); if self.undo.len() > 200 { self.undo.remove(0); } }
+    pub fn redo_label(&self) -> Option<String> { self.lists.lock().unwrap().redo.last().map(|r| op_name(&r.1).to_string()) }
+    /// Something was done that can be undone. Done anew (not again by Redo), it empties what could be redone.
+    fn done(&mut self, r: Record) { let mut l = self.lists.lock().unwrap(); let id = l.next; l.next += 1; l.undo.push((id, r, self.running.clone())); if l.undo.len() > 200 { l.undo.remove(0); } if self.fresh { l.redo.clear(); } }
 
     /// An operation that asks nobody (a name that is taken stops it) and tells nobody how it stands.
     #[cfg(test)]
@@ -527,16 +778,16 @@ impl Engine {
         match op {
             Op::Undo | Op::UndoOf(_) => self.run_op(op, ctl),
             Op::Redo | Op::RedoOf(_) => {
-                let at = match op { Op::RedoOf(id) => self.redo.iter().position(|r| r.0 == id), _ => self.redo.len().checked_sub(1) };
-                let Some((_, again)) = at.map(|i| self.redo.remove(i)) else { return Report { kind: Some(Kind::Undo), ..Default::default() } }; self.running = Some(again.clone()); self.run_op(again, ctl) }
-            // (counted, not measured by the list's length: a full list - 200 - drops its oldest for every new one and stays as long)
-            op => { self.running = if matches!(op, Op::Note { .. }) { None } else { Some(op.clone()) }; let before = self.made; let rep = self.run_op(op, ctl); if self.made != before { self.redo.clear(); } rep }
+                let again = { let mut l = self.lists.lock().unwrap(); let at = match op { Op::RedoOf(id) => l.redo.iter().position(|r| r.0 == id), _ => l.redo.len().checked_sub(1) }; at.map(|i| l.redo.remove(i).1) };
+                let Some(again) = again else { return Report { kind: Some(Kind::Undo), ..Default::default() } }; self.running = Some(again.clone()); self.fresh = false; self.run_op(again, ctl) }
+            op => { self.running = if matches!(op, Op::Note { .. }) { None } else { Some(op.clone()) }; self.fresh = true; self.run_op(op, ctl) }
         }
     }
     fn run_op(&mut self, op: Op, ctl: &mut Ctl) -> Report {
-        let cancel = ctl.cancel; let mut none = |_: u64| {}; let mut pr = Progress { cancel, bytes: &mut none };
+        let cancel = ctl.cancel;
         match op {
-            Op::Transfer { paths, dest, mv } => self.transfer(paths, dest, mv, ctl),
+            Op::Transfer { paths, dest, mv } => { let label = format!("{} {} to \u{201c}{}\u{201d}", if mv { "Moving" } else { "Copying" }, count(paths.len()), name_of(&dest)); self.transfer(paths.into_iter().map(|p| (p, dest.clone(), None)).collect(), mv, label, ctl) }
+            Op::Retry { items, mv } => { let label = format!("{} {} again", if mv { "Moving" } else { "Copying" }, count(items.len())); self.transfer(items.into_iter().map(|f| (f.src, f.dir, f.within)).collect(), mv, label, ctl) }
             Op::NewFolder { dir } => {
                 let mut rep = Report { kind: Some(Kind::NewFolder), ..Default::default() };
                 if let Err(e) = self.guard.check(&dir.join("x")) { rep.error = Some(e); return rep }
@@ -596,17 +847,27 @@ impl Engine {
             }
             Op::Duplicate { paths } => {
                 let mut rep = Report { kind: Some(Kind::Duplicate), ..Default::default() }; let mut made = vec![];
-                for src in paths {
+                let mut meter = Meter::new(ctl.status, format!("Duplicating {}", count(paths.len())));
+                let sizes: Vec<(u64, u64)> = paths.iter().map(|p| { let (mut n, mut b) = (0, 0); measure(p, cancel, &mut n, &mut b); meter.items.1 += n; meter.bytes.1 += b; (n, b) }).collect();
+                for (src, (n, size)) in paths.into_iter().zip(sizes) {
+                    if cancel.load(Ordering::Relaxed) { break }
                     let (Some(dir), name) = (src.parent().map(Path::to_path_buf), name_of(&src)) else { continue };
                     if let Err(e) = self.guard.check(&src) { rep.error = Some(e); break }
-                    let is_dir = std::fs::symlink_metadata(&src).map(|m| m.is_dir()).unwrap_or(false);
+                    let is_dir = std::fs::symlink_metadata(&src).map(|m| m.is_dir()).unwrap_or(false); meter.current = name.clone();
                     let mut r = Err(std::io::ErrorKind::AlreadyExists.into()); let mut dst = PathBuf::new();
-                    for n in 1..10_000 { dst = dir.join(copy_name(&name, is_dir, n)); r = copy_tree(&src, &dst, &mut pr); if !matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) { break } }
+                    // the name is looked for FIRST (a file was copied whole under every name that then turned out to be taken)
+                    for k in 1..10_000 { dst = dir.join(copy_name(&name, is_dir, k)); if std::fs::symlink_metadata(&dst).is_ok() { continue }
+                        let (mut within, mut last) = (0u64, 0u64); let m = &mut meter;
+                        let mut bytes = |d: u64| { if d < last { within += last; } last = d; m.tell(within + d, false) };   // (a folder's files come one after another)
+                        r = copy_tree(&src, &dst, &mut Progress { cancel, bytes: &mut bytes }); if !matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) { break } }
+                    meter.items.0 += n; meter.bytes.0 += size;
                     match r {
                         Ok(()) => { if !rep.changed.contains(&dir) { rep.changed.push(dir); } if let Some(s) = stamp(&dst) { made.push((dst.clone(), s)); } rep.made.push(dst); }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted && cancel.load(Ordering::Relaxed) => break,
                         Err(e) => { rep.error = Some(format!("\u{201c}{name}\u{201d} could not be duplicated: {}.", plain(&e))); break }
                     }
                 }
+                *ctl.status.lock().unwrap() = None;
                 if !made.is_empty() { self.done(Record::Copies(made)); }
                 rep
             }
@@ -616,36 +877,57 @@ impl Engine {
                 if let Some(e) = frames.iter().find_map(|f| self.guard.check(&f.0).err()) { rep.error = Some(e); return rep }
                 // ONE copy name for the whole sequence: the first under which no frame's name is taken
                 let Some(n) = (1..10_000).find(|n| frames.iter().all(|(_, base, tail)| std::fs::symlink_metadata(dir.join(format!("{}{tail}", copy_name(base, true, *n)))).is_err())) else { rep.error = Some("The sequence could not be duplicated.".into()); return rep };
+                let mut meter = Meter::new(ctl.status, format!("Duplicating a sequence of {} frames", frames.len())); meter.items.1 = frames.len() as u64; let mut none = |_: u64| {};
                 for (src, base, tail) in &frames {
                     if cancel.load(Ordering::Relaxed) { break }
-                    let dst = dir.join(format!("{}{tail}", copy_name(base, true, n)));
-                    match copy_tree(src, &dst, &mut pr) { Ok(()) => { if let Some(s) = stamp(&dst) { made.push((dst.clone(), s)); } rep.made.push(dst); }
+                    let dst = dir.join(format!("{}{tail}", copy_name(base, true, n))); meter.step(&name_of(src));
+                    match copy_tree(src, &dst, &mut Progress { cancel, bytes: &mut none }) { Ok(()) => { if let Some(s) = stamp(&dst) { made.push((dst.clone(), s)); } rep.made.push(dst); }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted && cancel.load(Ordering::Relaxed) => break,
                         Err(e) => { rep.error = Some(format!("\u{201c}{}\u{201d} could not be duplicated: {}.", name_of(src), plain(&e))); break } }
                 }
+                *ctl.status.lock().unwrap() = None;
                 if !made.is_empty() { rep.changed.push(dir); self.done(Record::Copies(made)); }
                 rep
             }
             Op::Trash { paths } => {
-                let mut rep = Report { kind: Some(Kind::Trash), ..Default::default() }; let mut moved = vec![];
+                let mut rep = Report { kind: Some(Kind::Trash), ..Default::default() }; let mut moved: Vec<(PathBuf, PathBuf)> = vec![];
+                let mut meter = Meter::new(ctl.status, format!("Moving {} to the Trash", count(paths.len()))); meter.items.1 = paths.len() as u64;
+                #[cfg(windows)] let (since, mut sent) = (std::time::SystemTime::now(), Vec::<(PathBuf, String)>::new());
                 for p in paths {
+                    // (called off: what went, went - and comes back by Undo. It used not to be looked at here at all.)
+                    if cancel.load(Ordering::Relaxed) { rep.stopped = true; break }
                     if let Err(e) = self.guard.check(&p) { rep.error = Some(e); break }
-                    match trash(&p) {
+                    meter.step(&name_of(&p));
+                    #[cfg(windows)] let r = win_trash(&p).map(|s| -> Option<PathBuf> { sent.push((p.clone(), s)); None });
+                    #[cfg(not(windows))] let r = trash(&p);
+                    match r {
                         Ok(at) => { if let Some(dir) = p.parent() { if !rep.changed.iter().any(|c| c == dir) { rep.changed.push(dir.to_path_buf()); } } if let Some(at) = at { moved.push((p, at)); } }
                         Err(None) => rep.no_trash.push(p),
                         Err(Some(why)) => { rep.error = Some(format!("\u{201c}{}\u{201d} could not be moved to the Trash: {why}", name_of(&p))); break }
                     }
                 }
+                // Windows: where the bin put them is looked up ONCE for all of them (it was read through for every item)
+                #[cfg(windows)] { let found = win_recycled(&sent.iter().map(|s| s.1.clone()).collect::<Vec<_>>(), since);
+                    for ((p, _), at) in sent.into_iter().zip(found) { if let Some(at) = at { #[cfg(test)] tests::TRASHED.with(|t| t.borrow_mut().push(at.clone())); moved.push((p, at)); } } }
+                *ctl.status.lock().unwrap() = None;
                 if !moved.is_empty() { self.done(Record::Trash(moved)); }
                 rep
             }
             Op::Delete { paths } => {
                 let mut rep = Report { kind: Some(Kind::Delete), ..Default::default() };
+                let mut meter = Meter::new(ctl.status, format!("Deleting {}", count(paths.len()))); meter.items.1 = paths.len() as u64;
                 for p in paths {
+                    if cancel.load(Ordering::Relaxed) { rep.stopped = true; break }
                     if let Err(e) = self.guard.check(&p) { rep.error = Some(e); break }
-                    let r = match std::fs::symlink_metadata(&p) { Ok(m) if m.is_dir() => std::fs::remove_dir_all(&p), Ok(_) => std::fs::remove_file(&p), Err(e) => Err(e) };
-                    match r { Ok(()) => { if let Some(dir) = p.parent() { if !rep.changed.iter().any(|c| c == dir) { rep.changed.push(dir.to_path_buf()); } } }
+                    meter.step(&name_of(&p));
+                    let r = remove_all(&p, cancel, &mut |f: &Path| { if meter.told.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(100)) { meter.current = name_of(f); meter.tell(0, false); } });
+                    // (whatever of it went, its folder shows)
+                    if let Some(dir) = p.parent() { if !rep.changed.iter().any(|c| c == dir) { rep.changed.push(dir.to_path_buf()); } }
+                    match r { Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted && cancel.load(Ordering::Relaxed) => { rep.stopped = true; break }
                         Err(e) => { rep.error = Some(format!("\u{201c}{}\u{201d} could not be deleted: {}.", name_of(&p), plain(&e))); break } }
                 }
+                *ctl.status.lock().unwrap() = None;
                 rep
             }
             Op::NewJob { parent, number, name } => {
@@ -703,41 +985,73 @@ impl Engine {
                 rep
             }
             Op::Note { made, label } => { self.done(Record::Result { path: made, label }); Report::default() }
-            Op::Undo => { let last = self.undo.pop(); self.undo_one(last) }
-            Op::UndoOf(id) => { let one = self.undo.iter().position(|r| r.0 == id).map(|i| self.undo.remove(i)); self.undo_one(one) }
+            Op::Undo => { let last = self.lists.lock().unwrap().undo.pop(); self.undo_one(last, ctl) }
+            Op::UndoOf(id) => { let one = { let mut l = self.lists.lock().unwrap(); l.undo.iter().position(|r| r.0 == id).map(|i| l.undo.remove(i)) }; self.undo_one(one, ctl) }
             Op::Redo | Op::RedoOf(_) => Report::default(),   // (taken in `run_with`)
         }
     }
 
-    /// Copy or move `paths` into `dest`.
-    fn transfer(&mut self, paths: Vec<PathBuf>, dest: PathBuf, mv: bool, ctl: &mut Ctl) -> Report {
+    /// Copy or move: each item (what, the folder it goes into, the folder asked for that it is a part of).
+    fn transfer(&mut self, items: Vec<(PathBuf, PathBuf, Option<PathBuf>)>, mv: bool, label: String, ctl: &mut Ctl) -> Report {
         let mut rep = Report { kind: Some(if mv { Kind::Move } else { Kind::Copy }), ..Default::default() };
+        let done = if mv { "moved" } else { "copied" };
+        let mut dirs: Vec<&PathBuf> = vec![]; for (_, d, _) in &items { if !dirs.contains(&d) { dirs.push(d); } }
         // the folder they go into must be one this build may change; a moved item's own place too (a copy only reads)
-        if let Err(e) = self.guard.check(&dest.join("x")) { rep.error = Some(e); return rep }
-        if mv { if let Some(e) = paths.iter().find_map(|p| self.guard.check(p).err()) { rep.error = Some(e); return rep } }
-        let Ok(real_dest) = std::fs::canonicalize(&dest) else { rep.error = Some("The folder to put them in is not there.".into()); return rep };
-        for p in &paths { if std::fs::canonicalize(p).is_ok_and(|r| real_dest.starts_with(&r)) { rep.error = Some(format!("\u{201c}{}\u{201d} cannot be {} into itself.", name_of(p), if mv { "moved" } else { "copied" })); return rep } }
-        // how much there is (a move on one volume moves no bytes, but its items count)
-        let verb = if mv { "Moving" } else { "Copying" }; let into = name_of(&dest);
-        let say = |items: (u64, u64), bytes: (u64, u64), current: &str| *ctl.status.lock().unwrap() = Some(Status { label: format!("{verb} {} to \u{201c}{into}\u{201d}", if paths.len() == 1 { "1 item".to_string() } else { format!("{} items", paths.len()) }), items, bytes, current: current.to_string() });
-        say((0, 0), (0, 0), "");
-        let (mut n, mut total) = (0u64, 0u64); for p in &paths { measure(p, ctl.cancel, &mut n, &mut total); }
-        let mut run = Run { mv, cancel: ctl.cancel, status: ctl.status, ask: ctl.ask, all: None, stopped: false, items: (0, n), bytes: (0, total), label: format!("{verb} {} to \u{201c}{into}\u{201d}", if paths.len() == 1 { "1 item".to_string() } else { format!("{} items", paths.len()) }),
-            copied: vec![], moved: vec![], replaced: vec![], changed: vec![], made: vec![] };
-        for p in &paths {
-            if run.stopped || run.cancel.load(Ordering::Relaxed) { break }
-            if let Err(e) = run.item(p, &dest, true) { if e.kind() != std::io::ErrorKind::Interrupted { rep.error = Some(format!("\u{201c}{}\u{201d} could not be {}: {}.", name_of(p), if mv { "moved" } else { "copied" }, plain(&e))); } break }
+        for d in &dirs { if let Err(e) = self.guard.check(&d.join("x")) { rep.error = Some(e); return rep } }
+        if mv { if let Some(e) = items.iter().find_map(|i| self.guard.check(&i.0).err()) { rep.error = Some(e); return rep } }
+        for d in &dirs {
+            let Ok(real) = std::fs::canonicalize(d) else { rep.error = Some("The folder to put them in is not there.".into()); return rep };
+            for (p, pd, _) in &items { if pd == *d && std::fs::canonicalize(p).is_ok_and(|r| real.starts_with(&r)) { rep.error = Some(format!("\u{201c}{}\u{201d} cannot be {done} into itself.", name_of(p))); return rep } }
+        }
+        let mut run = Run { mv, cancel: ctl.cancel, ask: ctl.ask, all: None, stopped: false, meter: Meter::new(ctl.status, label), decided: Default::default(), sizes: Default::default(), walked: true,
+            copied: vec![], moved: vec![], replaced: vec![], dirs: vec![], changed: vec![], made: vec![], failed: vec![], more_failed: 0, streak: 0, halt: None };
+        // how much there is - counted ONCE (it was counted before the start and again item by item, which on a share
+        // is the slow part twice). A move within one volume is a rename: its items count, nothing in them is looked at.
+        let mut walked = vec![]; let mut need = 0u64;
+        for (p, d, _) in &items {
+            if run.off() { break }
+            let near = same_volume(p, d);
+            if mv && near { run.sizes.insert(p.clone(), (1, 0)); run.meter.items.1 += 1; walked.push(false); continue }
+            let (mut n, mut b) = (0, 0); measure(p, ctl.cancel, &mut n, &mut b); run.sizes.insert(p.clone(), (n, b)); run.meter.items.1 += n; run.meter.bytes.1 += b; walked.push(true);
+            // (on macOS a copy within one volume is a clone where the volume can, and takes no room)
+            if !(cfg!(target_os = "macos") && near) { need += b; }
+            run.meter.tell(0, false);
+        }
+        // the questions come BEFORE the start: whether there is room, and every name that is taken
+        if !run.off() && need > 0 { if let Some(free) = dirs.first().and_then(|d| crate::lister::free_space(d)).filter(|f| *f > 0 && need > *f) {
+            let (c, _) = (run.ask)(&Conflict { name: String::new(), dest: dirs[0].clone(), mv, room: Some((need, free)) }); if c != Choice::KeepBoth { run.stopped = true; } } }
+        for (p, d, _) in &items { if run.off() { break } run.foresee(p, d); }
+        run.meter.tell(0, true);
+        for (i, (p, d, within)) in items.iter().enumerate() {
+            if run.off() { break }
+            run.walked = walked.get(i).copied().unwrap_or(true); run.item(p, d, true, within.as_deref());
+            // (a move tried again: the folders it empties behind it go, up to the one that was asked for)
+            if let (true, Some(top)) = (mv, within) { let mut up = p.parent(); while let Some(u) = up { if !u.starts_with(top) || !remove_emptied(u) { break } if let Some(pp) = u.parent() { run.note(pp); } up = u.parent(); } }
         }
         *ctl.status.lock().unwrap() = None; rep.stopped = run.stopped;
         rep.changed = run.changed; rep.made = run.made; if mv { rep.moved = run.moved.clone(); }
-        if !(run.copied.is_empty() && run.moved.is_empty() && run.replaced.is_empty()) { self.done(Record::Transfer { mv, copied: run.copied, moved: run.moved, replaced: run.replaced }); }
+        rep.error = match (run.failed.len() as u64 + run.more_failed, &run.halt) {
+            (0, None) => None,
+            (0, Some(h)) => Some(format!("It was stopped: {h}.")),
+            (1, _) if !run.failed.is_empty() => Some(format!("\u{201c}{}\u{201d} could not be {done}: {}.", name_of(&run.failed[0].src), run.failed[0].why)),
+            (n, None) => Some(format!("{n} items could not be {done}. The rest was.")),
+            (n, Some(h)) => Some(format!("{n} items could not be {done}, and it was stopped: {h}.")),
+        };
+        rep.failed = run.failed; rep.more_failed = run.more_failed;
+        if !(run.copied.is_empty() && run.moved.is_empty() && run.replaced.is_empty() && run.dirs.is_empty()) { self.done(Record::Transfer { mv, copied: run.copied, moved: run.moved, replaced: run.replaced, dirs: run.dirs }); }
         rep
     }
 
-    fn undo_one(&mut self, one: Option<(u64, Record, Option<Op>)>) -> Report {
+    /// One entry is taken back. What takes time of it - copies to the Trash, a move back across volumes - tells how
+    /// it stands and can be called off: what was not yet taken back then STAYS an entry of the list, under its number.
+    fn undo_one(&mut self, one: Option<(u64, Record, Option<Op>)>, ctl: &mut Ctl) -> Report {
         let mut rep = Report { kind: Some(Kind::Undo), ..Default::default() };
-        let Some((_, rec, again)) = one else { return rep };
+        let Some((id, rec, again)) = one else { return rep };
+        let (cancel, status) = (ctl.cancel, ctl.status); let off = || cancel.load(Ordering::Relaxed);
         let note = |rep: &mut Report, dir: Option<&Path>| { if let Some(d) = dir { if !rep.changed.iter().any(|c| c == d) { rep.changed.push(d.to_path_buf()); } } };
+        // (an undo never deletes: where there is no Trash the item stays - and that is the reason given, not "changed since")
+        let bare_words = |n: usize| if n == 1 { "One item is on a volume that has no Trash and was left where it is: an undo deletes nothing.".to_string() } else { format!("{n} items are on a volume that has no Trash and were left where they are: an undo deletes nothing.") };
+        let mut rest: Option<Record> = None;
         match rec {
             // the folder goes to the Trash, whatever came into it since: nothing is deleted by an undo
             Record::NewFolder(p) => match trash(&p) { Ok(_) => note(&mut rep, p.parent()), Err(why) => rep.error = Some(format!("The new folder could not be taken back{}", why.map(|w| format!(": {w}")).unwrap_or_else(|| ": its volume has no Trash.".into()))) },
@@ -758,27 +1072,60 @@ impl Engine {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => rep.error = Some(format!("The rename could not be undone: \u{201c}{}\u{201d} is taken again.", name_of(&from))),
                 Err(e) => rep.error = Some(format!("The rename could not be undone: {}.", plain(&e))),
             },
-            Record::Copies(made) => { let mut left = 0;
-                for (p, was) in made {
+            Record::Copies(mut made) => { let (mut left, mut bare) = (0, 0);
+                let mut meter = Meter::new(status, format!("Taking back the duplicate of {}", count(made.len()))); meter.items.1 = made.len() as u64;
+                while let Some((p, was)) = made.pop() {
+                    if off() { made.push((p, was)); break }
+                    meter.step(&name_of(&p));
                     // changed since it was made (or gone): left alone
                     if stamp(&p) != Some(was) { if std::fs::symlink_metadata(&p).is_ok() { left += 1; } continue }
-                    match trash(&p) { Ok(_) => note(&mut rep, p.parent()), Err(_) => left += 1 }
+                    match trash(&p) { Ok(_) => note(&mut rep, p.parent()), Err(None) => bare += 1, Err(Some(_)) => left += 1 }
                 }
-                if left > 0 { rep.error = Some(if left == 1 { "One copy was changed since it was made and was left where it is.".into() } else { format!("{left} copies were changed since they were made and were left where they are.") }); } }
-            Record::Transfer { copied, moved, replaced, .. } => { let mut left = 0;
+                if !made.is_empty() { rest = Some(Record::Copies(made)); }
+                if left > 0 { rep.error = Some(if left == 1 { "One copy was changed since it was made and was left where it is.".into() } else { format!("{left} copies were changed since they were made and were left where they are.") }); } else if bare > 0 { rep.error = Some(bare_words(bare)); } }
+            Record::Transfer { mv, mut copied, mut moved, mut replaced, mut dirs } => { let (mut left, mut bare) = (0, 0);
+                let mut meter = Meter::new(status, format!("Taking back the {} of {}", if mv { "move" } else { "copy" }, count(copied.len() + moved.len()))); meter.items.1 = (copied.len() + moved.len() + replaced.len()) as u64;
                 // the copies to the Trash (one changed since stays); what was moved, back; then what they replaced, back from the Trash
-                for (p, was) in copied.into_iter().rev() { if stamp(&p) != Some(was) { if std::fs::symlink_metadata(&p).is_ok() { #[cfg(test)] eprintln!("UNDO-DEBUG stamp {:?} now {:?} was {:?}", p, stamp(&p), was); left += 1; } continue } match trash(&p) { Ok(_) => note(&mut rep, p.parent()), Err(e) => { #[cfg(test)] eprintln!("UNDO-DEBUG trash {:?} {:?}", p, e); let _ = e; left += 1 } } }
-                let cancel = AtomicBool::new(false); let mut none = |_: u64| {};
-                for (from, to) in moved.into_iter().rev() { if let Some(dir) = from.parent() { let _ = std::fs::create_dir_all(dir); }
-                    match move_one(&to, &from, &mut Progress { cancel: &cancel, bytes: &mut none }) { Ok(()) => { note(&mut rep, from.parent()); note(&mut rep, to.parent()); rep.moved.push((to.clone(), from.clone())); rep.made.push(from); } Err(_) => left += 1 } }
-                for (orig, at) in replaced { match rename_no_replace(&at, &orig) { Ok(()) => { { restored(&at); forget_recycled(&at) }; note(&mut rep, orig.parent()) } Err(_) => left += 1 } }
-                if left > 0 { rep.error = Some(if left == 1 { "One item was changed since, or is in the way, and was left where it is.".into() } else { format!("{left} items were changed since, or are in the way, and were left where they are.") }); } }
-            Record::Trash(moved) => { let mut left = 0;
-                for (orig, at) in moved { match rename_no_replace(&at, &orig) { Ok(()) => { { restored(&at); forget_recycled(&at) }; note(&mut rep, orig.parent()); rep.made.push(orig); } Err(_) => left += 1 } }
+                while let Some((p, was)) = copied.pop() {
+                    if off() { copied.push((p, was)); break }
+                    meter.step(&name_of(&p));
+                    if stamp(&p) != Some(was) { if std::fs::symlink_metadata(&p).is_ok() { left += 1; } continue }
+                    match trash(&p) { Ok(_) => note(&mut rep, p.parent()), Err(None) => bare += 1, Err(Some(_)) => left += 1 }
+                }
+                while let Some((from, to)) = moved.pop() {
+                    if off() { moved.push((from, to)); break }
+                    meter.step(&name_of(&to)); if let Some(dir) = from.parent() { let _ = std::fs::create_dir_all(dir); }
+                    let r = { let m = &mut meter; let mut bytes = |d: u64| m.tell(d, false); move_one(&to, &from, &mut Progress { cancel, bytes: &mut bytes }) };
+                    match r {
+                        Ok(()) => { note(&mut rep, from.parent()); note(&mut rep, to.parent()); rep.moved.push((to.clone(), from.clone())); rep.made.push(from); }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted && off() => { moved.push((from, to)); break }
+                        Err(_) => left += 1,
+                    }
+                }
+                // (the folders the move made where it went: they go when they are empty again)
+                if !off() { for d in dirs.drain(..).rev() { if remove_emptied(&d) { note(&mut rep, d.parent()); } } }
+                while let Some((orig, at)) = replaced.pop() {
+                    if off() { replaced.push((orig, at)); break }
+                    meter.step(&name_of(&orig));
+                    match rename_no_replace(&at, &orig) { Ok(()) => { { restored(&at); forget_recycled(&at) }; note(&mut rep, orig.parent()) } Err(_) => left += 1 }
+                }
+                if !(copied.is_empty() && moved.is_empty() && replaced.is_empty() && dirs.is_empty()) { rest = Some(Record::Transfer { mv, copied, moved, replaced, dirs }); }
+                if left > 0 { rep.error = Some(if left == 1 { "One item was changed since, or is in the way, and was left where it is.".into() } else { format!("{left} items were changed since, or are in the way, and were left where they are.") }); } else if bare > 0 { rep.error = Some(bare_words(bare)); } }
+            Record::Trash(mut moved) => { let mut left = 0;
+                let mut meter = Meter::new(status, format!("Putting back {}", count(moved.len()))); meter.items.1 = moved.len() as u64;
+                while let Some((orig, at)) = moved.pop() {
+                    if off() { moved.push((orig, at)); break }
+                    meter.step(&name_of(&orig));
+                    match rename_no_replace(&at, &orig) { Ok(()) => { { restored(&at); forget_recycled(&at) }; note(&mut rep, orig.parent()); rep.made.push(orig); } Err(_) => left += 1 }
+                }
+                if !moved.is_empty() { rest = Some(Record::Trash(moved)); }
                 if left > 0 { rep.error = Some(if left == 1 { "One item could not be put back: its name is taken, or it is no longer in the Trash.".into() } else { format!("{left} items could not be put back: their names are taken, or they are no longer in the Trash.") }); } }
         }
+        *status.lock().unwrap() = None;
+        let mut l = self.lists.lock().unwrap();
+        if let Some(r) = rest { let at = l.undo.iter().position(|e| e.0 > id).unwrap_or(l.undo.len()); l.undo.insert(at, (id, r, again)); rep.stopped = true; return rep }
         // (what was taken back whole can be done again)
-        if let (Some(op), None) = (again, &rep.error) { let id = self.next; self.next += 1; self.redo.push((id, op)); if self.redo.len() > 200 { self.redo.remove(0); } }
+        if let (Some(op), None) = (again, &rep.error) { let id = l.next; l.next += 1; l.redo.push((id, op)); if l.redo.len() > 200 { l.redo.remove(0); } }
         rep
     }
 }
@@ -793,91 +1140,123 @@ fn restored(at: &Path) { #[cfg(test)] tests::TRASHED.with(|t| t.borrow_mut().ret
 /// A question the engine waits on: asked of the window that started the operation.
 #[derive(Debug)]
 pub struct Question { pub id: u64, pub origin: u64, pub conflict: Conflict }
-struct Shared { redo: Arc<Mutex<Vec<(u64, String)>>>, /// entries an Undo or a Redo that waits its turn has already taken
-    claimed: Arc<Mutex<Vec<u64>>>, tx: Sender<(u64, Op, Option<(u64, Arc<AtomicBool>)>)>, /// the flag of the operation that runs now
-    current: Arc<Mutex<Arc<AtomicBool>>>, undo: Arc<Mutex<Vec<(u64, String)>>>, guard: Guard, ports: Arc<Mutex<Vec<(u64, crate::lister::Port)>>>,
-    /// the running operation: how it stands, how it is called off; what waits behind it (what the status bar says of each)
-    status: Arc<Mutex<Option<Status>>>, waiting: Arc<Mutex<Vec<String>>>,
+/// What a lane is sent: the window that asked, the operation, its task of the list (its number, the flag that calls it off).
+type Job = (u64, Op, Option<(u64, Arc<AtomicBool>)>);
+/// ONE operation after another - in each of three lanes (the audit's second group, row 660). It was one lane for
+/// everything: a new folder, a rename, an item sent to the Trash waited until a copy of hours was through.
+/// 0: copies, moves, duplicates (a second long copy still waits for the first: two at once on one share are slower
+/// than one after the other). 1: the Trash and Delete. 2: what is over at once.
+/// An Undo or a Redo runs in the lane of what it takes back or does again.
+struct Lane { tx: Sender<Job>, /// the operation that runs now: the flag that calls it off, its task
+    current: Arc<Mutex<(Arc<AtomicBool>, Option<u64>)>>, /// how it stands; what waits behind it (what the status bar says of each)
+    status: Arc<Mutex<Option<Status>>>, waiting: Arc<Mutex<Vec<String>>> }
+struct Shared { lanes: Vec<Lane>, lists: Arc<Mutex<Lists>>, /// entries an Undo or a Redo that waits its turn has already taken
+    claimed: Arc<Mutex<Vec<u64>>>, guard: Guard, ports: Arc<Mutex<Vec<(u64, crate::lister::Port)>>>,
     /// the answers to the engine's questions; the question that is open (its number, the window asked)
     answers: Sender<(u64, Choice, bool)>, open: Arc<Mutex<Option<(u64, u64)>>> }
 static SHARED: OnceLock<Shared> = OnceLock::new();
+fn lane_of(op: &Op) -> usize { match op { Op::Transfer { .. } | Op::Retry { .. } | Op::Duplicate { .. } | Op::DuplicateSequence { .. } => 0, Op::Trash { .. } | Op::Delete { .. } => 1, _ => 2 } }
+fn lane_of_record(r: &Record) -> usize { match r { Record::Transfer { .. } | Record::Copies(_) => 0, Record::Trash(_) => 1, _ => 2 } }
 
 fn label_of(op: &Op) -> String {
     // (one item is said by its name: the tasks' panel shows several of these under one another)
     let what = |paths: &[PathBuf]| if paths.len() == 1 { format!("\u{201c}{}\u{201d}", name_of(&paths[0])) } else { format!("{} items", paths.len()) };
     match op { Op::NewFolder { .. } | Op::NewStamped { .. } | Op::NewDated { .. } => "New folder".into(), Op::Rename { .. } => "Rename".into(), Op::RenameMany { pairs } => format!("Rename {} items", pairs.len()), Op::Duplicate { paths } => format!("Duplicate {}", what(paths)), Op::DuplicateSequence { frames } => format!("Duplicate a sequence of {} frames", frames.len()), Op::Trash { paths } => format!("Move {} to the Trash", what(paths)), Op::Delete { paths } => format!("Delete {}", what(paths)),
-        Op::Transfer { paths, dest, mv } => format!("{} {} to \u{201c}{}\u{201d}", if *mv { "Move" } else { "Copy" }, what(paths), name_of(dest)), Op::Note { .. } => "Note".into(), Op::NewJob { .. } => "New job".into(), Op::AddItem { name, .. } => format!("Add \u{201c}{name}\u{201d}"), Op::NewLink { .. } => "New web link".into(), Op::NewNote { .. } => "New minNote".into(), Op::Undo | Op::UndoOf(_) => "Undo".into(), Op::Redo | Op::RedoOf(_) => "Redo".into() }
+        Op::Transfer { paths, dest, mv } => format!("{} {} to \u{201c}{}\u{201d}", if *mv { "Move" } else { "Copy" }, what(paths), name_of(dest)),
+        Op::Retry { items, mv } => format!("{} {} again", if *mv { "Move" } else { "Copy" }, if items.len() == 1 { format!("\u{201c}{}\u{201d}", name_of(&items[0].src)) } else { format!("{} items", items.len()) }),
+        Op::Note { .. } => "Note".into(), Op::NewJob { .. } => "New job".into(), Op::AddItem { name, .. } => format!("Add \u{201c}{name}\u{201d}"), Op::NewLink { .. } => "New web link".into(), Op::NewNote { .. } => "New minNote".into(), Op::Undo | Op::UndoOf(_) => "Undo".into(), Op::Redo | Op::RedoOf(_) => "Redo".into() }
 }
 
-/// Start the engine's thread. `roots`: the folders this build may change things in.
+/// Start the engine's threads. `roots`: the folders this build may change things in.
 pub fn init(roots: &[PathBuf]) {
-    let (tx, rx) = channel::<(u64, Op, Option<(u64, Arc<AtomicBool>)>)>(); let (answers, answered) = channel::<(u64, Choice, bool)>();
-    let undo: Arc<Mutex<Vec<(u64, String)>>> = Arc::new(Mutex::new(vec![])); let redo: Arc<Mutex<Vec<(u64, String)>>> = Arc::new(Mutex::new(vec![])); let rd = redo.clone(); let claimed: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(vec![])); let cl = claimed.clone(); let ports: Arc<Mutex<Vec<(u64, crate::lister::Port)>>> = Arc::new(Mutex::new(vec![])); let guard = if crate::identity::belt() { Guard::new(roots) } else { Guard::none() };
-    let (status, current, waiting, open) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))), Arc::new(Mutex::new(Vec::<String>::new())), Arc::new(Mutex::new(None)));
-    let (u, p, g, st, cur, wa, op) = (undo.clone(), ports.clone(), guard.clone(), status.clone(), current.clone(), waiting.clone(), open.clone());
-    let _ = std::thread::Builder::new().name("ufb-ops".into()).spawn(move || {
-        let mut engine = Engine::new(g); let mut next = 1u64;
-        while let Ok((origin, job, task)) = rx.recv() {
-            { let mut w = wa.lock().unwrap(); if !w.is_empty() { w.remove(0); } }
-            // (a task called off while it waited never starts; one that runs is called off by its own flag)
-            let ca = match &task { Some((_, flag)) => flag.clone(), None => Arc::new(AtomicBool::new(false)) };
-            if ca.load(Ordering::Relaxed) { continue }
-            *cur.lock().unwrap() = ca.clone(); if let Some((id, _)) = &task { crate::tasks::start(*id); }
-            // a question goes to the window that asked for the operation, and the engine waits: for its answer, for the
-            // operation being called off, or for that window to be gone
-            let nobody = std::cell::Cell::new(false);
-            let mut ask = |c: &Conflict| -> (Choice, bool) {
-                let id = next; next += 1; *op.lock().unwrap() = Some((id, origin));
-                let q = Arc::new(Question { id, origin, conflict: c.clone() }); let mut sent = false;
-                for (w, port) in p.lock().unwrap().iter() { if *w == origin { port.send(crate::lister::Msg::Ask(q.clone())); sent = true; } }
-                let mut got = (Choice::Stop, false); if !sent { nobody.set(true); }
-                while sent { match answered.recv_timeout(std::time::Duration::from_millis(100)) { Ok((a, choice, all)) if a == id => { got = (choice, all); break } Ok(_) => {} Err(_) => if ca.load(Ordering::Relaxed) { break } } }
-                *op.lock().unwrap() = None; got
-            };
-            let took = match &job { Op::UndoOf(id) | Op::RedoOf(id) => Some(*id), _ => None };
-            let mut rep = engine.run_with(job, &mut Ctl { cancel: &ca, status: &st, ask: &mut ask }); rep.origin = origin; *u.lock().unwrap() = engine.undo_list(); *rd.lock().unwrap() = engine.redo_list(); *st.lock().unwrap() = None;
-            if let Some(id) = took { cl.lock().unwrap().retain(|c| *c != id); }
-            // what ended at a question is not "done": stopped by the answer - or, with the window that asked for it closed,
-            // by there being nobody to ask, and then it says so (it used to end as "Done" with most of it not copied)
-            if rep.stopped && rep.error.is_none() { if nobody.get() { rep.error = Some("It stopped at a name that is already taken: the window it was started from is closed, and there was nobody to ask. What was done stays done.".into()); } else { ca.store(true, Ordering::Relaxed); } }
-            if let Some((id, _)) = &task { crate::tasks::finish(*id, match &rep.error { Some(e) => Err(e.clone()), None => Ok(None) }); }
-            // every window hears of it (a folder may be shown in several)
-            let rep = Arc::new(rep); for (_, port) in p.lock().unwrap().iter() { port.send(crate::lister::Msg::Op(rep.clone())); }
-        }
-    });
-    let _ = SHARED.set(Shared { redo, claimed, tx, current, undo, guard, ports, status, waiting, answers, open });
+    let (answers, answered) = channel::<(u64, Choice, bool)>(); let answered = Arc::new(Mutex::new(answered));
+    let lists = Arc::new(Mutex::new(Lists { next: 1, ..Default::default() })); let claimed: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(vec![]));
+    let ports: Arc<Mutex<Vec<(u64, crate::lister::Port)>>> = Arc::new(Mutex::new(vec![])); let guard = if crate::identity::belt() { Guard::new(roots) } else { Guard::none() };
+    let open: Arc<Mutex<Option<(u64, u64)>>> = Arc::new(Mutex::new(None)); let asked = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let mut lanes = vec![];
+    for name in ["ufb-ops", "ufb-ops-remove", "ufb-ops-quick"] {
+        let (tx, rx) = channel::<Job>();
+        let lane = Lane { tx, current: Arc::new(Mutex::new((Arc::new(AtomicBool::new(false)), None))), status: Arc::new(Mutex::new(None)), waiting: Arc::new(Mutex::new(Vec::<String>::new())) };
+        let (cur, st, wa) = (lane.current.clone(), lane.status.clone(), lane.waiting.clone());
+        let (g, l, cl, p, op, answered, asked) = (guard.clone(), lists.clone(), claimed.clone(), ports.clone(), open.clone(), answered.clone(), asked.clone());
+        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let mut engine = Engine::sharing(g, l);
+            while let Ok((origin, job, task)) = rx.recv() {
+                { let mut w = wa.lock().unwrap(); if !w.is_empty() { w.remove(0); } }
+                // (a task called off while it waited never starts; one that runs is called off by its own flag)
+                let ca = match &task { Some((_, flag)) => flag.clone(), None => Arc::new(AtomicBool::new(false)) };
+                let took = match &job { Op::UndoOf(id) | Op::RedoOf(id) => Some(*id), _ => None };
+                if ca.load(Ordering::Relaxed) { if let Some(id) = took { cl.lock().unwrap().retain(|c| *c != id); } continue }
+                *cur.lock().unwrap() = (ca.clone(), task.as_ref().map(|t| t.0)); if let Some((id, _)) = &task { crate::tasks::start(*id); }
+                // what takes time keeps the machine awake while it runs
+                let awake = task.is_some().then(Awake::new);
+                // a question goes to the window that asked for the operation, and the engine waits: for its answer, for the
+                // operation being called off, or for that window to be gone
+                let nobody = std::cell::Cell::new(false);
+                let mut ask = |c: &Conflict| -> (Choice, bool) {
+                    let id = asked.fetch_add(1, Ordering::Relaxed); *op.lock().unwrap() = Some((id, origin));
+                    let q = Arc::new(Question { id, origin, conflict: c.clone() }); let mut sent = false;
+                    for (w, port) in p.lock().unwrap().iter() { if *w == origin { port.send(crate::lister::Msg::Ask(q.clone())); sent = true; } }
+                    let mut got = (Choice::Stop, false); if !sent { nobody.set(true); }
+                    let answered = answered.lock().unwrap();
+                    while sent { match answered.recv_timeout(std::time::Duration::from_millis(100)) { Ok((a, choice, all)) if a == id => { got = (choice, all); break } Ok(_) => {} Err(_) => if ca.load(Ordering::Relaxed) { break } } }
+                    *op.lock().unwrap() = None; got
+                };
+                let mut rep = engine.run_with(job, &mut Ctl { cancel: &ca, status: &st, ask: &mut ask }); rep.origin = origin; *st.lock().unwrap() = None; drop(awake);
+                if let Some(id) = took { cl.lock().unwrap().retain(|c| *c != id); }
+                // what ended at a question is not "done": stopped by the answer - or, with the window that asked for it closed,
+                // by there being nobody to ask, and then it says so (it used to end as "Done" with most of it not copied)
+                if rep.stopped && rep.error.is_none() { if nobody.get() { rep.error = Some("It stopped at a question: the window it was started from is closed, and there was nobody to ask. What was done stays done.".into()); } else { ca.store(true, Ordering::Relaxed); } }
+                if let Some((id, _)) = &task { crate::tasks::finish(*id, match &rep.error { Some(e) => Err(e.clone()), None => Ok(None) }); }
+                *cur.lock().unwrap() = (Arc::new(AtomicBool::new(false)), None);
+                // every window hears of it (a folder may be shown in several)
+                let rep = Arc::new(rep); for (_, port) in p.lock().unwrap().iter() { port.send(crate::lister::Msg::Op(rep.clone())); }
+            }
+        });
+        lanes.push(lane);
+    }
+    let _ = SHARED.set(Shared { lanes, lists, claimed, guard, ports, answers, open });
 }
 /// A window's port: it hears of every operation from now on, and is asked the questions of its own.
 pub fn subscribe(window: u64, port: crate::lister::Port) { if let Some(s) = SHARED.get() { s.ports.lock().unwrap().push((window, port)); } }
 /// A window is gone: a question that waits on it is answered "stop".
 pub fn unsubscribe(window: u64) { if let Some(s) = SHARED.get() { s.ports.lock().unwrap().retain(|(w, _)| *w != window); if let Some((id, w)) = *s.open.lock().unwrap() { if w == window { let _ = s.answers.send((id, Choice::Stop, false)); } } } }
-/// What takes time is a task of the list (row 508): a copy, a move, a duplicate, a delete. The rest is over at once.
+/// What takes time is a task of the list (row 508): a copy, a move, a duplicate, a delete - and the Undo or Redo of
+/// one. The rest is over at once.
 pub fn submit(origin: u64, op: Op) { if let Some(s) = SHARED.get() {
     // Undo and Redo name their entry NOW - the newest that no earlier press has taken - and keep it while they wait
-    let op = match op {
-        Op::Undo | Op::Redo => { let list = if op == Op::Undo { &s.undo } else { &s.redo }; let mut taken = s.claimed.lock().unwrap();
-            let Some(id) = list.lock().unwrap().iter().rev().map(|e| e.0).find(|id| !taken.contains(id)) else { return }; taken.push(id);
-            if op == Op::Undo { Op::UndoOf(id) } else { Op::RedoOf(id) } }
-        op => op,
+    let (op, lane, label) = match op {
+        Op::Undo | Op::Redo => { let undo = op == Op::Undo; let mut taken = s.claimed.lock().unwrap(); let l = s.lists.lock().unwrap();
+            let found = if undo { l.undo.iter().rev().find(|e| !taken.contains(&e.0)).map(|e| (e.0, e.1.label(), lane_of_record(&e.1))) } else { l.redo.iter().rev().find(|e| !taken.contains(&e.0)).map(|e| (e.0, op_name(&e.1).to_string(), lane_of(&e.1))) };
+            let Some((id, name, lane)) = found else { return }; taken.push(id);
+            (if undo { Op::UndoOf(id) } else { Op::RedoOf(id) }, lane, format!("{} {name}", if undo { "Undo" } else { "Redo" })) }
+        op => { let (lane, label) = (lane_of(&op), label_of(&op)); (op, lane, label) }
     };
-    let label = label_of(&op);
-    let task = matches!(op, Op::Transfer { .. } | Op::Duplicate { .. } | Op::DuplicateSequence { .. } | Op::Trash { .. } | Op::Delete { .. }).then(|| crate::tasks::add(&label));
-    s.waiting.lock().unwrap().push(label); let _ = s.tx.send((origin, op, task)); } }
-/// The task that runs in the engine now is shown with the engine's own account of it.
-pub fn running_task() -> Option<u64> { let s = SHARED.get()?; s.status.lock().unwrap().as_ref()?; let cur = s.current.lock().unwrap().clone(); crate::tasks::list().into_iter().find(|t| t.state == crate::tasks::State::Running && Arc::ptr_eq(&t.cancel, &cur)).map(|t| t.id) }
+    let task = (lane < 2).then(|| crate::tasks::add(&label));
+    let lane = &s.lanes[lane]; lane.waiting.lock().unwrap().push(label); let _ = lane.tx.send((origin, op, task)); } }
 /// What a worker outside the engine did is told to every window, as the engine's own reports are.
 pub fn announce(rep: Report) { if let Some(s) = SHARED.get() { let rep = Arc::new(rep); for (_, port) in s.ports.lock().unwrap().iter() { port.send(crate::lister::Msg::Op(rep.clone())); } } }
-/// The windows look again (a task of the lane has moved on).
+/// The windows look again (a task has moved on).
 pub fn wake() { if let Some(s) = SHARED.get() { for (_, port) in s.ports.lock().unwrap().iter() { port.send(crate::lister::Msg::Icon); } } }
 pub fn answer(question: u64, choice: Choice, all: bool) { if let Some(s) = SHARED.get() { let _ = s.answers.send((question, choice, all)); } }
 /// What Undo and Redo would take now: the newest entry that no press that still waits has taken.
-pub fn undo_label() -> Option<String> { let s = SHARED.get()?; let taken = s.claimed.lock().unwrap(); let l = s.undo.lock().unwrap(); l.iter().rev().find(|e| !taken.contains(&e.0)).map(|e| e.1.clone()) }
-pub fn redo_label() -> Option<String> { let s = SHARED.get()?; let taken = s.claimed.lock().unwrap(); let l = s.redo.lock().unwrap(); l.iter().rev().find(|e| !taken.contains(&e.0)).map(|e| e.1.clone()) }
-/// The operation that runs now, and what waits behind it.
-pub fn status() -> Option<Status> { SHARED.get().and_then(|s| s.status.lock().unwrap().clone()) }
-pub fn waiting() -> Vec<String> { SHARED.get().map(|s| s.waiting.lock().unwrap().clone()).unwrap_or_default() }
-/// Call the running operation off: what it has done stays done (and can be undone).
-pub fn cancel() { if let Some(s) = SHARED.get() { s.current.lock().unwrap().store(true, Ordering::Relaxed); } }
+pub fn undo_label() -> Option<String> { let s = SHARED.get()?; let taken = s.claimed.lock().unwrap(); let l = s.lists.lock().unwrap(); l.undo.iter().rev().find(|e| !taken.contains(&e.0)).map(|e| e.1.label()) }
+pub fn redo_label() -> Option<String> { let s = SHARED.get()?; let taken = s.claimed.lock().unwrap(); let l = s.lists.lock().unwrap(); l.redo.iter().rev().find(|e| !taken.contains(&e.0)).map(|e| op_name(&e.1).to_string()) }
+/// What runs now, each with its task: the copies' lane first.
+pub fn statuses() -> Vec<Status> { SHARED.get().map(|s| s.lanes.iter().filter_map(|l| { let mut st = l.status.lock().unwrap().clone()?; st.task = l.current.lock().unwrap().1; Some(st) }).collect()).unwrap_or_default() }
+/// The operation the status bar shows, and what waits behind any of them.
+pub fn status() -> Option<Status> { statuses().into_iter().next() }
+pub fn waiting() -> Vec<String> { SHARED.get().map(|s| s.lanes.iter().flat_map(|l| l.waiting.lock().unwrap().clone()).collect()).unwrap_or_default() }
+/// Call the operation the status bar shows off: what it has done stays done (and can be undone).
+pub fn cancel() { if let Some(s) = SHARED.get() { if let Some(l) = s.lanes.iter().find(|l| l.status.lock().unwrap().is_some()) { l.current.lock().unwrap().0.store(true, Ordering::Relaxed); } } }
+/// The application quits: everything that runs or waits is called off, and the quit WAITS for it (a moment, at most
+/// five seconds) - a copy in hand takes its unfinished file away again instead of leaving it behind under a hidden name.
+pub fn shutdown() {
+    for t in crate::tasks::list() { if !t.state.over() { crate::tasks::cancel(t.id); } }
+    if let Some(s) = SHARED.get() { for l in &s.lanes { l.current.lock().unwrap().0.store(true, Ordering::Relaxed); } }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while crate::tasks::busy() && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(20)); }
+}
 /// Whether this build may change things in `dir` (the menus say so before anything is tried).
 pub fn allowed_in(dir: &Path) -> bool { SHARED.get().is_some_and(|s| s.guard.allows(&dir.join("x"))) }
 
@@ -892,6 +1271,96 @@ mod tests {
     thread_local! { pub static TRASHED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) }; }
     struct Sweep; impl Drop for Sweep { fn drop(&mut self) { TRASHED.with(|t| for p in t.borrow_mut().drain(..) { let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }; forget_recycled(&p); }); } }
 
+    // ---- the audit's second group (row 660)
+
+    /// A file nobody can read, while `f` runs: Unix by its permissions, Windows by holding it open for ourselves alone.
+    fn unreadable(p: &Path, f: impl FnOnce()) {
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap(); f(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap(); }
+        #[cfg(windows)] { use std::os::windows::fs::OpenOptionsExt; let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap(); f(); drop(held); }
+    }
+    /// One file that cannot be copied is told by name, and the rest goes on and stays; it can be tried again.
+    #[test]
+    fn one_file_that_fails_does_not_take_the_rest_back() {
+        let t = Temp::new("ops-keep-going"); let _s = Sweep; for i in 0..5 { t.file(&format!("src/shots/f{i}.exr"), 100); } t.file("src/shots/deep/g.exr", 7); t.dir("dst");
+        let (src, dst) = (t.0.join("src/shots"), t.0.join("dst")); let mut e = engine(&t); let mut first = None;
+        unreadable(&src.join("f2.exr"), || first = Some(transfer(&mut e, vec![src.clone()], &dst, false, (Choice::Stop, false)).0));
+        let r = first.unwrap(); assert!(r.error.as_ref().is_some_and(|w| w.contains("f2.exr") && w.contains("could not be copied")), "{:?}", r.error);
+        assert_eq!(r.failed.len(), 1); assert_eq!((r.failed[0].src.clone(), r.failed[0].dir.clone(), r.failed[0].within.clone()), (src.join("f2.exr"), dst.join("shots"), Some(src.clone())));
+        assert_eq!(names(&dst.join("shots")), ["deep", "f0.exr", "f1.exr", "f3.exr", "f4.exr"], "the rest came, and nothing of ours is left beside it"); assert_eq!(len(&dst.join("shots/deep/g.exr")), 7);
+        assert_eq!(r.made, [dst.join("shots")]); assert_eq!(e.undo_label().as_deref(), Some("Copy of 1 Item"));
+        // tried again: the one file comes
+        let again = ok(e.run(Op::Retry { items: r.failed.clone(), mv: false })); assert_eq!(len(&dst.join("shots/f2.exr")), 100); assert_eq!(again.made, [dst.join("shots/f2.exr")]);
+        // a folder keeps its own time (on Windows it never did)
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400 * 3); t.dir("src/aged"); t.file("src/aged/a.exr", 1); std::fs::File::open(t.0.join("src/aged/a.exr")).unwrap();
+        #[cfg(unix)] { std::fs::File::open(t.0.join("src/aged")).unwrap().set_modified(old).unwrap(); }
+        #[cfg(windows)] { use std::os::windows::fs::OpenOptionsExt; std::fs::OpenOptions::new().access_mode(0x0100).custom_flags(0x0200_0000).open(t.0.join("src/aged")).unwrap().set_modified(old).unwrap(); }
+        let was = std::fs::metadata(t.0.join("src/aged")).unwrap().modified().unwrap();
+        ok(transfer(&mut e, vec![t.0.join("src/aged")], &dst, false, (Choice::Stop, false)).0); assert_eq!(std::fs::metadata(dst.join("aged")).unwrap().modified().unwrap(), was);
+    }
+    /// Called off: the files that are whole stay, the one in hand leaves nothing, and Undo knows what came.
+    #[test]
+    fn a_copy_called_off_keeps_what_is_whole() {
+        let t = Temp::new("ops-stop-keeps"); let _s = Sweep; for i in 0..3000 { t.file(&format!("src/f{i:04}.exr"), 10); } t.dir("dst"); let mut e = engine(&t);
+        let (cancel, status) = (std::sync::Arc::new(AtomicBool::new(false)), Mutex::new(None)); let mut ask = |_: &Conflict| (Choice::Stop, false);
+        let (flag, there) = (cancel.clone(), t.0.join("dst/src"));
+        let watch = std::thread::spawn(move || { for _ in 0..200_000 { if std::fs::read_dir(&there).is_ok_and(|mut d| d.next().is_some()) { break } std::thread::sleep(std::time::Duration::from_micros(200)); } flag.store(true, Ordering::Relaxed); });
+        let r = e.run_with(Op::Transfer { paths: vec![t.0.join("src")], dest: t.0.join("dst"), mv: false }, &mut Ctl { cancel: &cancel, status: &status, ask: &mut ask }); watch.join().unwrap();
+        assert_eq!(r.error, None, "calling off is not a failure"); let came = names(&t.0.join("dst/src"));
+        assert!(!came.is_empty() && came.len() < 3000, "{} came", came.len()); assert!(came.iter().all(|n| n.starts_with('f') && len(&t.0.join("dst/src").join(n)) == 10), "only whole files, under their own names");
+        assert_eq!(names(&t.0.join("src")).len(), 3000); assert_eq!(e.undo_label().as_deref(), Some("Copy of 1 Item"));
+        // an undo that is called off keeps its entry; carried through, what came goes to the Trash
+        cancel.store(true, Ordering::Relaxed); let r = e.run_with(Op::Undo, &mut Ctl { cancel: &cancel, status: &status, ask: &mut ask }); assert!(r.stopped && t.0.join("dst/src").exists()); assert_eq!(e.undo_label().as_deref(), Some("Copy of 1 Item")); assert!(e.redo_label().is_none());
+        cancel.store(false, Ordering::Relaxed); ok(e.run(Op::Undo)); assert!(!t.0.join("dst/src").exists()); assert!(e.undo_label().is_none());
+        // Delete and the Trash are called off too: nothing goes
+        cancel.store(true, Ordering::Relaxed);
+        for op in [Op::Delete { paths: vec![t.0.join("src")] }, Op::Trash { paths: vec![t.0.join("src")] }] { let r = e.run_with(op, &mut Ctl { cancel: &cancel, status: &status, ask: &mut ask }); assert!(r.stopped); assert_eq!(names(&t.0.join("src")).len(), 3000); }
+    }
+    /// The questions come before anything is copied: stopped at one, nothing was done - not even what came before it in the list.
+    #[test]
+    fn the_questions_come_before_the_start() {
+        let t = Temp::new("ops-foresee"); let _s = Sweep; t.file("src/a.exr", 10); t.file("src/b.exr", 20); t.file("src/shots/010/comp.nk", 30); t.file("src/shots/.DS_Store", 4); t.file("dst/shots/010/comp.nk", 2); t.file("dst/shots/.DS_Store", 9);
+        let (src, dst) = (t.0.join("src"), t.0.join("dst")); let mut e = engine(&t);
+        let (r, asked) = transfer(&mut e, vec![src.join("a.exr"), src.join("b.exr"), src.join("shots")], &dst, false, (Choice::Stop, false));
+        assert!(r.stopped && r.error.is_none()); assert_eq!(asked, 1); assert_eq!(names(&dst), ["shots"], "a.exr and b.exr stood before the question in the list, and did not come"); assert!(e.undo_label().is_none());
+        // what the system leaves in every folder is no question; a move drops its own and the emptied folder goes
+        let (r, asked) = transfer(&mut e, vec![src.join("shots")], &dst, true, (Choice::Replace, false)); assert_eq!((r.error, asked), (None, 1));
+        assert_eq!(len(&dst.join("shots/010/comp.nk")), 30); assert_eq!(len(&dst.join("shots/.DS_Store")), 9); assert!(!src.join("shots").exists(), "the folder that was emptied went, its litter with it");
+    }
+    /// The lanes are engines of their own on ONE pair of lists: what one did, another takes back.
+    #[test]
+    fn the_lanes_share_what_can_be_undone() {
+        let t = Temp::new("ops-lanes"); t.file("a.exr", 3); let mut copies = engine(&t); let mut quick = Engine::sharing(copies.guard.clone(), copies.lists.clone());
+        ok(quick.run(Op::Rename { path: t.0.join("a.exr"), name: "b.exr".into() })); t.dir("dst"); ok(copies.run(Op::Transfer { paths: vec![t.0.join("b.exr")], dest: t.0.join("dst"), mv: true }));
+        assert_eq!(quick.undo_list().iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["Rename", "Move of 1 Item"]);
+        ok(quick.run(Op::Undo)); assert!(t.0.join("b.exr").exists()); ok(copies.run(Op::Undo)); assert!(t.0.join("a.exr").exists()); assert_eq!(copies.redo_list().len(), 2);
+        ok(quick.run(Op::NewFolder { dir: t.0.clone() })); assert!(copies.redo_label().is_none(), "something new empties Redo, whichever lane did it");
+    }
+    /// A file locked in the Finder is copied, and its copy is locked as it was (the lock went to the unfinished copy,
+    /// which could then neither take its name nor be removed).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_is_copied_with_its_lock() {
+        let t = Temp::new("ops-locked"); t.file("src/plate.exr", 50); t.dir("dst"); let mut e = engine(&t); let (a, b) = (t.0.join("src/plate.exr"), t.0.join("dst/plate.exr"));
+        set_lock(&a, true); let r = e.run(Op::Transfer { paths: vec![a.clone()], dest: t.0.join("dst"), mv: false });
+        let locked = std::fs::metadata(&b).is_ok_and(|m| is_locked(&m)); let there = names(&t.0.join("dst")); set_lock(&a, false); set_lock(&b, false); set_lock(&partial(&b), false);
+        assert_eq!(r.error, None); assert_eq!(there, ["plate.exr"]); assert!(locked, "the copy is locked like its original");
+    }
+    /// A move to ANOTHER volume (`UFB_TEST_OTHER_VOLUME`: a folder on one): each file goes as its copy is whole; a file
+    /// that cannot be read stays where it is, alone; tried again, it follows and the emptied folder goes; Undo brings all back.
+    #[test]
+    fn a_move_to_another_volume_lets_go_file_by_file() {
+        let Some(vol) = std::env::var_os("UFB_TEST_OTHER_VOLUME") else { return };
+        let t = Temp::new("ops-across"); let _s = Sweep; for i in 0..4 { t.file(&format!("shots/f{i}.exr"), 100); } t.file("shots/deep/g.exr", 7); t.file("whole/a.exr", 5);
+        let dst = PathBuf::from(vol).join("ufb-across-test"); let _ = std::fs::remove_dir_all(&dst); std::fs::create_dir_all(&dst).unwrap(); let mut e = Engine::new(Guard::none());
+        // all of a folder: one entry, and back by Undo
+        let r = ok(transfer(&mut e, vec![t.0.join("whole")], &dst, true, (Choice::Stop, false)).0); assert_eq!(r.moved, [(t.0.join("whole"), dst.join("whole"))]); assert!(!t.0.join("whole").exists() && len(&dst.join("whole/a.exr")) == 5);
+        ok(e.run(Op::Undo)); assert!(len(&t.0.join("whole/a.exr")) == 5 && !dst.join("whole").exists());
+        let mut first = None; unreadable(&t.0.join("shots/f1.exr"), || first = Some(transfer(&mut e, vec![t.0.join("shots")], &dst, true, (Choice::Stop, false)).0)); let r = first.unwrap();
+        assert_eq!(r.failed.len(), 1); assert_eq!(names(&t.0.join("shots")), ["f1.exr"], "what was moved is gone from here; what could not be stays"); assert_eq!(names(&dst.join("shots")), ["deep", "f0.exr", "f2.exr", "f3.exr"]);
+        ok(e.run(Op::Retry { items: r.failed.clone(), mv: true })); assert!(!t.0.join("shots").exists(), "the folder it emptied went"); assert_eq!(len(&dst.join("shots/f1.exr")), 100);
+        ok(e.run(Op::Undo)); ok(e.run(Op::Undo)); assert_eq!(names(&t.0.join("shots")), ["deep", "f0.exr", "f1.exr", "f2.exr", "f3.exr"]); assert!(!dst.join("shots").exists(), "the folders the move made went with it");
+        let _ = std::fs::remove_dir_all(&dst);
+    }
     /// Undo by its entry (the newest when the key was pressed), whatever was done since; Redo is emptied by a new
     /// operation also when the undo list is full.
     #[test]
@@ -906,7 +1375,7 @@ mod tests {
         let r = ok(e.run(Op::UndoOf(rename))); assert!(r.changed.is_empty());
         let again = e.redo_list().last().unwrap().0; ok(e.run(Op::RedoOf(again))); assert!(t.0.join("b.exr").exists()); assert!(e.redo_label().is_none());
         // a full list: the newest operation still empties what could be redone
-        t.dir("many"); for _ in 0..205 { ok(e.run(Op::NewStamped { dir: t.0.join("many"), base: format!("f{}", e.made) })); }
+        t.dir("many"); for _ in 0..205 { ok(e.run(Op::NewStamped { dir: t.0.join("many"), base: format!("f{}", e.undo_list().last().map(|l| l.0).unwrap_or(0)) })); }
         assert_eq!(e.undo_list().len(), 200); ok(e.run(Op::Undo)); assert!(e.redo_label().is_some());
         ok(e.run(Op::NewStamped { dir: t.0.join("many"), base: "last".into() })); assert!(e.redo_label().is_none(), "a new operation empties Redo with the list full");
     }

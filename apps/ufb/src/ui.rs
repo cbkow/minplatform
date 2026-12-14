@@ -53,7 +53,8 @@ struct Renaming { pane: usize, path: PathBuf, dir: bool, field: TextField }
 enum Asked { /// delete these for good
     Delete(Vec<PathBuf>), /// the extension would change: the entry, the name typed, the name with the old extension kept
     Extension { path: PathBuf, typed: String, kept: String }, /// the engine's question about a name that is taken (its number)
-    Conflict(u64), /// a new job in this jobs folder (its number, its name); a new item in this section's folder
+    Conflict(u64), /// the engine's question whether to go on although there may not be room (its number); what a copy or a move could not do (to try again; whether it was a move)
+    Room(u64), Failed(Vec<crate::ops::Failure>, bool), /// a new job in this jobs folder (its number, its name); a new item in this section's folder
     NewJob(PathBuf), AddItem(PathBuf), /// a web link's file, a minNotes note, in this folder (rows 585, 587)
     NewLink(PathBuf), NewNote(PathBuf), /// 1.4.2's "New UFB Folder" in this folder (row 590)
     NewDated(PathBuf), /// a share to add (its address, or a folder); a share's name
@@ -181,7 +182,8 @@ pub struct Ui {
     /// after a drag of ours ended: the moments at which the panes ask again whether their folders changed (the
     /// application that took the files moves them AFTER the drag is over - the owner's walk, 2026-11-16)
     recheck: Vec<Instant>,
-    asks: VecDeque<Arc<crate::ops::Question>>, op_cancel: ActionButton, op_rect: Rect, op_list: bool, /// the tasks' panel (row 508): its card, a button a row (stop or dismiss), Clear Finished, the list as last seen
+    asks: VecDeque<Arc<crate::ops::Question>>, /// what copies and moves could not do, each waiting to be shown (the failures, how many more there were, whether it was a move)
+    fails: VecDeque<(Vec<crate::ops::Failure>, u64, bool)>, op_cancel: ActionButton, op_rect: Rect, op_list: bool, /// the tasks' panel (row 508): its card, a button a row (stop or dismiss), Clear Finished, the list as last seen
     task_card: Rect, /// how many rows the panel is scrolled back from its newest
     task_off: usize, task_btns: Vec<(u64, ActionButton)>, task_clear: min_ui::text_button::TextButton, tasks_rev: u64,
     /// the context menu drawn by us (Windows, row 460; `UFB_DRAWN_MENU=1` shows it on macOS too, to look at): what each of its rows is, the files it is about, where it was asked for
@@ -228,7 +230,7 @@ impl Ui {
             menubar: InWindowMenu::wanted().then(InWindowMenu::new), pointer: (0.0, 0.0), mods: Mods::default(), alt: false,
             titled: String::new(), id, rename: None, dialog: None, toast: min_ui::toast::Toast::new(), rename_next: None, ctx: min_ui::Menu::new(), ctx_rows: vec![], ctx_paths: vec![], ctx_at: (0.0, 0.0), lightbox, lb_close: ActionButton::new("x", "Close  (Space)"), lb_press: None, lb_tiles: vec![], lb_hover: None, seq_btn: icon_button("stack", "Group sequences".to_string()),
             lb_play: ActionButton::new("play", "Play / pause  (K)"), lb_rew: ActionButton::new("rewind", "Rewind  (hold; J)").hold(), lb_ff: ActionButton::new("fast-forward", "Fast-forward  (hold; L)").hold(), lb_loop: ActionButton::new("repeat", "Loop  (V)"), lb_mute: ActionButton::new("speaker-high", "Mute  (M)"), lb_qcv: { let mut b = ActionButton::new("", "Open in QCView").size_s(); b.label = Some("Open in QCView".into()); b }, lb_fps: { let mut b = ActionButton::new("", "Frames a second: press to change (remembered for this sequence)").size_s(); b.label = Some("24 fps".into()); b }, lb_stride: { let mut b = ActionButton::new("", "Cache stride: keep every frame (1x) or every 2nd to 4th, for heavy sequences. Press to change (remembered for this sequence)").size_s(); b.label = Some("1x".into()); b }, screen_checked: None, lb_layer: { let mut b = ActionButton::new("stack", "Layer shown: press to choose another").size_s(); b.label = Some("Layers".into()); b }, lb_line: Rect::ZERO, lb_click: None, lb_bar: min_ui::anim::Ramp::new(0.0, 160), lb_bar_rect: Rect::ZERO, lb_moved: Instant::now(), lb_at: None, hw: None, lb_last: None, lb_gaps: vec![], lb_cost: vec![], lb_key: None, preview_btn: icon_button("eye", "Preview  (Space)".to_string()),
-            dnd: Default::default(), recheck: vec![], asks: VecDeque::new(), op_cancel: ActionButton::new("x", "Stop").size_s(), op_rect: Rect::ZERO, op_list: false, task_card: Rect::ZERO, task_off: 0, task_btns: vec![], task_clear: min_ui::text_button::TextButton::new("Clear Finished", min_ui::text_button::Variant::Secondary).size_s(), tasks_rev: 0, menu_for: None, demo, demo_until: None, shot: std::env::var_os("UFB_SHOT").filter(|_| first).map(PathBuf::from), settled: None, tip_demo: None, born: Instant::now(), done: false, out: vec![] };
+            dnd: Default::default(), recheck: vec![], asks: VecDeque::new(), fails: VecDeque::new(), op_cancel: ActionButton::new("x", "Stop").size_s(), op_rect: Rect::ZERO, op_list: false, task_card: Rect::ZERO, task_off: 0, task_btns: vec![], task_clear: min_ui::text_button::TextButton::new("Clear Finished", min_ui::text_button::Variant::Secondary).size_s(), tasks_rev: 0, menu_for: None, demo, demo_until: None, shot: std::env::var_os("UFB_SHOT").filter(|_| first).map(PathBuf::from), settled: None, tip_demo: None, born: Instant::now(), done: false, out: vec![] };
         // (a window opens on a browser view: with its second pane when the settings say so, row 543)
         if crate::prefs::second_pane() { me.set_two(true); me.active = 0; }
         Some(me)
@@ -1270,7 +1272,9 @@ impl Ui {
         for p in self.hidden_panes() { if rep.changed.iter().any(|c| c.starts_with(p.path())) { p.refresh_choosing(&port, vec![]); } }
         if self.rename.as_ref().is_some_and(|r| rep.changed.iter().any(|c| r.path.starts_with(c))) { self.end_rename(); }
         if !mine { return }
-        if let Some(why) = &rep.error { self.toast.show(why, min_ui::toast::ToastKind::Negative, now); }
+        // what a copy or a move could not do is LISTED, with the way to try it again (one line of a toast was all there was)
+        if !rep.failed.is_empty() { self.fails.push_back((rep.failed.clone(), rep.more_failed, rep.kind == Some(crate::ops::Kind::Move))); if let Some(why) = rep.error.as_ref().filter(|w| w.contains("stopped")) { self.toast.show(why, min_ui::toast::ToastKind::Negative, now); } }
+        else if let Some(why) = &rep.error { self.toast.show(why, min_ui::toast::ToastKind::Negative, now); }
         else if let Some(what) = &rep.notice { self.toast.show(what, min_ui::toast::ToastKind::Notice, now); }
         if let Some((archive, wrong)) = &rep.password { if self.dialog.is_none() { self.ask_password(archive.clone(), *wrong); } }
         // a new folder goes straight into its name (row 437)
@@ -1281,11 +1285,32 @@ impl Ui {
     /// that follow - or stop. Return gives "Keep Both" (nothing is lost by it), Escape stops.
     fn show_question(&mut self) {
         use min_ui::{dialog::Dialog, text_button::Variant};
-        if self.dialog.is_some() { return } let Some(q) = self.asks.pop_front() else { return }; let c = &q.conflict;
+        if self.dialog.is_some() { return }
+        let Some(q) = self.asks.pop_front() else { self.show_failures(); return }; let c = &q.conflict;
         let folder = c.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| c.dest.to_string_lossy().into_owned());
         let mut d = Dialog::new(&format!("An item named \u{201c}{}\u{201d} already exists in \u{201c}{folder}\u{201d}.", c.name), &format!("Replace it with the one you are {}, skip this one, or keep both?", if c.mv { "moving" } else { "copying" }),
-            vec![("Stop", Variant::Secondary), ("Replace", Variant::Secondary), ("Skip", Variant::Secondary), ("Keep Both", Variant::Primary)]).with_check("Apply to all"); d.show();
+            vec![("Stop", Variant::Secondary), ("Replace", Variant::Secondary), ("Skip", Variant::Secondary), ("Keep Both", Variant::Primary)]).with_check("Apply to all");
+        // (not a name: whether there is room - asked before the first byte is copied)
+        if let Some((need, free)) = c.room {
+            let size = |b: u64| crate::format::size_text(b, crate::format::DECIMAL);
+            let mut d = Dialog::new(&format!("There may not be enough room on \u{201c}{folder}\u{201d}."), &format!("{} are to be {}, and {} are free there. It can be tried all the same: what does not fit is not {}, and what was done stays.", size(need), if c.mv { "moved" } else { "copied" }, size(free), if c.mv { "moved" } else { "copied" }),
+                vec![("Stop", Variant::Secondary), (if c.mv { "Move Anyway" } else { "Copy Anyway" }, Variant::Primary)]); d.show();
+            self.dialog = Some((d, Asked::Room(q.id))); return
+        }
+        d.show();
         self.dialog = Some((d, Asked::Conflict(q.id)));
+    }
+    /// What a copy or a move could not do: the items by name, each with its reason (the first eight; the rest
+    /// counted), and "Try Again" for all of them.
+    fn show_failures(&mut self) {
+        use min_ui::{dialog::Dialog, text_button::Variant};
+        if self.dialog.is_some() { return } let Some((failed, more, mv)) = self.fails.pop_front() else { return };
+        let n = failed.len() as u64 + more; let done = if mv { "moved" } else { "copied" };
+        let mut lines: Vec<String> = failed.iter().take(8).map(|f| format!("\u{2022} {}: {}", f.src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), f.why)).collect();
+        if n > 8 { lines.push(format!("and {} more", n - 8)); }
+        lines.push(String::new()); lines.push(format!("Everything else was {done}. What was {done} stays where it is."));
+        let mut d = Dialog::new(&if n == 1 { format!("1 item could not be {done}.") } else { format!("{n} items could not be {done}.") }, &lines.join("\n"), vec![("Try Again", Variant::Secondary), ("Close", Variant::Primary)]); d.show();
+        self.dialog = Some((d, Asked::Failed(failed, mv)));
     }
     /// The chosen entries are copied (`mv`: moved) into the other pane's folder (row 450: in the menus, with no key).
     fn to_other_pane(&mut self, mv: bool) {
@@ -1354,6 +1379,8 @@ impl Ui {
     pub fn ask_quit(&mut self) {
         use min_ui::{dialog::Dialog, text_button::Variant};
         let n = crate::tasks::counts().0; if n == 0 { self.out.push(Out::Quit); return }
+        // (never OVER another question: the engine's question about a name went unanswered under it, and everything behind that copy waited for good)
+        if self.dialog.is_some() { return }
         let mut d = Dialog::new(&if n == 1 { "A task is still running. Quit UFB?".to_string() } else { format!("{n} tasks are still running or waiting. Quit UFB?") }, "What is done stays done; the rest is stopped and not taken up again.", vec![("Quit", Variant::Negative), ("Cancel", Variant::Primary)]); d.show();
         self.dialog = Some((d, Asked::Quit));
     }
@@ -1371,6 +1398,8 @@ impl Ui {
         let Some((d, asked)) = self.dialog.take() else { return };
         match asked {
             Asked::Conflict(id) => { use crate::ops::Choice; crate::ops::answer(id, [Choice::Stop, Choice::Replace, Choice::Skip, Choice::KeepBoth][button.min(3)], d.checked()); }
+            Asked::Room(id) => crate::ops::answer(id, if button == 1 { crate::ops::Choice::KeepBoth } else { crate::ops::Choice::Stop }, false),
+            Asked::Failed(items, mv) => if button == 0 { crate::ops::submit(self.id, crate::ops::Op::Retry { items, mv }); },
             Asked::Delete(paths) => if button == 0 { crate::ops::submit(self.id, crate::ops::Op::Delete { paths }); },
             Asked::Quit => if button == 0 { self.out.push(Out::Quit); },
             Asked::BatchRename(items) => if button == 1 { let pairs = Self::batch_names(&items, d.fields[0].1.text(), d.fields[1].1.text()); if !pairs.is_empty() { crate::ops::submit(self.id, crate::ops::Op::RenameMany { pairs }); } },
@@ -1894,7 +1923,7 @@ impl Ui {
             return
         }
         if let Some((d, asked)) = self.dialog.as_ref() { let last = d.buttons.len().saturating_sub(1);
-            match k.key { Key::Named(Named::Enter) => self.answer(last), Key::Named(Named::Escape) => self.answer(if matches!(asked, Asked::Conflict(_)) { 0 } else { last }), _ => {} } return }
+            match k.key { Key::Named(Named::Enter) => self.answer(last), Key::Named(Named::Escape) => self.answer(if matches!(asked, Asked::Conflict(_) | Asked::Room(_)) { 0 } else { last }), _ => {} } return }
         match self.focus {
             Focus::Rename => {
                 let Some(r) = self.rename.as_mut() else { self.focus = Focus::Pane; return };
@@ -2520,8 +2549,8 @@ impl Ui {
             // a running operation takes the right of the bar (row 468, point 7): what it does, how far it is, its cancel, how many wait
             self.op_rect = Rect::ZERO;
             if let Some(st) = crate::ops::status() {
-                let waiting = crate::ops::waiting().len(); let frac = if st.bytes.1 > 0 { st.bytes.0 as f64 / st.bytes.1 as f64 } else if st.items.1 > 0 { st.items.0 as f64 / st.items.1 as f64 } else { 0.0 };
-                let text = format!("{}{}", st.label, if waiting > 0 { format!("  \u{b7}  {waiting} waiting") } else { String::new() });
+                let waiting = crate::ops::waiting().len(); let frac = st.fraction(); let pace = st.pace();
+                let text = format!("{}{}{}", st.label, if pace.is_empty() { String::new() } else { format!("  \u{b7}  {pace}") }, if waiting > 0 { format!("  \u{b7}  {waiting} waiting") } else { String::new() });
                 let bh = t::ACTION_BUTTON_HEIGHT_S as f64 * s; let x1 = status.x1 - 8.0 * s; let bar_w = 110.0 * s;
                 self.op_cancel.rect = Rect::new(x1 - bh, status.y0 + (status.height() - bh) / 2.0, x1, status.y0 + (status.height() + bh) / 2.0); self.op_cancel.corners = Corners::all(t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s);
                 let bar = Rect::new(x1 - bh - 8.0 * s - bar_w, status.y0 + (status.height() - min_ui::progress::height(s)) / 2.0, x1 - bh - 8.0 * s, status.y0 + (status.height() + min_ui::progress::height(s)) / 2.0);
@@ -2549,7 +2578,7 @@ impl Ui {
                 let all = crate::tasks::list(); self.task_off = self.task_off.min(all.len().saturating_sub(TASK_ROWS)); let last = all.len() - self.task_off; let first = last.saturating_sub(TASK_ROWS);
                 let tasks: Vec<&crate::tasks::Task> = all[first..last].iter().collect();
                 if tasks.is_empty() { self.op_list = false; } else {
-                    let (running, st) = (crate::ops::running_task(), crate::ops::status());
+                    let running = crate::ops::statuses();
                     let (rh, pw, foot, bh) = (44.0 * s, 460.0 * s, 40.0 * s, t::ACTION_BUTTON_HEIGHT_S as f64 * s);
                     let card = Rect::new(status.x1 - 8.0 * s - pw, status.y0 - 8.0 * s - tasks.len() as f64 * rh - foot - 8.0 * s, status.x1 - 8.0 * s, status.y0 - 8.0 * s); self.task_card = card;
                     paint::rounded(scene, card.inflate(s, s), t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s + s, t::DIVIDER_COLOR_MEDIUM); paint::rounded(scene, card, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, t::BACKGROUND_LAYER_2_COLOR);
@@ -2562,7 +2591,8 @@ impl Ui {
                         let tw = pw - 24.0 * s - bh - 12.0 * s;
                         let l = fonts.layout_fit(&task.label, Family::Sans, size, t::FONT_WEIGHT_REGULAR as f32, ink, tw); draw_layout(scene, &l, Affine::translate((card.x0 + 12.0 * s, y0 + 5.0 * s)));
                         use crate::tasks::State as TS;
-                        let (frac, detail) = if running == Some(task.id) { match &st { Some(st) => (Some(if st.bytes.1 > 0 { st.bytes.0 as f64 / st.bytes.1 as f64 } else if st.items.1 > 0 { st.items.0 as f64 / st.items.1 as f64 } else { 0.0 }), st.current.clone()), None => (None, String::new()) } } else { (task.progress, task.detail.clone()) };
+                        // (what the engine runs tells of itself: the file in hand, how many of how many, its pace, the time left)
+                        let (frac, detail) = match running.iter().find(|st| st.task == Some(task.id)) { Some(st) => (Some(st.fraction()), [st.current.clone(), st.pace()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ")), None => (task.progress, task.detail.clone()) };
                         let (words, tone) = match &task.state { TS::Waiting => ("Waiting".to_string(), sub), TS::Running => (if detail.is_empty() { "Running".to_string() } else { detail }, sub), TS::Done => ("Done".to_string(), sub), TS::Stopped => ("Stopped".to_string(), sub), TS::Failed(e) => (e.clone(), paint::color(t::NEGATIVE_CONTENT_COLOR_DEFAULT)) };
                         let bar_w = if task.state == TS::Running && frac.is_some() { 110.0 * s } else { 0.0 };
                         let l2 = fonts.layout_fit(&words, Family::Sans, t::DETAIL_SIZE_S * s as f32, t::FONT_WEIGHT_REGULAR as f32, tone, tw - bar_w - if bar_w > 0.0 { 10.0 * s } else { 0.0 }); let y2 = y0 + 5.0 * s + l.height() as f64 + 2.0 * s;
