@@ -2440,8 +2440,8 @@ impl Ui {
         // no divider, no ground of the strip's own. Each as wide as the room gives (at most TAB_MAX); a cross in each, a plus after the last
         self.tab_rects.clear();
         if strip.height() > 0.0 {
-            // the strip is the panes' darker grey, and every tab a pill on it: the one in front blue, the others a lighter grey (they had no fill, and stood on the bars' own grey like words)
-            paint::rect(scene, strip, t::BACKGROUND_LAYER_1_COLOR);
+            // the strip is a shade darker than the bars (layer 2, #222222 - the panes' own grey was tried and was "near this dark" for the owner), and every tab a pill on it: the one in front blue, the others a lighter grey
+            paint::rect(scene, strip, t::BACKGROUND_LAYER_2_COLOR);
             let count = self.tabs.len();
             if self.tab_close.len() != count { self.tab_close = (0..count).map(|_| ActionButton::new("x", &menu::tip("Close tab", Cmd::CloseTab)).size_s()).collect(); }
             let sb = t::ACTION_BUTTON_HEIGHT_S as f64 * s; let (pad, gap, ph) = (8.0 * s, 4.0 * s, TAB_PILL * s); let plus_w = sb + gap + pad;
