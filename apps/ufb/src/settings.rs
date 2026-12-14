@@ -102,3 +102,22 @@ mod tests {
         assert!(dir.join(FILE).is_file(), "written to the store's file"); let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod schema_tests {
+    /// Every key the sources read or write is in the schema. (A key that is not ends the application where it is
+    /// first used: the session's key did, at every start, on 2026-12-14 - and no scripted run had met it.)
+    #[test]
+    fn every_key_the_sources_use_is_in_the_schema() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); let mut missing = vec![]; let mut seen = 0;
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+            for call in ["s.bool(\"", "s.int(\"", "s.float(\"", "s.string(\"", "s.set_bool(\"", "s.set_int(\"", "s.set_float(\"", "s.set_str(\""] {
+                for (at, _) in text.match_indices(call) { let rest = &text[at + call.len()..]; let Some(end) = rest.find('"') else { continue }; let key = &rest[..end];
+                    if !key.contains('/') || key.contains('{') { continue } seen += 1;
+                    if super::SCHEMA.key(key).is_none() { missing.push(format!("{}: {key}", e.file_name().to_string_lossy())); } }
+            }
+        }
+        assert!(seen > 20, "the sources were read ({seen} uses found)"); assert!(missing.is_empty(), "not in the schema: {missing:?}");
+    }
+}
