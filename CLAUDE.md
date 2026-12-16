@@ -1,5 +1,11 @@
 # minplatform — working notes for Claude
 
+- **State (2026-12-16): QCView 3.0.9 is RELEASED on macOS and PACKED for the Store (tag `v3.0.9` at `3748fa5`, rows
+  665-666; the submission is the owner's; copies in `~/Desktop/QCView 3.0.9 release`).** One change: colours outside
+  Rec.709 reach the screen (extended linear sRGB / scRGB, as negative components) and the PQ / HLG outputs; stage 3 and
+  the wire had clamped them. A linear P3 surface for macOS was weighed and not built; a macOS setting for the gamut the
+  RENDERINGS end in (OpenDRT, AgX, the Blender config's P3 views) is HELD until the owner asks for it (row 665). The fix
+  is in `min-present`: UFB, minNotes and minRender take it with their next builds. Not seen: a Windows monitor with HDR on.
 - **State (2026-12-01, the day's end): QCView 3.0.8, UFB 2.0.10 and minNotes 3.0.4 are RELEASED on macOS; QCView's
   Store package was SUBMITTED by the owner that night, UFB's and minNotes' are with the owner to submit.** Tags `v3.0.8`
   at `64d4b44`, `ufb-v2.0.10` and `minnotes-v3.0.4` at `d5ec4a7`; copies in `~/Desktop/QCView 3.0.8 release`,
