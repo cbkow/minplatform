@@ -1,7 +1,7 @@
 # minplatform — working notes for Claude
 
-- **State (2026-12-16): QCView 3.0.9 is RELEASED on macOS and PACKED for the Store (tag `v3.0.9` at `3748fa5`, rows
-  665-666; the submission is the owner's; copies in `~/Desktop/QCView 3.0.9 release`).** One change: colours outside
+- **State (2026-12-16): QCView 3.0.9 is RELEASED on macOS and SUBMITTED to the Store by the owner (tag `v3.0.9` at
+  `3748fa5`, rows 665-666; copies in `~/Desktop/QCView 3.0.9 release`).** One change: colours outside
   Rec.709 reach the screen (extended linear sRGB / scRGB, as negative components) and the PQ / HLG outputs; stage 3 and
   the wire had clamped them. A linear P3 surface for macOS was weighed and not built; a macOS setting for the gamut the
   RENDERINGS end in (OpenDRT, AgX, the Blender config's P3 views) is HELD until the owner asks for it (row 665). The fix
