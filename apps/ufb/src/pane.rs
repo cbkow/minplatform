@@ -35,6 +35,9 @@ const PEEKED: usize = 64; const PEEKS_AT_ONCE: usize = 4;
 pub struct Pane {
     /// the folder this pane does not leave upward (a job's chosen item, row 486): Up stops there; none in the browser
     pub root: Option<PathBuf>,
+    /// the folder this pane was given without the user going there, or the one noted last (row 668): a second pane's folder
+    /// is remembered when it is another than this
+    pub given: Option<PathBuf>,
     /// the columns shown (their numbers), what was set for them, and which kind of panel that was set for (the window's)
     pub cols: Vec<usize>, pub col_layout: ColLayout, pub col_kind: Option<usize>,
     pub history: History, pub model: Model, pub table: Table, pub grid: Grid, pub mode: Mode, pub load: Load,
@@ -144,10 +147,12 @@ pub fn set_cut(paths: &[PathBuf]) { *CUT.lock().unwrap() = paths.to_vec(); CUT_A
 
 impl Pane {
     pub fn new(path: PathBuf, port: &Port) -> Pane {
-        let mut p = Pane { viewed: None, view_was: String::new(), found: None, root: None, cols: vec![0, 1, 2, 3], col_layout: ColLayout::all(), col_kind: None, history: History::new(path), model: Model::new(), table: Table::new(columns()), grid: Grid::new(96.0), mode: Mode::List, load: Load::Loading, free: None, mtime: None, inner: vec![], reqs: HashMap::new(), probe: None, restore: None, reopen: vec![], chosen: (0, 0), search: String::new(), listed: false, menu_at: None, drag_out: false, split: vec![], forced: vec![], preview: None, open_default: None, tidy: false, peeked: Default::default(), peek_next: Default::default(), shut: Default::default(), rect: Rect::ZERO, scale: 1.0 };
+        let mut p = Pane { viewed: None, view_was: String::new(), found: None, root: None, given: None, cols: vec![0, 1, 2, 3], col_layout: ColLayout::all(), col_kind: None, history: History::new(path), model: Model::new(), table: Table::new(columns()), grid: Grid::new(96.0), mode: Mode::List, load: Load::Loading, free: None, mtime: None, inner: vec![], reqs: HashMap::new(), probe: None, restore: None, reopen: vec![], chosen: (0, 0), search: String::new(), listed: false, menu_at: None, drag_out: false, split: vec![], forced: vec![], preview: None, open_default: None, tidy: false, peeked: Default::default(), peek_next: Default::default(), shut: Default::default(), rect: Rect::ZERO, scale: 1.0 };
         p.read(port, None, vec![]); p
     }
     pub fn path(&self) -> &Path { self.history.current() }
+    /// The pane shows this folder itself, not what a search below it found.
+    pub fn shows(&self, dir: &Path) -> bool { self.found.is_none() && crate::places::same_folder(self.path(), dir) }
     /// The folder's name, as a title.
     pub fn title(&self) -> String { if let Some(f) = &self.found { return format!("\u{201c}{f}\u{201d} in {} and below", self.folder_name()) } self.folder_name() }
     fn folder_name(&self) -> String { self.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.path().to_string_lossy().into_owned()) }

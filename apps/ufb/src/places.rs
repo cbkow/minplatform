@@ -2,13 +2,22 @@
 //! folders in `/Volumes` with the startup disk first, on Windows the drive letters with their labels. Looking for the
 //! volumes touches the file system, so it is done on a worker thread (`refresh`), when the window becomes active.
 use crate::lister::{Msg, Port};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place { pub label: String, pub path: PathBuf, /// a Phosphor slug
     pub icon: &'static str }
 
 pub fn home() -> PathBuf { std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" })) }
+/// The same folder, however the path is written (a trailing separator; on Windows the case of its letters).
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let k = |p: &Path| { let t = p.components().collect::<PathBuf>().to_string_lossy().into_owned(); if cfg!(windows) { t.to_lowercase() } else { t } }; k(a) == k(b)
+}
+/// Where a second pane starts beside `first` (row 668): the folder the user last had in one, else Home, else the
+/// Desktop - the first of them that is not the folder beside it.
+pub fn second_folder(first: &Path, last: &str, home: &Path) -> PathBuf {
+    [PathBuf::from(last), home.to_path_buf()].into_iter().find(|p| !p.as_os_str().is_empty() && !same_folder(p, first)).unwrap_or_else(|| home.join("Desktop"))
+}
 /// Home and the folders every home has. (Whether each exists is not asked here: a click finds out, off this thread.)
 pub fn fixed() -> Vec<Place> {
     let h = home();
@@ -46,6 +55,14 @@ pub fn refresh(port: &Port) { let port = port.clone(); let _ = std::thread::Buil
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_second_pane_does_not_repeat_the_first() {
+        let home = Path::new("/home/u"); let (jobs, out) = (Path::new("/jobs/a"), "/jobs/out");
+        assert_eq!(second_folder(jobs, out, home), Path::new(out)); assert_eq!(second_folder(jobs, "", home), home, "nothing remembered yet");
+        assert_eq!(second_folder(Path::new("/jobs/out/"), out, home), home, "the remembered folder is the one beside it");
+        assert_eq!(second_folder(home, "", home), home.join("Desktop")); assert_eq!(second_folder(home, "/home/u", home), home.join("Desktop"));
+        assert_eq!(same_folder(Path::new("/Jobs/A"), jobs), cfg!(windows));
+    }
     #[test]
     fn the_fixed_places_lie_in_the_home_folder() {
         let f = fixed(); assert_eq!(f.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Home", "Desktop", "Documents", "Downloads"]);

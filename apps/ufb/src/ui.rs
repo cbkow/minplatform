@@ -38,7 +38,7 @@ pub enum Out { /// the clipboard is the application's to reach: files to put on 
     OpenAs(PathBuf), Reveal(Vec<PathBuf>), ShellMenu((f64, f64), Vec<PathBuf>),
     CopyFiles { paths: Vec<PathBuf>, cut: bool }, PasteFiles { mv: bool }, FieldCopy { cut: bool }, FieldPaste, /// a text for the clipboard (a path, a name, a link)
     CopyText(String),
-    NewWindow(PathBuf), Close, Minimize, Quit, /// a context menu to show (the application's loop does: it is the system's)
+    NewWindow(PathBuf, bool), Close, Minimize, Quit, /// a context menu to show (the application's loop does: it is the system's)
     Menu(crate::ctxmenu::Ask) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus { Pane, Path, Search, Rename, /// a cell of a job's item list is being typed into
@@ -93,7 +93,7 @@ struct SideRow { rect: Rect, path: Option<PathBuf>, enabled: bool, /// a subscri
 /// Logical px.
 /// The sidebar's and the bars' own grey (row 661): #272727, between the theme's gray-75 and gray-100 - gray-100 was
 /// tried first and the owner asked for "a slight shade darker" (2026-12-14).
-/// A section's tile on the sidebar: #2f2f2f, as far above the bars' grey as layer 2 is above layer 1.
+/// A tab that is not in front: #2f2f2f, a step above the bars.
 const TILE: min_theme::Color = min_theme::Color { r: 47.0 / 255.0, g: 47.0 / 255.0, b: 47.0 / 255.0, a: 1.0 };
 /// A chip on the bars (a job's sections): #383838.
 const CHIP: min_theme::Color = min_theme::Color { r: 56.0 / 255.0, g: 56.0 / 255.0, b: 56.0 / 255.0, a: 1.0 };
@@ -156,7 +156,8 @@ pub struct Ui {
     side_w: f64, side_rect: Rect, sections: [Section; 4], favorites: Vec<Place>, fixed: Vec<Place>, volumes: Vec<Place>, root: String, side_bar: ScrollBar, side_rows: Vec<SideRow>, side_hover: Option<usize>,
     back: ActionButton, forward: ActionButton, up: ActionButton, list_btn: ActionButton, grid_btn: ActionButton, pane2_btn: ActionButton, size: Slider, search: TextField,
     /// the path bar: its box; the segments as buttons with where each goes (none: the ellipsis) and what they were made for; the field while a path is typed; a path that was no folder
-    path_rect: Rect, crumbs: Vec<(ActionButton, Option<PathBuf>)>, crumbs_for: Option<(PathBuf, String, i64)>, field: TextField, path_error: Option<(String, Instant)>, check: Option<u64>,
+    path_rect: Rect, crumbs: Vec<(ActionButton, Option<PathBuf>)>, crumbs_for: Option<(PathBuf, String, i64)>, field: TextField, path_error: Option<(String, Instant)>, check: Option<u64>, /// what was handed over to be opened and waits its turn, and the check of one that is on its way (row 668)
+    asked: VecDeque<String>, looking: Option<u64>,
     focus: Focus, drag: Option<Drag>, gaps: [Rect; 3], over_gap: Option<usize>, /// in a job the second pane lies BELOW the first (row 484): the panes' area, for the divider in hand
     stacked: bool, panes_area: Rect, /// the item list's width in a job (logical px; its edge can be dragged)
     job_w: f64, cursor: winit31::cursor::CursorIcon,
@@ -211,7 +212,7 @@ pub struct Ui {
 fn icon_button(icon: &'static str, tip: String) -> ActionButton { ActionButton::new(icon, &tip) }
 
 impl Ui {
-    pub fn new(window: Arc<Box<dyn Window>>, port: Port, rx: Receiver<Msg>, path: PathBuf, favorites: Vec<Place>) -> Option<Ui> {
+    pub fn new(window: Arc<Box<dyn Window>>, port: Port, rx: Receiver<Msg>, path: PathBuf, two: bool, favorites: Vec<Place>) -> Option<Ui> {
         // (the favourites: those the build was started with, then those the user made - row 531)
         let started = favorites.clone(); let mut favorites = favorites; for p in crate::places::saved() { if !favorites.iter().any(|x| x.path == p.path) { favorites.push(p); } }
         let instance = Presenter::instance(); let surface = instance.create_surface(window.clone()).ok()?; let size = window.surface_size();
@@ -238,14 +239,14 @@ impl Ui {
             side_w: { let w = crate::settings::with(|s| s.float("window/sidebar")); if w > 0.0 { w.clamp(SIDE_MIN, SIDE_MAX) } else { t::RAIL_WIDTH_MIN as f64 } }, side_rect: Rect::ZERO, sections: [Section::new("Favorites", true), Section::new("Shares", true), Section::new("Jobs", true), Section::new("Places", true)], favorites, fixed: places::fixed(), volumes: vec![], root: String::new(), side_bar: ScrollBar::default(), side_rows: vec![], side_hover: None,
             back: icon_button("arrow-left", key(Cmd::Back, "Back")), forward: icon_button("arrow-right", key(Cmd::Forward, "Forward")), up: icon_button("arrow-up", key(Cmd::Up, "Enclosing folder")),
             list_btn: icon_button("list", key(Cmd::AsList, "List")), grid_btn: icon_button("squares-four", key(Cmd::AsGrid, "Grid")), pane2_btn: icon_button("columns", "Second pane  (Tab switches panes)".to_string()), size: Slider::new(((96.0 - grid::TILE_MIN) / (grid::TILE_MAX - grid::TILE_MIN)) as f32), search,
-            path_rect: Rect::ZERO, crumbs: vec![], crumbs_for: None, field: TextField::new(Family::Sans, t::BODY_SIZE_S), path_error: None, check: None,
+            path_rect: Rect::ZERO, crumbs: vec![], crumbs_for: None, field: TextField::new(Family::Sans, t::BODY_SIZE_S), path_error: None, check: None, asked: VecDeque::new(), looking: None,
             focus: Focus::Pane, drag: None, gaps: [Rect::ZERO; 3], over_gap: None, stacked: false, panes_area: Rect::ZERO, job_w: { let w = crate::settings::with(|s| s.float("window/job_list")); if w > 0.0 { w.clamp(JOB_LIST_MIN, 1200.0) } else { JOB_LIST } }, cursor: winit31::cursor::CursorIcon::Default,
             menubar: InWindowMenu::wanted().then(InWindowMenu::new), pointer: (0.0, 0.0), mods: Mods::default(), alt: false,
             titled: String::new(), id, rename: None, dialog: None, toast: min_ui::toast::Toast::new(), rename_next: None, ctx: min_ui::Menu::new(), ctx_rows: vec![], ctx_paths: vec![], ctx_at: (0.0, 0.0), lightbox, lb_close: ActionButton::new("x", "Close  (Space)"), lb_press: None, lb_tiles: vec![], lb_hover: None, seq_btn: icon_button("stack", "Group sequences".to_string()),
             lb_play: ActionButton::new("play", "Play / pause  (K)"), lb_rew: ActionButton::new("rewind", "Rewind  (hold; J)").hold(), lb_ff: ActionButton::new("fast-forward", "Fast-forward  (hold; L)").hold(), lb_loop: ActionButton::new("repeat", "Loop  (V)"), lb_mute: ActionButton::new("speaker-high", "Mute  (M)"), lb_qcv: { let mut b = ActionButton::new("", "Open in QCView").size_s(); b.label = Some("Open in QCView".into()); b }, lb_fps: { let mut b = ActionButton::new("", "Frames a second: press to change (remembered for this sequence)").size_s(); b.label = Some("24 fps".into()); b }, lb_stride: { let mut b = ActionButton::new("", "Cache stride: keep every frame (1x) or every 2nd to 4th, for heavy sequences. Press to change (remembered for this sequence)").size_s(); b.label = Some("1x".into()); b }, screen_checked: None, lb_layer: { let mut b = ActionButton::new("stack", "Layer shown: press to choose another").size_s(); b.label = Some("Layers".into()); b }, lb_line: Rect::ZERO, lb_click: None, lb_bar: min_ui::anim::Ramp::new(0.0, 160), lb_bar_rect: Rect::ZERO, lb_moved: Instant::now(), lb_at: None, hw: None, lb_last: None, lb_gaps: vec![], lb_cost: vec![], lb_key: None, preview_btn: icon_button("eye", "Preview  (Space)".to_string()),
             dnd: Default::default(), recheck: vec![], asks: VecDeque::new(), fails: VecDeque::new(), op_cancel: ActionButton::new("x", "Stop").size_s(), op_rect: Rect::ZERO, op_list: false, op_ran: false, op_auto: false, op_close: None, opened: None, task_card: Rect::ZERO, task_off: 0, task_btns: vec![], task_clear: min_ui::text_button::TextButton::new("Clear Finished", min_ui::text_button::Variant::Secondary).size_s(), tasks_rev: 0, menu_for: None, demo, demo_until: None, shot: std::env::var_os("UFB_SHOT").filter(|_| first).map(PathBuf::from), settled: None, tip_demo: None, born: Instant::now(), done: false, out: vec![] };
-        // (a window opens on a browser view: with its second pane when the settings say so, row 543)
-        if crate::prefs::second_pane() { me.set_two(true); me.active = 0; }
+        // (`two`: the settings say a view starts with its second pane, row 543 - a window asked for on ONE folder has one, row 668)
+        if two { me.set_two(true); me.active = 0; }
         Some(me)
     }
     pub fn resize(&mut self, w: u32, h: u32) { if w == 0 || h == 0 { return } self.presenter.resize(w, h); self.presenter.engine.set_ui_scale(self.window.scale_factor() as f32); self.layer.resize(&self.presenter.engine.device, w, h); self.presenter.engine.set_overlay(Some(self.layer.view())); if let Some(mb) = self.menubar.as_mut() { mb.bar.cancel(); } }
@@ -279,9 +280,12 @@ impl Ui {
         let panes: Vec<PathBuf> = t["panes"].as_array().map(|a| a.iter().filter_map(|p| p.as_str()).filter(|p| !p.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
         if t["all"].as_bool() == Some(true) { self.open_tracker(true); return }
         if let Some(job) = t["job"].as_str().filter(|j| !j.is_empty()) { let name = t["name"].as_str().map(str::to_string).unwrap_or_else(|| Path::new(job).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()); self.open_job(PathBuf::from(job), name); if t["tracker"].as_bool() == Some(true) { self.open_tracker(false); } return }
-        let two = t["two"].as_bool() == Some(true) && panes.len() > 1; if two != self.two { self.set_two(two); }
+        let two = t["two"].as_bool() == Some(true) && panes.len() > 1;
+        // (a second pane of a tab that comes back starts where it was: nothing else is read for it first)
+        if two && self.panes.len() < 2 { self.push_second(panes[1].clone()); } if two { self.two = true; } else { self.set_two(false); }
         let port = self.port.clone();
         for (k, p) in panes.iter().enumerate().take(if two { 2 } else { 1 }) { if k < self.panes.len() && self.panes[k].path() != p.as_path() { self.panes[k].go(&port, p.clone()); } }
+        if let Some(p) = self.panes.get_mut(1) { p.given = Some(p.path().to_path_buf()); }
         self.active = if two { (t["active"].as_u64().unwrap_or(0) as usize).min(1) } else { 0 };
     }
     /// The tab that just came to the front was only a name so far: it is made now.
@@ -299,15 +303,14 @@ impl Ui {
     /// The tab now in front is looked at again: its folders may have changed while it was behind.
     fn enter_tab(&mut self) { let port = self.port.clone(); let n = self.shown(); for p in self.panes.iter_mut().take(n) { p.activated(&port); } if let Some(j) = self.job.as_mut() { j.reload(); } }
     fn show_tab(&mut self, i: usize) { if i == self.tab || i >= self.tabs.len() { return } self.leave_tab(); self.swap_tab(); self.tab = i; self.swap_tab(); self.wake_tab(); self.enter_tab(); }
-    /// A new tab on this folder, after the one in front, and shown: one pane, with the view of the pane it was asked from.
+    /// A new tab on this folder, after the one in front, and shown: ONE pane, whatever the settings say (row 668: a folder
+    /// that was asked for is what is shown - New Tab adds the second pane itself), with the view of the pane it was asked from.
     fn new_tab(&mut self, path: PathBuf) {
         let mut p = Pane::new(path, &self.port); seed(&mut p, crate::prefs::view()); p.set_hidden(self.hidden); p.set_folders_first(self.folders_first);
         // (a folder with a view of its own keeps it in a new tab too; any other is shown as the tab one comes from)
         if !p.has_own_view() { let from = &self.panes[self.active.min(self.panes.len() - 1)]; let (mode, tile, seq) = (from.mode, from.grid.tile, from.model.sequences); p.set_mode(mode); p.grid.tile = tile; if p.model.sequences != seq { p.set_sequences(seq); } } p.view_synced();
         self.leave_tab(); self.swap_tab(); self.tab += 1; self.tabs.insert(self.tab, Tab::default());
         self.panes = vec![p]; self.active = 0; self.two = false; self.split = 0.5; self.job = None; self.tracker = None;
-        // (a browser view starts with its second pane when the settings say so; a job that is opened in the tab decides for itself)
-        if crate::prefs::second_pane() { self.set_two(true); self.active = 0; }
     }
     /// A tab is closed; the last one closes the window.
     fn close_tab(&mut self, i: usize) {
@@ -331,7 +334,7 @@ impl Ui {
         // (the two panes' share is remembered apart for a job, where one lies above the other, and for the browser - row 523)
         let was_job = self.job.is_some(); if job != was_job { self.split = crate::settings::with(|s| s.float(if job { "window/job_split" } else { "window/split" })); }
         if job { let name = self.jobs.iter().find(|j| j.path == path).map(|j| j.name.clone()).unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()); self.open_job(path, name); }
-        else { if self.job.take().is_some() | self.tracker.take().is_some() { self.focus = Focus::Pane; for p in self.panes.iter_mut() { p.root = None; } } self.go(path); }
+        else { if self.job.take().is_some() | self.tracker.take().is_some() { self.focus = Focus::Pane; for p in self.panes.iter_mut() { p.root = None; p.given = Some(p.path().to_path_buf()); } } self.go(path); }
     }
     /// The browser follows the job: the chosen item's project folder in the first pane and its renders in the second
     /// (each the item itself when it has none) - or, with nothing chosen, the section's folder.
@@ -640,7 +643,7 @@ impl Ui {
         self.dialog = Some((d, Asked::AddItem(dir))); self.dialog_preview();
     }
     /// A link of a Links cell (row 584): an address of the web goes to the system; one of the application's own is gone to here.
-    fn open_link(&mut self, link: &str) { if crate::weblink::own(link) { self.open_text(link); } else { crate::sysopen::open_url(link); } }
+    fn open_link(&mut self, link: &str) { if crate::db::is_union(link) { self.open_text(link); } else if crate::weblink::own(link) { self.ask(link); } else { crate::sysopen::open_url(link); } }
     /// "New UFB Folder" (row 590, 1.4.2's): a label; the folder is `<YYMMDD><letter>_<label>`.
     fn ask_new_dated(&mut self) {
         use min_ui::{dialog::Dialog, text_button::Variant};
@@ -1006,7 +1009,9 @@ impl Ui {
             any = true;
             match m {
                 Msg::Places { volumes, root } => { self.volumes = volumes; self.root = root; self.crumbs_for = None; }
-                Msg::Checked { req, path, dir, file } => if self.check == Some(req) { self.check = None; if dir { self.leave_path(); self.go(path); } else if file { self.leave_path(); self.go_file(path); } else { self.path_error = Some(("No such folder".into(), Instant::now())); self.field.error = true; } },
+                Msg::Checked { req, path, dir, file } => if self.looking == Some(req) { self.looking = None;
+                    if dir { self.open_apart(path, None); } else if let Some((up, name)) = path.parent().zip(path.file_name()).filter(|_| file) { self.open_apart(up.to_path_buf(), Some(name.to_string_lossy().into_owned())); }
+                    else { self.toast.show(&format!("Not found: {}", path.display()), min_ui::toast::ToastKind::Negative, Instant::now()); } } else if self.check == Some(req) { self.check = None; if dir { self.leave_path(); self.go(path); } else if file { self.leave_path(); self.go_file(path); } else { self.path_error = Some(("No such folder".into(), Instant::now())); self.field.error = true; } },
                 Msg::Icon => { self.icons.poll(); self.thumbs.poll(); self.lightbox.poll(); }
                 Msg::Op(rep) => self.on_report(&rep),
                 Msg::Ask(q) => if q.origin == self.id { self.asks.push_back(q); },
@@ -1521,9 +1526,19 @@ impl Ui {
         if self.job.is_some() || self.tracker.is_some() { let inside = !self.blank() && self.pane().root.clone().is_some_and(|r| path.starts_with(&r)); if !inside { self.new_tab(path); return } }
         let port = self.port.clone(); self.pane().go(&port, path);
     }
+    fn second_start(&self) -> PathBuf { places::second_folder(self.panes[0].path(), &crate::settings::with(|s| s.string("window/second_folder")), &places::home()) }
+    fn push_second(&mut self, path: PathBuf) { let mut p = Pane::new(path.clone(), &self.port); seed(&mut p, crate::prefs::view()); p.set_hidden(self.hidden); p.set_folders_first(self.folders_first); p.given = Some(path); self.panes.push(p); }
+    /// The folder the user went to in a browser view's second pane is kept: the next second pane starts there (row 668).
+    fn note_second(&mut self) {
+        if !self.two || self.job.is_some() || self.tracker.is_some() { return }
+        if let Some(p) = self.panes.get_mut(1).filter(|p| p.root.is_none() && p.given.as_deref() != Some(p.path())) { let now = p.path().to_path_buf(); p.given = Some(now.clone()); crate::settings::with(|s| s.set_str("window/second_folder", &now.to_string_lossy())); }
+    }
     fn set_two(&mut self, on: bool) {
-        self.two = on;
-        if on && self.panes.len() < 2 { let path = self.panes[0].path().to_path_buf(); let mut p = Pane::new(path, &self.port); seed(&mut p, crate::prefs::view()); p.set_hidden(self.hidden); p.set_folders_first(self.folders_first); self.panes.push(p); }
+        let shown = std::mem::replace(&mut self.two, on); let browser = self.job.is_none() && self.tracker.is_none();
+        // a second pane never opens on the folder beside it (row 668): where the user last had one, else Home. One that was
+        // open before in this tab is where it was left - unless the first has gone there meanwhile. (A job's has its own place.)
+        if on && self.panes.len() < 2 { let path = if browser { self.second_start() } else { self.panes[0].path().to_path_buf() }; self.push_second(path); }
+        else if on && !shown && browser && self.panes[1].shows(self.panes[0].path()) { let (path, port) = (self.second_start(), self.port.clone()); self.panes[1].given = Some(path.clone()); self.panes[1].go(&port, path); }
         if !on { self.active = 0; }
         // (in a job the second pane shows the chosen item's renders; the first stays where it is)
         if on { self.job_follow(false, true); }
@@ -1533,7 +1548,32 @@ impl Ui {
         self.field.set_text(&text); self.field.focused = true; self.field.error = false; self.field.select_all(&mut self.fonts); self.search.focused = false; self.focus = Focus::Path; self.path_error = None;
     }
     fn leave_path(&mut self) { if self.focus == Focus::Path { self.focus = Focus::Pane; } self.field.focused = false; self.field.error = false; self.path_error = None; self.check = None; }
-    /// A path or a link is opened as if it were typed into the path bar (a second launch handed it over, row 519).
+    /// A link pressed elsewhere, or a path the system or a second launch handed over (rows 519, 668): opened in a tab of its
+    /// own, never over the folder in view. It waits while a card or a question is open in the window.
+    pub fn ask(&mut self, text: &str) { self.asked.push_back(text.trim().to_string()); self.next_asked(); }
+    fn next_asked(&mut self) {
+        if self.looking.is_some() || self.asked.is_empty() || self.prefs.is_some() || self.dialog.is_some() || self.note.is_some() || self.coledit.is_some() { return }
+        let Some(text) = self.asked.pop_front() else { return };
+        let path = if crate::weblink::own(&text) { crate::db::from_link(&text) } else { Some(crate::db::translate(&text).unwrap_or_else(|| PathBuf::from(&text))) };
+        // whether it is there, and a folder or a file, is asked off this thread; the answer opens the tab or says what is wrong
+        match path { Some(p) => { let req = lister::next_req(); self.looking = Some(req); lister::check(&self.port, req, p); } None => self.toast.show("That link leads nowhere on this machine.", min_ui::toast::ToastKind::Negative, Instant::now()) }
+    }
+    /// The tab that shows this folder in a browser view, and which of its panes does: the one in front first.
+    fn tab_showing(&self, dir: &Path) -> Option<(usize, usize)> {
+        let live = |panes: &[Pane], two: bool| panes.iter().take(if two { 2 } else { 1 }).position(|p| p.shows(dir));
+        if self.job.is_none() && self.tracker.is_none() { if let Some(k) = live(&self.panes, self.two) { return Some((self.tab, k)) } }
+        self.tabs.iter().enumerate().filter(|(i, _)| *i != self.tab).find_map(|(i, t)| match &t.pending {
+            // (a tab not looked at since the start is what the session says of it)
+            Some(v) => { if v["job"].as_str().is_some_and(|j| !j.is_empty()) || v["all"].as_bool() == Some(true) || v["tracker"].as_bool() == Some(true) { return None }
+                v["panes"].as_array()?.iter().take(if v["two"].as_bool() == Some(true) { 2 } else { 1 }).position(|p| p.as_str().is_some_and(|p| places::same_folder(Path::new(p), dir))).map(|k| (i, k)) }
+            None => if t.job.is_some() || t.tracker.is_some() { None } else { live(&t.panes, t.two).map(|k| (i, k)) } })
+    }
+    /// A folder in a tab of its own - the one that shows it already, else a new one with one pane -, a file of it chosen.
+    fn open_apart(&mut self, dir: PathBuf, name: Option<String>) {
+        match self.tab_showing(&dir) { Some((i, k)) => { if i == self.tab { self.leave_tab(); } else { self.show_tab(i); } self.active = k.min(self.shown() - 1); } None => self.new_tab(dir.clone()) }
+        if let Some(name) = name { let port = self.port.clone(); self.pane().go_select(&port, dir, name); }
+    }
+    /// A path or a link is opened as if it were typed into the path bar.
     pub fn open_text(&mut self, text: &str) { if self.prefs.is_some() || self.dialog.is_some() { return } if self.lightbox.is_open() { self.close_lightbox(); } self.edit_path(); self.field.set_text(text); self.submit_path(); }
     fn submit_path(&mut self) {
         let current = self.here();
@@ -1579,9 +1619,9 @@ impl Ui {
             Cmd::Trash => { let paths = self.chosen_paths(); if !paths.is_empty() { crate::ops::submit(self.id, crate::ops::Op::Trash { paths }); } }
             Cmd::DeleteNow => { let paths = self.chosen_paths(); self.ask_delete(paths, false); }
             Cmd::Undo => crate::ops::submit(self.id, crate::ops::Op::Undo), Cmd::Redo => crate::ops::submit(self.id, crate::ops::Op::Redo),
-            Cmd::NewWindow => { let p = self.here(); self.out.push(Out::NewWindow(p)); }
+            Cmd::NewWindow => { let p = self.here(); self.out.push(Out::NewWindow(p, crate::prefs::second_pane())); }
             // tabs (row 480): a new one shows the folder of the one in front; closing the last closes the window
-            Cmd::NewTab => { let p = self.here(); self.new_tab(p); }
+            Cmd::NewTab => { let p = self.here(); self.new_tab(p); if crate::prefs::second_pane() { self.set_two(true); self.active = 0; } }
             Cmd::CloseTab => self.close_tab(self.tab),
             Cmd::NextTab | Cmd::PrevTab => { let n = self.tabs.len(); if n > 1 { self.show_tab((self.tab + if c == Cmd::NextTab { 1 } else { n - 1 }) % n); } }
             Cmd::NewJob => self.ask_new_job(),
@@ -1741,7 +1781,7 @@ impl Ui {
             SUBSCRIBE => self.subscribe(folder, true), UNSUBSCRIBE => self.subscribe(folder, false),
             id if (COLUMN + 1..COLUMN + 4).contains(&id) => { if let Some(i) = pane.filter(|i| *i < self.shown()) { self.active = i; } self.toggle_column((id - COLUMN) as usize); }
             id if (SORT..SORT + 4).contains(&id) => { if let Some(i) = pane.filter(|i| *i < self.shown()) { self.active = i; } self.command(Cmd::Sort((id - SORT) as u8)); }
-            NEW_WINDOW => self.out.push(Out::NewWindow(folder)),
+            NEW_WINDOW => self.out.push(Out::NewWindow(folder, false)),
             crate::ctxmenu::EXTRACT | crate::ctxmenu::COMPRESS | crate::ctxmenu::TRANSCODE => if let Some(i) = pane.filter(|i| *i < self.shown()) { self.active = i; match id { crate::ctxmenu::EXTRACT => self.extract_chosen(), crate::ctxmenu::COMPRESS => self.compress_chosen(), _ => self.transcode_chosen() } },
             crate::ctxmenu::FAV_ADD => { if crate::places::add_favorite(&folder, "") { self.reload_favorites(); } }
             crate::ctxmenu::FAV_REMOVE => { if crate::places::remove_favorite(&folder) { self.reload_favorites(); } }
@@ -2090,6 +2130,9 @@ impl Ui {
             "menu" => if let (Some(mb), Some(ch)) = (self.menubar.as_mut(), arg.chars().next()) { mb.bar.key(&min_ui::BarKey::Alt(ch.to_ascii_lowercase()), &mut self.fonts); },
             "newwindow" => self.command(Cmd::NewWindow),
             // tabs: `newtab[:<path>]` `tabshow:<n>` `tabclose:<n>` `tabnext` `tabprev` `tabs` (says them; the one in front is starred)
+            "asklink" => self.ask(arg),
+            // the folders of the panes shown in the tab in front, and the one a second pane would start in
+            "panes" => eprintln!("UFB_DEMO: panes: {} (active {}); a second would start in {}", self.panes.iter().take(self.shown()).map(|p| p.path().display().to_string()).collect::<Vec<_>>().join(" | "), self.active, self.second_start().display()),
             "newtab" => if arg.is_empty() { self.command(Cmd::NewTab) } else { self.new_tab(PathBuf::from(arg)) },
             "tabshow" => if let Some(n) = num(arg) { self.show_tab(n); }, "tabclose" => if let Some(n) = num(arg) { self.close_tab(n); }, "tabnext" => self.command(Cmd::NextTab), "tabprev" => self.command(Cmd::PrevTab),
             // the project side: `jobs` (says the sidebar's) `job:<n>` (opens the n-th) `section:<name>` `item:<n>` `items` (says them)
@@ -2266,7 +2309,7 @@ impl Ui {
             other => eprintln!("UFB_DEMO: unknown step {other:?}"),
         }
     }
-    fn busy(&self) -> bool { self.panes.iter().take(self.shown()).any(|p| p.loading()) || self.check.is_some() || self.making || !self.share_busy.is_empty() || self.job.as_ref().is_some_and(|j| j.loading) }
+    fn busy(&self) -> bool { self.panes.iter().take(self.shown()).any(|p| p.loading()) || self.check.is_some() || self.looking.is_some() || self.making || !self.share_busy.is_empty() || self.job.as_ref().is_some_and(|j| j.loading) }
     fn run_demo(&mut self) {
         while !self.demo.is_empty() {
             if self.busy() { return }
@@ -2313,7 +2356,7 @@ impl Ui {
         // a view changed in a folder is that folder's from now on (row 526)
         for p in self.panes.iter_mut() { p.keep_view(); }
         let s = self.scale(); let size = self.window.surface_size(); let (w, h) = (size.width as f64, size.height as f64); if w < 1.0 || h < 1.0 { return }
-        self.poll(); self.run_demo();
+        self.poll(); self.next_asked(); self.note_second(); self.run_demo();
         // Windows: the window follows its screen (row 602) - on one that shows HDR, white is the system's SDR white and
         // not scRGB's 80 nits (the owner, 2026-11-23: UFB "was dim yesterday on an HDR screen"); looked at every 2 s
         if cfg!(windows) && self.screen_checked.is_none_or(|t| t.elapsed().as_secs_f32() >= 2.0) {
@@ -2576,8 +2619,8 @@ impl Ui {
         };
         for (i, (rows, empty)) in lists.iter().enumerate() {
             let open = self.sections[i].expanded; let body_h = if !open { 0.0 } else if rows.is_empty() { row_h } else { rows.len() as f64 * row_h } + if open { 6.0 * s } else { 0.0 };
-            // (the tile behind a section, as in the family's rail - a step lighter than the sidebar it lies on, as layer 2 is over layer 1)
-            if body_h + head_h2 > 0.0 { paint::rounded(scene, Rect::new(x0, y, x1, y + head_h2 + body_h), t::CORNER_RADIUS_500 as f64 * s, TILE); }
+            // (the tile behind a section: the ground of the strip of tabs, darker than the sidebar it lies on - row 668; a lighter one until then)
+            if body_h + head_h2 > 0.0 { paint::rounded(scene, Rect::new(x0, y, x1, y + head_h2 + body_h), t::CORNER_RADIUS_500 as f64 * s, t::BACKGROUND_LAYER_2_COLOR); }
             self.sections[i].rect = Rect::new(x0, y, x1, y + head_h2); self.sections[i].paint(scene, fonts, s, now, i == 0);
             // (the shares' header carries the plus)
             if i == 1 { let sb = t::ACTION_BUTTON_HEIGHT_S as f64 * s; self.share_add.rect = Rect::new(x1 - 8.0 * s - sb, y + (head_h2 - sb) / 2.0, x1 - 8.0 * s, y + (head_h2 + sb) / 2.0); self.share_add.corners = Corners::all(t::ACTION_BUTTON_CORNER_RADIUS_S as f64 * s); self.share_add.paint(scene, fonts, s, now); }

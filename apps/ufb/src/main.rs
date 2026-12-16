@@ -111,6 +111,9 @@ fn main() {
     // ... else what the Sync entry of the sidebar saved (row 499)
     else { let (on, farm, node, leader, only) = settings::with(|s| (s.bool("sync/on"), s.string("sync/farm"), s.string("sync/node"), s.string("sync/leader"), s.string("sync/only")));
         if on && !farm.trim().is_empty() { mesh::start_with(std::path::Path::new(farm.trim()), &node, &leader, (!only.trim().is_empty()).then(|| std::path::Path::new(only.trim()))); } }
+    // what this start was asked to open is opened as a second launch's is (row 668): in a tab of its own, once the window
+    // has come back with the tabs it had. (A scripted look has no such memory: it starts in the folder, below.)
+    let folder = match folder.to_str().filter(|_| shell::remembers() && shell::ASKED.swap(false, std::sync::atomic::Ordering::Relaxed)) { Some(text) => { instance::ask(text.to_string()); places::home() } None => folder };
     // a link as the folder to start in: where it leads on this machine (a file: its folder), else the home folder
     // (a `union:` link handed over at the start is shown in the file manager; the window opens on the home folder)
     if let Some(p) = folder.to_str().filter(|t| db::is_union(t)).and_then(db::from_link) { if p.exists() { sysopen::reveal(&[p]); } }

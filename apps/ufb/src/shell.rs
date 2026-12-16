@@ -47,7 +47,7 @@ fn wanted_size() -> (f64, f64) {
     std::env::var("UFB_SIZE").ok().and_then(read).or_else(|| remembers().then(|| read(crate::settings::with(|s| s.string("window/size")))).flatten()).unwrap_or((1280.0, 800.0))
 }
 /// A scripted look neither reads nor writes the window's memory: its pictures are of the size it asked for.
-fn remembers() -> bool { std::env::var_os("UFB_DEMO").is_none() && std::env::var_os("UFB_SHOT").is_none() && std::env::var_os("UFB_SIZE").is_none() }
+pub fn remembers() -> bool { std::env::var_os("UFB_DEMO").is_none() && std::env::var_os("UFB_SHOT").is_none() && std::env::var_os("UFB_SIZE").is_none() }
 /// The window's size is kept as it is now (when it loses the keys, when it closes, when the application ends): a window
 /// that fills the screen keeps the size it had before, and that it filled it.
 /// The command line named a folder to open: that is shown, not what the last window showed.
@@ -100,7 +100,8 @@ impl App {
             if before != shared.borrow().hover { let id = window.id(); let ui = OWN_DRAG.with(|d| d.borrow().iter().find(|(w, _)| *w == id).map(|(_, u)| *u)); if let Some(ui) = ui { unsafe { (*ui).redraw(); } } }
             op })
     }
-    fn open(&mut self, el: &dyn ActiveEventLoop, path: PathBuf) {
+    /// `two`: the window starts with its second pane.
+    fn open(&mut self, el: &dyn ActiveEventLoop, path: PathBuf, two: bool) {
         if std::env::var_os("UFB_DEMO").is_some() { eprintln!("UFB_DEMO: a window on {}", path.display()); }
         let (w, h) = wanted_size();
         #[allow(unused_mut)] let mut attrs = WindowAttributes::default().with_title("UFB").with_surface_size(winit::dpi::LogicalSize::new(w, h)).with_maximized(remembers() && crate::settings::with(|s| s.bool("window/maximized"))).with_min_surface_size(winit::dpi::LogicalSize::new(480.0, 320.0));
@@ -124,7 +125,7 @@ impl App {
         let Ok(window) = el.create_window(attrs) else { eprintln!("UFB: no window could be made"); return }; let window: Arc<Box<dyn Window>> = Arc::new(window);
         // one channel a window: its workers send into it and wake the loop
         let (tx, rx) = channel(); let proxy = self.proxy.clone(); let port = Port { tx, wake: Arc::new(move || proxy.wake_up()) };
-        let Some(mut ui) = Ui::new(window.clone(), port, rx, path, self.favorites.clone()) else { eprintln!("UFB: the window's content could not be set up (no renderer)"); return };
+        let Some(mut ui) = Ui::new(window.clone(), port, rx, path, two, self.favorites.clone()) else { eprintln!("UFB: the window's content could not be set up (no renderer)"); return };
         // the window takes drops of files; files promised by another application are received in a folder of our own first
         static WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         if let Err(why) = min_dnd::attach(&**window, WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed), &crate::dnd::staging(), Self::sink(&ui, &window, &self.proxy)) { eprintln!("UFB: this window takes no drops: {why}"); }
@@ -158,7 +159,28 @@ impl App {
     /// The tray's status line follows sync (set when it changes).
     fn tray_refresh(&mut self) { if self.tray.is_none() { return } let says = format!("Sync: {}", crate::ui::Ui::sync_words()); if says != self.tray_says { if let Some(s) = &self.tray_status { s.set_text(&says); } if let Some(t) = &self.tray { let _ = t.set_tooltip(Some(format!("UFB - {says}"))); } self.tray_says = says; } }
     /// A window from the tray: the one in front is brought forward, or a new one is opened.
-    fn tray_open(&mut self, el: &dyn ActiveEventLoop) { match self.focused.and_then(|id| self.windows.get(&id)).or_else(|| self.windows.values().next()) { Some(w) => { w.window.set_minimized(false); w.window.focus_window(); } None => { let home = self.home.clone(); self.open(el, home); self.restore(); } } }
+    fn tray_open(&mut self, el: &dyn ActiveEventLoop) -> Option<WindowId> {
+        let front = self.focused.filter(|id| self.windows.contains_key(id)).or_else(|| self.windows.keys().next().copied());
+        match front.and_then(|id| self.windows.get(&id)) { Some(w) => { w.window.set_minimized(false); w.window.focus_window(); front } None => { self.open_first(el); self.focused } }
+    }
+    /// The only window: on Home, then as the last one was left.
+    fn open_first(&mut self, el: &dyn ActiveEventLoop) {
+        let comes_back = remembers() && !crate::settings::with(|s| s.string("session/tabs")).is_empty();
+        let home = self.home.clone(); self.open(el, home, !comes_back && crate::prefs::second_pane()); self.restore();
+    }
+    /// What a second launch, the system or this start's command line asks to open (rows 519, 668): a window comes forward
+    /// (one is opened when none is), and a folder or a `ufb:` link is opened there in a tab of its own - a `union:` link is
+    /// shown in the file manager instead.
+    fn take_asked(&mut self, el: &dyn ActiveEventLoop) {
+        for asked in crate::instance::take() {
+            eprintln!("UFB: asked to open {}", if asked.is_empty() { "a window" } else { asked.as_str() });
+            // (the test package's own scheme reads as the application's: `ufbtest:` is `ufb:`)
+            let asked = match asked.strip_prefix("ufbtest:") { Some(rest) => format!("ufb:{rest}"), None => asked };
+            if crate::db::is_union(&asked) { if let Some(p) = crate::db::from_link(&asked) { if p.exists() { crate::sysopen::reveal(&[p]); } } continue }
+            let id = self.tray_open(el);
+            if !asked.is_empty() { if let Some(w) = id.and_then(|id| self.windows.get_mut(&id)) { w.ui.ask(&asked); w.window.request_redraw(); } }
+        }
+    }
     /// The only window, just made, shows what the last one showed.
     fn restore(&mut self) { if !remembers() || self.windows.len() != 1 { return } let text = crate::settings::with(|s| s.string("session/tabs")); if let Some(w) = self.windows.values_mut().next() { w.ui.restore(&text); w.window.request_redraw(); } }
     fn settle(&mut self, el: &dyn ActiveEventLoop) {
@@ -166,7 +188,7 @@ impl App {
         if CLOSE_NOW.swap(false, std::sync::atomic::Ordering::Relaxed) { for w in self.windows.values_mut() { w.ui.out.push(Out::Close); } }
         for (id, w) in self.windows.iter_mut() { for o in w.ui.out.drain(..) { asks.push((*id, o)); } done |= w.ui.done; }
         for (id, o) in asks { match o {
-            Out::NewWindow(path) => self.open(el, path),
+            Out::NewWindow(path, two) => self.open(el, path, two),
             // (the drag-and-drop layer lets go of the window first: what it keeps must not outlive it)
             Out::Close => { if let Some(w) = self.windows.remove(&id) { remember_win(&w); min_dnd::detach(&**w.window);
                     // (a check without a hand, `UFB_CLOSE_AFTER`: who else still holds the window - anyone, and it stays on the screen)
@@ -253,10 +275,11 @@ impl ApplicationHandler for App {
     fn can_create_surfaces(&mut self, el: &dyn ActiveEventLoop) {
         if !self.windows.is_empty() { return }
         #[cfg(target_os = "macos")] if self.menu.is_none() && !crate::menu::InWindowMenu::wanted() { let m = crate::menu::AppMenu::new(); m.menu.init_for_nsapp(); self.menu = Some(m); }
-        if let Some(path) = self.first.take() { self.open(el, path); if !ASKED.load(std::sync::atomic::Ordering::Relaxed) { self.restore(); } }
+        if let Some(path) = self.first.take() { if remembers() && !ASKED.load(std::sync::atomic::Ordering::Relaxed) { self.open_first(el); } else { self.open(el, path, crate::prefs::second_pane()); } }
         if self.windows.is_empty() { el.exit(); } else { self.make_tray();
             // the release's updater (macOS; row 536): started once the first window is there - not in a scripted look
-            #[cfg(target_os = "macos")] if crate::identity::kind() == crate::identity::Kind::Release && std::env::var_os("UFB_DEMO").is_none() && std::env::var_os("UFB_SHOT").is_none() { crate::sparkle::start(); } }
+            #[cfg(target_os = "macos")] if crate::identity::kind() == crate::identity::Kind::Release && std::env::var_os("UFB_DEMO").is_none() && std::env::var_os("UFB_SHOT").is_none() { crate::sparkle::start(); }
+            self.take_asked(el); }
     }
     fn window_event(&mut self, el: &dyn ActiveEventLoop, id: WindowId, e: WindowEvent) {
         if let WindowEvent::KeyboardInput { event, .. } = &e { if self.menu_bar_takes(id, event) { self.settle(el); return } }
@@ -315,19 +338,11 @@ impl ApplicationHandler for App {
     fn proxy_wake_up(&mut self, el: &dyn ActiveEventLoop) {
         // the menu bar's rows go to the window in front
         // the tray: its icon pressed (Windows), a row of its menu
-        if TRAY_CLICKED.swap(false, std::sync::atomic::Ordering::Relaxed) { self.tray_open(el); }
-        // a second launch handed something over (row 519): a window comes forward (one is opened when none is), and what
-        // was asked for is opened in it - a `union:` link is shown in the file manager instead, as at a start
-        for asked in crate::instance::take() {
-            eprintln!("UFB: a second launch asked for {}", if asked.is_empty() { "a window" } else { asked.as_str() });
-            // (the test package's own scheme reads as the application's: `ufbtest:` is `ufb:`)
-            let asked = match asked.strip_prefix("ufbtest:") { Some(rest) => format!("ufb:{rest}"), None => asked };
-            if crate::db::is_union(&asked) { if let Some(p) = crate::db::from_link(&asked) { if p.exists() { crate::sysopen::reveal(&[p]); } } continue }
-            self.tray_open(el);
-            if !asked.is_empty() { if let Some(w) = self.focused.and_then(|id| self.windows.get_mut(&id)).or(None) { w.ui.open_text(&asked); w.window.request_redraw(); } }
-        }
+        if TRAY_CLICKED.swap(false, std::sync::atomic::Ordering::Relaxed) { let _ = self.tray_open(el); }
+        // (not before the first window is there: what came earlier waits for it, `can_create_surfaces`)
+        if self.first.is_none() { self.take_asked(el); }
         { let mut events = MENU_EVENTS.lock().unwrap(); let (tray, rest): (Vec<muda::MenuEvent>, Vec<muda::MenuEvent>) = std::mem::take(&mut *events).into_iter().partition(|e| e.id.0.starts_with("tray-")); *events = rest; drop(events);
-            for ev in tray { match ev.id.0.as_str() { "tray-open" => self.tray_open(el), "tray-quit" => {
+            for ev in tray { match ev.id.0.as_str() { "tray-open" => { let _ = self.tray_open(el); } "tray-quit" => {
                 // with tasks running it is asked first: in a window when there is one, by the system's own box when none is open
                 if crate::tasks::busy() { match self.focused.filter(|id| self.windows.contains_key(id)).or_else(|| self.windows.keys().next().copied()) {
                     Some(id) => { let w = self.windows.get_mut(&id).unwrap(); w.window.set_minimized(false); w.window.focus_window(); w.ui.ask_quit(); w.window.request_redraw(); continue }
@@ -335,7 +350,7 @@ impl ApplicationHandler for App {
                 self.windows.clear(); crate::ops::shutdown(); el.exit(); return } _ => {} } } }
         #[cfg(not(target_os = "macos"))] MENU_EVENTS.lock().unwrap().clear();
         #[cfg(target_os = "macos")] { let events: Vec<muda::MenuEvent> = std::mem::take(&mut *MENU_EVENTS.lock().unwrap());
-            for ev in events { if self.windows.is_empty() && Cmd::from_id(&ev.id.0) == Some(Cmd::NewWindow) { let home = self.home.clone(); self.open(el, home); continue } if let (Some(c), Some(w)) = (Cmd::from_id(&ev.id.0), self.focused.and_then(|id| self.windows.get_mut(&id)).or(None)) { w.ui.command(c); w.window.request_redraw(); } else if Cmd::from_id(&ev.id.0) == Some(Cmd::Quit) { if crate::tasks::busy() && !quit_anyway() { continue } self.windows.clear(); crate::ops::shutdown(); el.exit(); return } } }
+            for ev in events { if self.windows.is_empty() && Cmd::from_id(&ev.id.0) == Some(Cmd::NewWindow) { let home = self.home.clone(); self.open(el, home, crate::prefs::second_pane()); continue } if let (Some(c), Some(w)) = (Cmd::from_id(&ev.id.0), self.focused.and_then(|id| self.windows.get_mut(&id)).or(None)) { w.ui.command(c); w.window.request_redraw(); } else if Cmd::from_id(&ev.id.0) == Some(Cmd::Quit) { if crate::tasks::busy() && !quit_anyway() { continue } self.windows.clear(); crate::ops::shutdown(); el.exit(); return } } }
         // a row of ours chosen in a context menu goes to the window the menu was for
         for (id, row) in crate::ctxmenu::take() { if let Some(w) = self.windows.get_mut(&id) { w.ui.menu_chosen(row); w.window.request_redraw(); } }
         // what the workers sent: every window takes its own and draws again

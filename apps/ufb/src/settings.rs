@@ -34,6 +34,8 @@ static SCHEMA: Schema = Schema { keys: &[
     Key::str("window/size", ""), Key::bool("window/maximized", false),
     // what the last window showed (row 661): its tabs, each one's job or folders, one pane or two
     Key::str("session/tabs", ""),
+    // the folder the user last went to in a browser view's second pane (row 668): where the next second pane starts
+    Key::str("window/second_folder", ""),
     Key::float("window/sidebar", 0.0, 0.0, 4000.0), Key::float("window/split", 0.5, 0.15, 0.85), Key::float("window/job_split", 0.5, 0.15, 0.85), Key::float("window/job_list", 0.0, 0.0, 4000.0),
     // the move from 1.4.x was made (row 532): when, in seconds since 1970; empty: not yet
     Key::str("migrate/from_1_4", ""),
