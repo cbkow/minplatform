@@ -1,5 +1,8 @@
 # minplatform — working notes for Claude
 
+- **UFB 2.1.2 is RELEASED on macOS and PACKED for the Store (2026-12-16, tag `ufb-v2.1.2` at `1f889b1`, rows 668-669; it
+  takes 2.1.1's place in the Store; copies in `~/Desktop/UFB 2.1.2 release`):** a link opens in a tab of its own with one
+  pane, a second pane never starts on the folder beside it, the sidebar's sections are the tab strip's grey.
 - **State (2026-12-16): QCView 3.0.9 is RELEASED on macOS and SUBMITTED to the Store by the owner (tag `v3.0.9` at
   `3748fa5`, rows 665-666; copies in `~/Desktop/QCView 3.0.9 release`).** One change: colours outside
   Rec.709 reach the screen (extended linear sRGB / scRGB, as negative components) and the PQ / HLG outputs; stage 3 and
