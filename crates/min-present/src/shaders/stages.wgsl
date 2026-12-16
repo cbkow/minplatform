@@ -96,6 +96,13 @@ fn viewer_aids(lin: vec3<f32>) -> vec3<f32> {
   return c;
 }
 fn alpha_view() -> bool { return u.aids.w > 0.5 && u.aids.z > 3.5 && u.aids.z < 4.5; }
+// What the extended-linear surface may be handed (row 665): a NEGATIVE component is a colour outside Rec.709 (P3, Rec.2020) and
+// is kept - the OS maps it to the panel. Only NaN goes to black (read from the bits: fast maths may drop a `x != x`) and
+// minus infinity to the half float's end, since neither may reach the compositor.
+fn extended(c: vec3<f32>) -> vec3<f32> {
+  let nan = (bitcast<vec3<u32>>(c) & vec3<u32>(0x7fffffffu)) > vec3<u32>(0x7f800000u);
+  return max(select(c, vec3(0.0), nan), vec3(-65504.0));
+}
 // Stage 3 — the display transform. 0 EDR linear · 2 PQ encode · 3 SDR linear clipped (sRGB surface) · 4 SDR sRGB-encoded.
 fn stage3(lin_in: vec3<f32>, mode: f32, white: f32) -> vec4<f32> {
   var lin = viewer_aids(lin_in);
@@ -104,7 +111,7 @@ fn stage3(lin_in: vec3<f32>, mode: f32, white: f32) -> vec4<f32> {
   // surface otherwise gets). Black and white stay; shadows and midtones lift. Only the SDR range moves.
   if (u.pad1.y > 0.5 && (mode < 0.5 || mode > 2.5)) { let c = clamp(lin, vec3(0.0), vec3(1.0)); lin = srgb_eotf(pow(c, vec3(1.0 / 2.4))) + (lin - c); }
   // the extended-linear surface: on Windows scRGB 1.0 is 80 nits, so SDR white (1.0 here) is lifted to the user's SDR brightness
-  if (mode < 0.5) { return vec4(max(lin, vec3(0.0)) * select(1.0, u.pad1.x, u.pad1.x > 0.0), 1.0); }
+  if (mode < 0.5) { return vec4(extended(lin) * select(1.0, u.pad1.x, u.pad1.x > 0.0), 1.0); }
   if (mode < 2.5) { return vec4(pq_oetf(max(lin, vec3(0.0)) * white), 1.0); }
   if (mode < 3.5) { return vec4(clamp(lin, vec3(0.0), vec3(1.0)), 1.0); }
   return vec4(srgb_oetf(clamp(lin, vec3(0.0), vec3(1.0))), 1.0);
@@ -112,7 +119,11 @@ fn stage3(lin_in: vec3<f32>, mode: f32, white: f32) -> vec4<f32> {
 // Stage 1's tail: encoded passthrough (mode 1, unclamped) or stages 1b + 3.
 fn finish(rgb: vec3<f32>) -> vec4<f32> {
   if (u.out_mode > 0.5 && u.out_mode < 1.5) { return vec4(rgb, 1.0); }
-  return stage3(to_709(eotf(rgb, u.src_transfer, u.white), u.src_primaries), u.out_mode, u.white);
+  var lin = eotf(rgb, u.src_transfer, u.white);
+  // An ENCODED source has no colour outside its own primaries: a code below 0 (video's chroma overshoot) is held at 0 THERE,
+  // before the matrix - after it a negative is a real colour (row 665). Linear sources (EXR, raw) keep theirs.
+  if (u.src_transfer < 3.5) { lin = max(lin, vec3(0.0)); }
+  return stage3(to_709(lin, u.src_primaries), u.out_mode, u.white);
 }
 struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 // The picture as a QUAD (two triangles, 6 vertices), not the fullscreen triangle: once the fit scales the triangle

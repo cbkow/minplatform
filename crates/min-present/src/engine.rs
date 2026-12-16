@@ -818,7 +818,8 @@ impl Engine {
         (self.viewport, self.content, self.out_gain, self.aids, self.scope_view) = saved; self.place = place; self.write_uniforms();
         if px.is_empty() { return Err(Error::NoFormat) }
         // the RGB is premultiplied (= over black); the alpha beside it
-        Ok((px.chunks(4).flat_map(|c| [c[0], c[1], c[2]]).collect(), px.chunks(4).map(|c| c[3].clamp(0.0, 1.0)).collect(), w, h))
+        // a capture is for an sRGB file: what lies outside Rec.709 (negative, row 665) is held at 0 here, as the screen pass did
+        Ok((px.chunks(4).flat_map(|c| [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)]).collect(), px.chunks(4).map(|c| c[3].clamp(0.0, 1.0)).collect(), w, h))
     }
     /// A DUAL capture (canon row 216: "dual captures at source resolution"): Single = A's capture; side by side = both native
     /// pictures next to each other (each centred vertically on black); split wipe / difference = ONE picture at A's display
@@ -862,7 +863,7 @@ impl Engine {
                     d.encode(&mut enc, &view);
                     self.queue.submit([enc.finish()]);
                     let rgba = readback::read_rgba16f(&self.device, &self.queue, &tex, w, h);
-                    let px: Vec<f32> = rgba.chunks(4).flat_map(|c| [c[0], c[1], c[2]]).collect(); let alpha: Vec<f32> = rgba.chunks(4).map(|c| c[3].clamp(0.0, 1.0)).collect();
+                    let px: Vec<f32> = rgba.chunks(4).flat_map(|c| [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)]).collect(); let alpha: Vec<f32> = rgba.chunks(4).map(|c| c[3].clamp(0.0, 1.0)).collect();
                     let regions = if d.mode == CompareMode::Split {
                         let sx = ((d.seam.clamp(0.0, 1.0) * w as f32).round() as u32).min(w);
                         vec![region(&d.a, [0, 0, sx, h]), region(&d.b, [sx, 0, w - sx, h])]
@@ -1251,6 +1252,45 @@ mod tests {
         e.set_transfer_override(TransferChoice::Linear); let (linr, _, _) = e.snapshot(Snapshot::Display).unwrap();
         for x in (0..256).step_by(17) { assert!((linr[x * 4] - enc[x * 4]).abs() < 2e-3, "linear override at {x}: {} vs {}", linr[x * 4], enc[x * 4]); }
         e.set_transfer_override(TransferChoice::Auto); assert_eq!(e.transfer_override(), TransferChoice::Auto);
+    }
+
+    /// Row 665: a colour outside Rec.709 reaches the extended-linear surface as a negative component (the OS maps it to the
+    /// panel); an SDR capture holds it at 0; ordinary video's illegal codes make none; NaN goes to black.
+    #[test]
+    fn wide_gamut_reaches_the_surface_and_not_a_capture() {
+        let Ok(mut e) = Engine::headless(wgpu::TextureFormat::Rgba16Float) else { eprintln!("no GPU — skipped"); return };
+        e.set_display(DisplayMode { out: OutMode::Linear, white: 100.0 });
+        let solid = |c: [u8; 3], primaries: Primaries| { let p = |v: u8| Plane::owned(vec![v; 256 * 8], 8, 8, 256);
+            Frame { width: 8, height: 8, pixels: Pixels::Planar { planes: vec![p(c[1]), p(c[2]), p(c[0])], layout: PlanarLayout::Rgb { bytes_per_sample: 1, code_bits: 8, float: false, alpha: false, legal_expand: false } }, meta: ColorMeta { matrix: Matrix::Identity, range: Range::Full, transfer: Transfer::Srgb, primaries, bit_depth: 8, chroma: Chroma::Rgb, ..Default::default() } } };
+        for (prim, code, want) in [(Primaries::P3D65, [255, 0, 0], [1.2249f32, -0.0420, -0.0197]), (Primaries::P3D65, [0, 255, 0], [-0.2247, 1.0419, -0.0786]), (Primaries::Bt2020, [0, 255, 0], [-0.5876, 1.1329, -0.1006]), (Primaries::Bt709, [0, 255, 0], [0.0, 1.0, 0.0])] {
+            e.show(&solid(code, prim)).unwrap();
+            let px = e.render_offscreen(8, 8).unwrap(); let at = (4 * 8 + 4) * 4;
+            for c in 0..3 { assert!((px[at + c] - want[c]).abs() < 2e-3, "{prim:?} {code:?}: screen {:?}, wanted {want:?}", &px[at..at + 3]); }
+            assert!(e.capture(true).unwrap().0.iter().all(|v| *v >= 0.0), "a capture is for an sRGB file");
+        }
+        // illegal video codes: no luma with full chroma decodes far below 0 and stays inside Rec.709
+        let p = |v: u8| Plane::owned(vec![v; 256 * 8], 8, 8, 256);
+        e.show(&Frame { width: 8, height: 8, pixels: Pixels::Planar { planes: vec![p(60), p(240), p(16)], layout: PlanarLayout::Ycc { bytes_per_sample: 1, code_bits: 8, interleaved_chroma: false, alpha: false } }, meta: ColorMeta { bit_depth: 8, chroma: Chroma::C444, ..Default::default() } }).unwrap();
+        assert!(e.render_offscreen(8, 8).unwrap().iter().all(|v| *v >= 0.0), "Rec.709 video has no colour outside Rec.709");
+        // a linear half-float frame (EXR): its negative stays, its NaN is black
+        let f = |bits: u16| { let mut d = vec![0u8; 256 * 8]; for b in d.chunks_mut(2) { b.copy_from_slice(&bits.to_le_bytes()); } Plane::owned(d, 8, 8, 256) };
+        e.show(&Frame { width: 8, height: 8, pixels: Pixels::Planar { planes: vec![f(0x3c00), f(0x7e00), f(0xb400)], layout: PlanarLayout::Rgb { bytes_per_sample: 2, code_bits: 16, float: true, alpha: false, legal_expand: false } }, meta: ColorMeta { matrix: Matrix::Identity, range: Range::Full, transfer: Transfer::Linear, primaries: Primaries::Bt709, bit_depth: 16, chroma: Chroma::Rgb, ..Default::default() } }).unwrap();
+        let px = e.render_offscreen(8, 8).unwrap(); assert_eq!(px[(4 * 8 + 4) * 4..][..3], [-0.25, 1.0, 0.0]);
+    }
+    /// Row 665 on the wire: a P3 green goes out as P3 green (PQ, P3-D65 primaries), not as the Rec.709 green inside it.
+    #[test]
+    fn a_pq_output_carries_the_colours_outside_rec709() {
+        let Ok(mut e) = Engine::headless(wgpu::TextureFormat::Rgba16Float) else { eprintln!("no GPU — skipped"); return };
+        let p = |v: u8| Plane::owned(vec![v; 256 * 16], 16, 16, 256);
+        e.show(&Frame { width: 16, height: 16, pixels: Pixels::Planar { planes: vec![p(255), p(0), p(0)], layout: PlanarLayout::Rgb { bytes_per_sample: 1, code_bits: 8, float: false, alpha: false, legal_expand: false } }, meta: ColorMeta { matrix: Matrix::Identity, range: Range::Full, transfer: Transfer::Srgb, primaries: Primaries::P3D65, bit_depth: 8, chroma: Chroma::Rgb, ..Default::default() } }).unwrap();
+        let (canvas, _) = e.render_output_placed(64, 64, OutMode::Linear, 100.0).unwrap();
+        let mut w = crate::wire::WireEncoder::new(&e.device);
+        assert!(w.submit(&e.device, &e.queue, &canvas, None, crate::wire::WireFormat::Rgb10, crate::wire::WireEncoding::Pq { p3: true, white: 100.0 }, 1));
+        let mut got = None;
+        for _ in 0..200 { let _ = e.device.poll(wgpu::PollType::wait_indefinitely()); if w.take(&e.device, &mut |b, _, _, bpr, _, _| got = Some((b.to_vec(), bpr))) { break } }
+        let (b, bpr) = got.expect("a frame came back"); let o = (32 * bpr + 32 * 4) as usize;
+        let v = u32::from_le_bytes(b[o..o + 4].try_into().unwrap()); let (r, g, bl) = (v & 0x3ff, (v >> 10) & 0x3ff, (v >> 20) & 0x3ff);
+        assert!((g as i32 - 520).abs() <= 6 && r < 80 && bl < 80, "P3 green at 100 nits: {r} {g} {bl}");   // (80 = 0.1 nits: the matrices' rounding)
     }
 
     /// Row 223: a capture keeps the picture's own alpha (the transparent clear) — the opaque half 1, the transparent half 0 — and

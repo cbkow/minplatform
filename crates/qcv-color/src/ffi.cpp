@@ -11,6 +11,7 @@ struct McChain {
     int agx_on, agx_target; float agx_peak, agx_white_ev, agx_black_ev, agx_contrast, agx_toe, agx_shoulder, agx_hue_restore, agx_hdr_purity, agx_outset;
     int open_drt, look, tonescale, cwp; float cwp_limit; int surround; float peak_nits, grey_boost, hdr_purity, grey_nits;
 };
+// agx_on: bit 0 = AgX runs, bit 1 = the source is Rec.709 video (mc_is_709_video): the output is held at 0 and up. pad = the waveform's tap.
 struct McFlags { int knee_on, agx_on; float out_scale; int pad; };
 struct McGpu { drt::DrtParams in, out; drt::DrtAgxParams agx; McFlags flags; };
 
@@ -30,6 +31,10 @@ static_assert(sizeof(kTransferOrder) / sizeof(int) == DRT_OETF_COUNT - DRT_OETF_
 static_assert(sizeof(kGamutOrder) / sizeof(int) == DRT_IN_GAMUT_COUNT, "a gamut of the vendored core is not in QCView's list");
 int agx_target_gamut(int t) { switch (t) { case 0: return DRT_IN_REC2020; case 2: return DRT_IN_P3D65; default: return DRT_IN_REC709; } }
 }
+
+// A display-encoded Rec.709 source has no colour outside Rec.709; what comes out negative is its chroma overshoot. The screen
+// shows a negative as a colour outside Rec.709 since row 665, so these chains stop it here. Camera, linear and wider sources keep theirs.
+static bool mc_is_709_video(const drt::DrtParams &in) { return in.in_gamut == DRT_IN_REC709 && in.in_oetf >= DRT_OETF_REC1886 && in.in_oetf <= DRT_OETF_BT709_CAMERA; }
 
 extern "C" std::size_t mc_gpu_size() { return sizeof(McGpu); }
 extern "C" std::size_t mc_chain_size() { return sizeof(McChain); }
@@ -77,7 +82,7 @@ extern "C" void mc_resolve(const McChain *c, int capture, McGpu *g)
     g->out = out;
 
     g->flags.knee_on = c->knee_on ? 1 : 0;
-    g->flags.agx_on = agx_on ? 1 : 0;
+    g->flags.agx_on = (agx_on ? 1 : 0) | (mc_is_709_video(in) ? 2 : 0);
     // OpenDRT's linear hand-off puts its peak at 1.0 (ts_dsc = 100 / Lp): scale by peak / 100 so 1.0 = 100 nits;
     // un-tone-mapped and AgX already put 100 nits at 1.0 (QCView's edrLinear rule).
     g->flags.out_scale = (!capture && open_drt) ? s.tn_Lp / 100.0f : 1.0f;
@@ -89,8 +94,9 @@ extern "C" void mc_apply(const McGpu *g, float *rgb)
     drt::float3 c = drt::make_float3(rgb[0], rgb[1], rgb[2]);
     c = drt::drt_input_transform(g->in, c);
     if (g->flags.knee_on) c = drt::drt_knee(g->in, c);
-    if (g->flags.agx_on) c = drt::drt_agx(g->agx, c);
+    if (g->flags.agx_on & 1) c = drt::drt_agx(g->agx, c);
     c = drt::drt_transform(g->out, c);
+    if (g->flags.agx_on & 2) c = drt::drt_clampminf3(c, 0.0f);
     rgb[0] = c.x * g->flags.out_scale; rgb[1] = c.y * g->flags.out_scale; rgb[2] = c.z * g->flags.out_scale;
 }
 

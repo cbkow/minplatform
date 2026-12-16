@@ -24,7 +24,8 @@ void main() {
     c = drt_input_transform(pIn, c);
     if (flagsPad != 0) { imageStore(scopeTap, g, vec4(c, 1.0)); }
     if (kneeOn != 0) { c = drt_knee(pIn, c); }
-    if (agxOn != 0) { DrtAgxParams agx = qcv_agx(); c = drt_agx(agx, c); }
+    if ((agxOn & 1) != 0) { DrtAgxParams agx = qcv_agx(); c = drt_agx(agx, c); }
     c = drt_transform(pOut, c);
+    if ((agxOn & 2) != 0) { c = max(c, vec3(0.0)); }   // Rec.709 video: no colour outside Rec.709 (ffi.cpp, row 665)
     imageStore(dst, g, vec4(c * outScale, color.a));
 }

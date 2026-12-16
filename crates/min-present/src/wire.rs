@@ -40,8 +40,9 @@ fn hlg_oetf(e: vec3<f32>) -> vec3<f32> {
     return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
 }
 @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    var lin = max(textureLoad(src, vec2<i32>(pos.xy), 0).rgb, vec3(0.0));   // over black (the canvas was cleared black)
-    if (p.mode < 0.5) { lin = min(lin, vec3(1.0)); }
+    var lin = textureLoad(src, vec2<i32>(pos.xy), 0).rgb;   // over black (the canvas was cleared black)
+    // SDR is Rec.709; PQ / HLG clamp after the matrix below, in the output's own primaries (row 665: a negative here is a P3 / Rec.2020 colour)
+    if (p.mode < 0.5) { lin = clamp(lin, vec3(0.0), vec3(1.0)); }
     if (p.ov_gain > 0.0) { let o = textureLoad(ov, vec2<i32>(pos.xy), 0); lin = mix(lin, srgb_eotf(o.rgb) * p.ov_gain, o.a); }   // the guides / strokes over the picture
     if (p.mode < 0.5) { return vec4<f32>(srgb_oetf(clamp(lin, vec3(0.0), vec3(1.0))), 1.0); }
     let w = max(vec3(dot(p.m0.xyz, lin), dot(p.m1.xyz, lin), dot(p.m2.xyz, lin)), vec3(0.0));   // Rec.709 → the output's primaries
