@@ -25,3 +25,9 @@ WIN64_BYTES=85978068
 PATCHED_ZIP=ffmpeg-n9.0.2-48-gd4070a14ce-win64-gpl-shared-9.0-patched.zip
 PATCHED_SHA256=DAE4CA804534BCEA6702E7408A70450AB0232CF46BD0636A9DFA924957DA0B99
 PATCHED_BYTES=85884850
+# The ENCODERS of the transcoder's own macOS build (tools/ffmpeg/build-macos-encode.sh -> external/ffmpeg/macos-arm64-encode):
+# the commits BtbN's recipe used for WIN64_BUILD (scripts.d/50-x264.sh, 50-x265.sh at that date), so both systems encode with the same code.
+X264_REPO=https://code.videolan.org/videolan/x264.git
+X264_COMMIT=0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
+X265_REPO=https://github.com/Multicorewareinc/x265.git
+X265_COMMIT=5143a2a00ad0cc600831654a248b96ec7307eb4a
