@@ -285,7 +285,8 @@ impl Transport {
     pub fn set_timeline(&mut self, timeline: Timeline) {
         self.timeline = timeline; self.frames = self.timeline.duration as i32;
         self.timer.set_duration(if self.fps > 0.0 { self.frames as f64 / self.fps } else { 0.0 });
-        for s in &mut self.slots { if let Some(c) = self.timeline.tracks.first().and_then(|t| t.clips.get(s.clip)) { s.src_in = c.source_in; s.src_out = c.source_out; } }
+        for s in &mut self.slots { if let Some(c) = self.timeline.tracks.first().and_then(|t| t.clips.get(s.clip)) { if s.src_in != c.source_in { s.positioned_at_in = false; } s.src_in = c.source_in; s.src_out = c.source_out; } }
+        self.ensure_prewarm();   // a waiting clip whose in point moved is parked again (it came in at its old one)
     }
 
     /// QCView `TimelineController::setFrameRate` (the image-sequence inspector's chips): retune a single sequence in place —
@@ -696,6 +697,12 @@ impl Transport {
         if new_out == self.out_point { return }
         self.out_point = new_out; self.push_in_out_to_timer();
         if self.has_in_out_range() && !self.loop_enabled { self.set_loop_enabled(true); }
+    }
+    /// Both points at once, for a file whose points were kept (the transcoder's list); -1 = none. `out` is the last frame kept.
+    pub fn set_in_out_points(&mut self, in_point: i32, out_point: i32) {
+        if self.playlist_active || self.frames <= 0 { return } let last = self.frames - 1;
+        self.in_point = in_point.clamp(-1, last); self.out_point = out_point.clamp(-1, last); if self.out_point >= 0 && self.in_point >= self.out_point { self.in_point = -1; }
+        self.push_in_out_to_timer();
     }
     pub fn clear_in_out_points(&mut self) { if self.in_point < 0 && self.out_point < 0 { return } self.in_point = -1; self.out_point = -1; self.push_in_out_to_timer(); }
     fn push_in_out_to_timer(&mut self) {

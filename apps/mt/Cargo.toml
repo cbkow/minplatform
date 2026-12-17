@@ -1,0 +1,37 @@
+[package]
+name = "mt"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+license = "GPL-3.0-or-later"
+description = "minTranscode: files in, one trim, several deliveries out"
+
+[[bin]]
+name = "minTranscode"
+path = "src/main.rs"
+
+[dependencies]
+mt-task = { path = "../../crates/mt-task" }
+mt-encode = { path = "../../crates/mt-encode" }
+qcv-bars = { path = "../../crates/qcv-bars" }
+qcv-player = { path = "../../crates/qcv-player" }
+qcv-timeline = { path = "../../crates/qcv-timeline" }
+min-paths = { path = "../../crates/min-paths" }
+min-present = { path = "../../crates/min-present" }
+min-settings = { path = "../../crates/min-settings" }
+min-theme = { path = "../../crates/min-theme" }
+min-ui = { path = "../../crates/min-ui" }
+winit31 = { workspace = true }
+wgpu = { workspace = true }
+vello = { workspace = true }
+peniko = { workspace = true }
+kurbo = { workspace = true }
+raw-window-handle = { workspace = true }
+png = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+rfd = "0.18"
+arboard = { workspace = true }

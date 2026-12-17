@@ -3480,6 +3480,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "mt"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "env_logger",
+ "kurbo 0.13.1",
+ "log",
+ "min-paths",
+ "min-present",
+ "min-settings",
+ "min-theme",
+ "min-ui",
+ "mt-encode",
+ "mt-task",
+ "peniko",
+ "png 0.17.16",
+ "qcv-bars",
+ "qcv-player",
+ "qcv-timeline",
+ "raw-window-handle",
+ "rfd",
+ "vello",
+ "wgpu",
+ "winit 0.31.0-beta.4",
+]
+
+[[package]]
 name = "mt-encode"
 version = "0.1.0"
 dependencies = [

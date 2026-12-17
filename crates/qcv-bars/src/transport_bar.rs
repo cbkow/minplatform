@@ -37,6 +37,12 @@ pub struct TransportBar {
     speed: SpeedChip, shift: bool,
     pub tooltips: Tooltips,
     pub rect: Rect,
+    /// where the bar begins, for a window with something at its left (QCView's spans the window: 0)
+    pub x0: f64,
+    /// only what a trim needs (the transcoder): the transport, in / out, loop, fullscreen, sound. QCView's has all of it.
+    trim_only: bool, /// in and out as the owner has them, where the timeline played has none of its own (the transcoder's Result)
+    pub points: Option<(bool, bool)>, /// the group the review-speed chip follows
+    speed_after: usize,
 }
 
 /// QCView's catalog context (canon row 195); our tooltips add the key in parentheses, kept as written when only the head is in the catalog.
@@ -44,8 +50,11 @@ fn tr(s: &str) -> String { min_i18n::trc_hint("TransportBar", s) }
 
 impl TransportBar {
     /// A language switch (canon row 197): the labels built at construction, rebuilt; the state stays.
-    pub fn relabel(&mut self) { let f = Self::new(); for (g, n) in self.groups.iter_mut().zip(f.groups) { for (b, n) in g.buttons.iter_mut().zip(n.buttons) { b.tooltip = n.tooltip; b.label = n.label; } } for (b, n) in self.pin.buttons.iter_mut().zip(f.pin.buttons) { b.tooltip = n.tooltip; b.label = n.label; } self.volume.tooltip = f.volume.tooltip; }
-    pub fn new() -> TransportBar {
+    pub fn relabel(&mut self) { let f = Self::make(self.trim_only); for (g, n) in self.groups.iter_mut().zip(f.groups) { for (b, n) in g.buttons.iter_mut().zip(n.buttons) { b.tooltip = n.tooltip; b.label = n.label; } } for (b, n) in self.pin.buttons.iter_mut().zip(f.pin.buttons) { b.tooltip = n.tooltip; b.label = n.label; } self.volume.tooltip = f.volume.tooltip; }
+    pub fn new() -> TransportBar { Self::make(false) }
+    /// The transcoder's bar: no file button, compact mode, screenshots, panels or pin.
+    pub fn for_trimming() -> TransportBar { Self::make(true) }
+    fn make(trim_only: bool) -> TransportBar {
         let b = |icon, tip| ActionButton::new(icon, &tr(tip));
         let groups: Vec<(bool, Vec<(ActionButton, Bind)>)> = vec![
             (false, vec![(b("folder-simple", "Open media…"), Bind::Open)]),
@@ -82,13 +91,15 @@ impl TransportBar {
             (true, vec![(b("speaker-high", "Mute (M)"), Bind::Act(Action::ToggleMute))]),
         ];
         let mut gs = vec![]; let mut binds = vec![];
+        let wanted = |b: &Bind| !trim_only || matches!(b, Bind::Hold(_) | Bind::Act(Action::SeekToStart | Action::Step(_) | Action::TogglePlayback | Action::SeekToEnd | Action::SetInPoint | Action::SetOutPoint | Action::ClearInOut | Action::ToggleLoop | Action::ToggleFullscreen | Action::ToggleMute));
         for (compact, items) in groups {
+            let items: Vec<_> = items.into_iter().filter(|(_, b)| wanted(b)).collect(); if items.is_empty() { continue }
             let (buttons, bs): (Vec<_>, Vec<_>) = items.into_iter().unzip();
             let g = ActionGroup::new(buttons); gs.push(if compact { g.compact() } else { g }); binds.push(bs);
         }
         let pin = ActionGroup::new(vec![b("push-pin", "Always on Top (Ctrl+Alt+T)")]);
         let mut volume = Slider::new(1.0); volume.tooltip = tr("Volume");
-        TransportBar { groups: gs, binds, pin, volume, speed: SpeedChip { rect: Rect::ZERO, text: "1×".into(), off_unity: false, hovered: false, hover: Ramp::new(0.0, t::ANIMATION_DURATION_HOVER), enabled: false }, shift: false, tooltips: Tooltips::default(), rect: Rect::ZERO }
+        TransportBar { groups: gs, binds, pin, volume, speed: SpeedChip { rect: Rect::ZERO, text: "1×".into(), off_unity: false, hovered: false, hover: Ramp::new(0.0, t::ANIMATION_DURATION_HOVER), enabled: false }, shift: false, tooltips: Tooltips::default(), rect: Rect::ZERO, x0: 0.0, trim_only, points: None, speed_after: if trim_only { 0 } else { 1 } }
     }
 
     /// Lay the row out across `[0, w)` at `y` with the bar's height; the pin flush right.
@@ -96,11 +107,11 @@ impl TransportBar {
         let h = t::TRANSPORT_BAR_HEIGHT as f64 * scale;
         let pad = t::SPACING_100 as f64 * scale; let cluster = t::ACTION_GROUP_CLUSTER_GAP as f64 * scale;
         let by = y + (h - t::ACTION_BUTTON_HEIGHT_M as f64 * scale) / 2.0;
-        let mut x = pad;
+        let mut x = self.x0 + pad;
         let last = self.groups.len() - 1;
         for (i, g) in self.groups.iter_mut().enumerate() {
             x += g.layout(fonts, x, by, scale);
-            if i == 1 {
+            if i == self.speed_after {
                 // the review-speed chip sits with the transport cluster (QCView: right after skip-forward)
                 x += t::SPACING_75 as f64 * scale;
                 let l = fonts.layout(&self.speed.text, Family::Mono, t::REVIEW_SPEED_CHIP_FONT_SIZE * scale as f32, t::FONT_WEIGHT_BOLD as f32, peniko::Color::WHITE);
@@ -112,8 +123,8 @@ impl TransportBar {
             x += cluster;
         }
         let pw = self.pin.layout(fonts, 0.0, by, scale);
-        self.pin.layout(fonts, w - pad - pw, by, scale);
-        self.rect = Rect::new(0.0, y, w, y + h);
+        self.pin.layout(fonts, self.x0 + w - pad - pw, by, scale);
+        self.rect = Rect::new(self.x0, y, self.x0 + w, y + h);
     }
 
     /// Mirror the Transport's state into the buttons (QCView's bindings): enabled when media is open, play ↔ pause,
@@ -125,11 +136,12 @@ impl TransportBar {
                 let enabled = match bind { Bind::Open | Bind::RevealBackground | Bind::RevealGuides | Bind::ToggleNotes | Bind::ToggleCompact | Bind::ToggleColor => true, Bind::Act(Action::ToggleFullscreen) => true, Bind::Act(Action::ToggleLoop) => true, Bind::Act(Action::ToggleMute) => p.is_some_and(|p| p.has_audio()), Bind::Act(_) | Bind::Hold(_) => has };
                 if b.enabled != enabled { b.enabled = enabled; if !enabled { b.reset(now); } }
                 if let (Some(p), Bind::Act(a)) = (p, bind) {
+                    let (has_in, has_out) = self.points.unwrap_or((p.in_point() >= 0, p.out_point() >= 0));
                     match a {
                         Action::TogglePlayback => { b.icon = if p.is_playing() { "pause" } else { "play" }; b.tooltip = tr(if p.is_playing() { "Pause (Space)" } else { "Play (Space)" }); }
-                        Action::SetInPoint => b.selected = p.in_point() >= 0,
-                        Action::SetOutPoint => b.selected = p.out_point() >= 0,
-                        Action::ClearInOut => { let on = p.in_point() >= 0 || p.out_point() >= 0; if b.enabled != on { b.enabled = on; if !on { b.reset(now); } } }
+                        Action::SetInPoint => b.selected = has_in,
+                        Action::SetOutPoint => b.selected = has_out,
+                        Action::ClearInOut => { let on = has_in || has_out; if b.enabled != on { b.enabled = on; if !on { b.reset(now); } } }
                         Action::ToggleLoop => b.selected = p.loop_enabled(),
                         Action::ToggleMute => { let has = p.has_audio(); if b.enabled != has { b.enabled = has; if !has { b.reset(now); } } let m = p.is_muted(); b.icon = if m { "speaker-x" } else { "speaker-high" }; b.tooltip = tr(if m { "Unmute (M)" } else { "Mute (M)" }); b.selected = m; }
                         _ => {}
@@ -165,7 +177,7 @@ impl TransportBar {
                 }
             }
         }
-        for (_, r) in self.pin.event(e, now) { dirty = true; if r == Response::Clicked { cmds.push(Cmd::Pin); } }
+        if !self.trim_only { for (_, r) in self.pin.event(e, now) { dirty = true; if r == Response::Clicked { cmds.push(Cmd::Pin); } } }
         let (v, d) = self.volume.event(e, now, scale_of(&self.rect, self.volume.rect)); if d { dirty = true; } if let Some(v) = v { cmds.push(Cmd::Volume(v)); }
         {
             let inside = e.pos().is_some_and(|(x, y)| self.speed.rect.contains(kurbo::Point::new(x, y))) && self.speed.enabled;
@@ -200,7 +212,7 @@ impl TransportBar {
 
     pub fn paint(&self, scene: &mut Scene, fonts: &mut Fonts, scale: f64, now: Instant) {
         for g in &self.groups { g.paint(scene, fonts, scale, now); }
-        self.pin.paint(scene, fonts, scale, now);
+        if !self.trim_only { self.pin.paint(scene, fonts, scale, now); }
         self.volume.paint(scene, scale, now);
         // the chip: the wells' recessed look, border stepping up on hover, bold content colour off 1×
         let c = &self.speed; let r = t::REVIEW_SPEED_CHIP_CORNER_RADIUS as f64 * scale; let bw = t::BORDER_WIDTH_100 as f64 * scale;

@@ -1,0 +1,5 @@
+//! What is remembered between starts. `MT_SETTINGS_DIR` moves it (tests, walks).
+use min_settings::{Key, Schema, Settings};
+pub const FOLDER: &str = "output/folder"; pub const OWN_TAIL: &str = "output/own_tail"; pub const LOOP: &str = "player/loop"; pub const MUTED: &str = "player/muted"; pub const VOLUME: &str = "player/volume";
+static SCHEMA: Schema = Schema { keys: &[Key::str(FOLDER, ""), Key::int(OWN_TAIL, 0, 0, 240), Key::bool(LOOP, true), Key::bool(MUTED, false), Key::float(VOLUME, 1.0, 0.0, 1.0)] };
+pub fn open() -> Settings { Settings::open("minTranscode", "MT", &SCHEMA) }
