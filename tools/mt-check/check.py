@@ -2,7 +2,7 @@
 """The transcoder's engine against FFmpeg's own program: every frame and every sample. Synthetic clips only, made here.
     python3 tools/mt-check/check.py FFMPEG_FOLDER MT_ENCODE WORK_FOLDER        (FFMPEG_FOLDER: the encoding build, with bin and lib)
 """
-import array, hashlib, json, os, shutil, subprocess, sys
+import array, hashlib, json, os, shutil, subprocess, sys; sys.stdout.reconfigure(encoding='utf-8')
 FF, MT, W = (os.path.abspath(p) for p in sys.argv[1:4]); EXE = '.exe' if os.name == 'nt' else ''; MAC = sys.platform == 'darwin'
 SRC, OUT = os.path.join(W, 'src'), os.path.join(W, 'out'); ENV = dict(os.environ)
 if MAC: ENV['DYLD_LIBRARY_PATH'] = os.path.join(FF, 'lib')
@@ -12,7 +12,7 @@ def ff(*a):
     if r.returncode: raise SystemExit('ffmpeg: ' + r.stderr.decode()[:900])
     return r.stdout
 def probe(p): return json.loads(subprocess.run([os.path.join(FF, 'bin', 'ffprobe' + EXE), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', p], capture_output=True).stdout)
-def mt(*a): r = subprocess.run([MT, *map(str, a)], capture_output=True, env=ENV, text=True); return r.returncode, r.stdout.strip(), r.stderr.strip()
+def mt(*a): r = subprocess.run([MT, *map(str, a)], capture_output=True, env=ENV, encoding='utf-8', errors='replace'); return r.returncode, r.stdout.strip(), r.stderr.strip()
 TAG = ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv']
 def pic(size, rate, secs, fmt='yuv422p10le'): return ['-f', 'lavfi', '-i', f'testsrc2=s={size}:r={rate}:d={secs},format={fmt},noise=alls=6:allf=t,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv']
 def noise(secs): return ['-f', 'lavfi', '-i', f'anoisesrc=r=48000:a=0.4:d={secs}:seed=11[l];anoisesrc=r=48000:a=0.4:d={secs}:seed=23[r];[l][r]amerge,aformat=channel_layouts=stereo']   # aevalsrc's random() repeats itself: no use for finding a place
