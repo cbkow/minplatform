@@ -390,3 +390,7 @@ impl Ui {
         }
     }
 }
+
+/// The player's frames and decoders go before the graphics card does: on Windows a frame released while Direct3D is being
+/// taken down is a fault (as QCView does at its end).
+impl Drop for Ui { fn drop(&mut self) { self.presenter.engine.clear_picture(); if let Some(p) = self.play.take() { p.t.retire(); } qcv_player::wait_retired(std::time::Duration::from_secs(3)); self.hw = None; } }
