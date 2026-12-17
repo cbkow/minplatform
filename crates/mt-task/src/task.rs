@@ -1,5 +1,6 @@
-//! A task: one press of *Add to queue*. It carries copies of its deliveries, so editing one later changes nothing that is
-//! queued. Trims are frames of the source, counted from 0.
+//! A task, which people see as a batch: files dropped together, what is to be made of them, and where it goes. It is one from
+//! the moment the files are dropped; *Start* only lets it run (the owner, 2026-12-17: there is no pool of files before the
+//! queue). It carries copies of its deliveries, so editing a preset changes nothing here. Trims are frames of the source, counted from 0.
 use crate::{delivery::{Delivery, Pad}, sound::Channel, Rate};
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +21,7 @@ pub struct Item {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum State { Waiting, Running { frames: i64 }, Done { file: String }, Failed { why: String }, Stopped }
+pub enum State { Waiting, Running { frames: i64 }, Done { file: String }, Failed { why: String } }
 /// What an output keeps busy, which says how many of its kind run side by side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,7 +33,9 @@ pub struct Output { pub id: String, pub item: String, pub delivery: String, #[se
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
-    pub format: u32, pub id: String, pub name: String, /// where the outputs go
+    pub format: u32, pub id: String, /// empty: named after its files
+    pub name: String, /// its outputs are made as there is room for them
+    #[serde(default)] pub started: bool, /// where the outputs go
     pub folder: String, pub items: Vec<Item>, pub deliveries: Vec<Delivery>, pub outputs: Vec<Output>,
     /// the person's tail when the task was made, used where neither file nor delivery says one
     pub own_tail: Pad,
@@ -59,18 +62,36 @@ pub fn trim_by(from_start: i64, from_end: i64, source_frames: i64) -> Option<Tri
 
 impl Task {
     pub fn new(name: &str, folder: &str, items: Vec<Item>, deliveries: Vec<Delivery>, own_tail: Pad) -> Task {
-        let outputs = items.iter().flat_map(|i| deliveries.iter().map(|d| Output { id: new_id(), item: i.id.clone(), delivery: d.id.clone(), uses: Uses::default(), state: State::Waiting })).collect();
-        Task { format: 1, id: new_id(), name: name.into(), folder: folder.into(), items, deliveries, outputs, own_tail }
+        let mut t = Task { format: 1, id: new_id(), name: name.into(), started: false, folder: folder.into(), items, deliveries, outputs: vec![], own_tail }; t.settle(); t
     }
+    /// What it is called: its own name, or its files'.
+    pub fn title(&self) -> String {
+        if !self.name.is_empty() { return self.name.clone() } let n = |i: &Item| { let f = i.path.rsplit(['/', '\\']).next().unwrap_or("").to_string(); f.rsplit_once('.').map_or(f.clone(), |(s, _)| s.to_string()) };
+        match &self.items[..] { [] => "Empty".into(), [a] => n(a), [a, rest @ ..] => format!("{} and {} more", n(a), rest.len()) }
+    }
+    /// One output for every file in every delivery, in that order: those that are there stay as they are, those whose file or
+    /// delivery is gone go, new ones wait.
+    pub fn settle(&mut self) {
+        let mut old = std::mem::take(&mut self.outputs);
+        for i in &self.items { for d in &self.deliveries { self.outputs.push(match old.iter().position(|o| o.item == i.id && o.delivery == d.id) { Some(k) => old.swap_remove(k), None => Output { id: new_id(), item: i.id.clone(), delivery: d.id.clone(), uses: Uses::default(), state: State::Waiting } }); } }
+        if self.is_over() { self.started = false; }
+    }
+    /// A file's trim changed, or a delivery's settings: what was made of it is made again, as a new version.
+    pub fn again_for(&mut self, of: impl Fn(&Output) -> bool) { for o in &mut self.outputs { if of(o) { o.state = State::Waiting; } } }
+    /// A file is in a batch once. False: it was there.
+    pub fn add(&mut self, path: &str) -> bool { if self.items.iter().any(|i| i.path == path) { return false } self.items.push(Item::new(path)); self.settle(); true }
+    /// Change a delivery's settings, here and nowhere else.
+    pub fn set_delivery(&mut self, d: Delivery) { if let Some(x) = self.deliveries.iter_mut().find(|x| x.id == d.id) && *x != d { let id = d.id.clone(); *x = d; self.again_for(|o| o.delivery == id); } }
     /// After a restart or a crash: what was running begins again.
     pub fn resume(&mut self) { for o in &mut self.outputs { if matches!(o.state, State::Running { .. }) { o.state = State::Waiting; } } }
-    /// *Try Again*: what failed or was stopped, not what is done.
-    pub fn try_again(&mut self) { for o in &mut self.outputs { if matches!(o.state, State::Failed { .. } | State::Stopped) { o.state = State::Waiting; } } }
-    pub fn stop(&mut self) { for o in &mut self.outputs { if matches!(o.state, State::Waiting | State::Running { .. }) { o.state = State::Stopped; } } }
+    /// *Start*: what waits, and what failed before.
+    pub fn start(&mut self) { for o in &mut self.outputs { if matches!(o.state, State::Failed { .. }) { o.state = State::Waiting; } } self.started = !self.is_over(); }
+    pub fn stop(&mut self) { self.resume(); self.started = false; }
+    /// Nothing waits and nothing runs.
     pub fn is_over(&self) -> bool { self.outputs.iter().all(|o| !matches!(o.state, State::Waiting | State::Running { .. })) }
-    pub fn next(&self) -> Option<&Output> { self.outputs.iter().find(|o| o.state == State::Waiting) }
+    pub fn all_done(&self) -> bool { !self.outputs.is_empty() && self.outputs.iter().all(|o| matches!(o.state, State::Done { .. })) }
     /// The next output there is room for: one whose kind is not busy to its limit waits for nobody behind it.
-    pub fn next_for(&self, room: impl Fn(Uses) -> bool) -> Option<&Output> { self.outputs.iter().find(|o| o.state == State::Waiting && room(o.uses)) }
+    pub fn next_for(&self, room: impl Fn(Uses) -> bool) -> Option<&Output> { if !self.started { return None } self.outputs.iter().find(|o| o.state == State::Waiting && room(o.uses)) }
     /// How far all of it is, 0 to 1: every output counts the same.
     pub fn progress(&self, frames_of: impl Fn(&Output) -> Option<i64>) -> f64 { let n = self.outputs.len().max(1) as f64; self.outputs.iter().map(|o| match o.state { State::Done { .. } => 1.0, State::Running { frames } => frames_of(o).map_or(0.0, |t| (frames as f64 / t.max(1) as f64).min(1.0)), _ => 0.0 }).sum::<f64>() / n }
     pub fn item(&self, id: &str) -> Option<&Item> { self.items.iter().find(|i| i.id == id) }
@@ -86,10 +107,17 @@ mod tests {
         t.outputs[0].state = State::Done { file: "a.mov".into() }; t.outputs[1].state = State::Failed { why: "disk full".into() }; t.items[0].trim = Some(Trim { first: 3, end: 9 });
         assert_eq!(serde_json::from_str::<Task>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
     }
-    #[test] fn restart_stop_and_try_again() {
-        let mut t = task(); t.outputs[0].state = State::Done { file: "a".into() }; t.outputs[1].state = State::Running { frames: 40 }; t.outputs[2].state = State::Failed { why: "x".into() };
-        t.resume(); assert_eq!(t.next().unwrap().id, t.outputs[1].id); t.stop(); assert!(t.is_over()); assert!(matches!(t.outputs[2].state, State::Failed { .. }));
-        t.try_again(); assert!(matches!(t.outputs[0].state, State::Done { .. })); assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).count(), 5);
+    #[test] fn start_stop_and_start_again() {
+        let mut t = task(); assert!(!t.started && t.next_for(|_| true).is_none(), "nothing runs before Start"); t.start(); t.outputs[0].state = State::Done { file: "a".into() }; t.outputs[1].state = State::Running { frames: 40 }; t.outputs[2].state = State::Failed { why: "x".into() };
+        t.resume(); assert_eq!(t.next_for(|_| true).unwrap().id, t.outputs[1].id); t.stop(); assert!(!t.started && !t.is_over()); t.start(); assert!(t.started && matches!(t.outputs[0].state, State::Done { .. })); assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).count(), 5);
+        for o in &mut t.outputs { o.state = State::Done { file: "a".into() }; } t.start(); assert!(!t.started && t.all_done(), "nothing to start");
+    }
+    #[test] fn a_batch_changes_and_keeps_what_is_made() {
+        let mut t = task(); assert_eq!(t.title(), "Spring"); t.name.clear(); assert_eq!(t.title(), "a and 1 more"); for o in &mut t.outputs { o.state = State::Done { file: "x".into() }; } let kept: Vec<String> = t.outputs.iter().map(|o| o.id.clone()).collect();
+        assert!(!t.add("/a.mov") && t.add("/c.mov")); assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).count(), 3); assert!(kept.iter().all(|k| t.outputs.iter().any(|o| o.id == *k)));
+        // a delivery less, one changed: the others stay made
+        t.deliveries.remove(0); t.settle(); assert_eq!(t.outputs.len(), 6); let d = Delivery { head: Pad::Frames(5), ..t.deliveries[0].clone() }; let id = d.id.clone(); t.set_delivery(d.clone()); assert!(t.outputs.iter().filter(|o| o.delivery == id).all(|o| o.state == State::Waiting)); assert_eq!(t.outputs.iter().filter(|o| matches!(o.state, State::Done { .. })).count(), 2);
+        for o in &mut t.outputs { o.state = State::Done { file: "x".into() }; } t.set_delivery(d); assert!(t.all_done(), "the same settings change nothing"); let first = t.items[0].id.clone(); t.again_for(|o| o.item == first); assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).count(), 2);
     }
     #[test] fn whose_black_wins() {
         let r = Rate::new(25, 1); let mut i = Item::new("a"); let mut d = Delivery::built_in().remove(0); let l = |i: &Item, d: &Delivery| lengths(i, d, Pad::Frames(2), r, 100).unwrap();

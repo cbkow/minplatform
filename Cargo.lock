@@ -3498,6 +3498,7 @@ dependencies = [
  "mt-task",
  "peniko",
  "png 0.17.16",
+ "pollster",
  "qcv-bars",
  "qcv-player",
  "qcv-timeline",

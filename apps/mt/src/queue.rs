@@ -1,4 +1,5 @@
-//! The queue: tasks in their order, each kept in a file of its own, and the workers that make their outputs.
+//! The batches in their order, each kept in a file of its own from the moment its files are dropped, and the workers that
+//! make the outputs of those that were started.
 use crate::worker::{self, Order, Say};
 use mt_task::task::{Output, State, Task, Uses};
 use std::{collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, ChildStdin, Command, Stdio}, sync::{mpsc, Arc}, time::{Duration, Instant}};
@@ -38,6 +39,7 @@ impl Queue {
     }
     fn keep_all(&self) { for i in 0..self.tasks.len() { self.keep(i); } }
     pub fn add(&mut self, t: Task) { self.tasks.push(t); self.keep(self.tasks.len() - 1); self.pump(); }
+    pub fn place(&self, id: &str) -> Option<usize> { self.tasks.iter().position(|t| t.id == id) }
     fn find(&self, output: &str) -> Option<(usize, usize)> { self.tasks.iter().enumerate().find_map(|(i, t)| t.outputs.iter().position(|o| o.id == output).map(|k| (i, k))) }
 
     /// What the workers said since the last look. True: something changed.
@@ -57,7 +59,7 @@ impl Queue {
         }
         if any { self.pump(); } self.workers.retain(|w| w.on.is_some() || w.idle.elapsed() < IDLE); any
     }
-    fn finish(&mut self, output: &str, s: State) { self.running.remove(output); if let Some((i, k)) = self.find(output) { self.tasks[i].outputs[k].state = s; self.keep(i); } }
+    fn finish(&mut self, output: &str, s: State) { self.running.remove(output); if let Some((i, k)) = self.find(output) { let t = &mut self.tasks[i]; t.outputs[k].state = s; if t.is_over() { t.started = false; } self.keep(i); } }
     fn sweep(&self, i: usize, output: &str) { let t = &self.tasks[i]; if let Some(d) = t.outputs.iter().find(|o| o.id == output).and_then(|o| t.delivery(&o.delivery)) { worker::sweep(&t.folder, output, d); } }
 
     /// Start what there is room for, in the list's order.
@@ -93,12 +95,19 @@ impl Queue {
         let ids: Vec<String> = self.tasks[i].outputs.iter().filter(|o| self.running.contains_key(&o.id)).map(|o| o.id.clone()).collect();
         for o in ids { self.workers.retain(|w| w.on.as_deref() != Some(&o)); self.running.remove(&o); self.sweep(i, &o); }
     }
+    /// Change a batch, whatever it is doing: an output that is being made and is not wanted any more, or is wanted anew, is ended.
+    pub fn edit(&mut self, i: usize, change: impl FnOnce(&mut Task)) {
+        let was: Vec<(String, String, Option<mt_task::delivery::Delivery>)> = { let t = &self.tasks[i]; t.outputs.iter().filter(|o| self.running.contains_key(&o.id)).map(|o| (o.id.clone(), t.folder.clone(), t.delivery(&o.delivery).cloned())).collect() };
+        change(&mut self.tasks[i]); self.tasks[i].settle();
+        for (o, folder, d) in was { if self.find(&o).is_some_and(|(i, k)| matches!(self.tasks[i].outputs[k].state, State::Running { .. })) { continue } self.workers.retain(|w| w.on.as_deref() != Some(&o)); self.running.remove(&o); if let Some(d) = d { worker::sweep(&folder, &o, &d); } }
+        self.keep(i); self.pump();
+    }
+    pub fn start_batch(&mut self, i: usize) { self.tasks[i].start(); self.keep(i); self.pump(); }
     pub fn stop(&mut self, i: usize) { self.end_running(i); self.tasks[i].stop(); self.keep(i); self.pump(); }
-    pub fn try_again(&mut self, i: usize) { self.tasks[i].try_again(); self.keep(i); self.pump(); }
     pub fn remove(&mut self, i: usize) { self.end_running(i); let t = self.tasks.remove(i); if let Some(d) = &self.dir { let _ = std::fs::remove_file(d.join(format!("{}.json", t.id))); } self.keep_all(); self.pump(); }
-    pub fn clear_finished(&mut self) { for i in (0..self.tasks.len()).rev() { if self.tasks[i].outputs.iter().all(|o| matches!(o.state, State::Done { .. })) { self.remove(i); } } }
-    /// Outputs done, and all there are, in tasks that are not over.
-    pub fn count(&self) -> (usize, usize) { self.tasks.iter().filter(|t| !t.is_over()).fold((0, 0), |(a, b), t| (a + t.outputs.iter().filter(|o| matches!(o.state, State::Done { .. })).count(), b + t.outputs.len())) }
+    pub fn clear_finished(&mut self) { for i in (0..self.tasks.len()).rev() { if self.tasks[i].all_done() { self.remove(i); } } }
+    /// Outputs done, and all there are, in the batches that run.
+    pub fn count(&self) -> (usize, usize) { self.tasks.iter().filter(|t| t.started).fold((0, 0), |(a, b), t| (a + t.outputs.iter().filter(|o| matches!(o.state, State::Done { .. })).count(), b + t.outputs.len())) }
     pub fn progress(&self, t: &Task) -> f64 { t.progress(|o| self.running.get(&o.id).map(|r| r.of)) }
     /// Seconds an output still needs, once there is something to judge by.
     pub fn left(&self, o: &Output) -> Option<f64> { let (State::Running { frames }, Some(r)) = (&o.state, self.running.get(&o.id)) else { return None }; let s = r.since.elapsed().as_secs_f64(); (*frames > 0 && s > 2.0).then(|| s / *frames as f64 * (r.of - frames).max(0) as f64) }
@@ -115,9 +124,9 @@ mod tests {
         let sh = r#"while read -r l; do case "$l" in *crash*) exit 3;; *bad*) echo '{"failed":"No good."}';; *slow*) echo '{"frames":5,"of":10}'; sleep 30;; *) echo '{"frames":1,"of":2}'; echo '{"done":"/out/x.mov"}';; esac; done"#;
         Queue::open(dir, None, vec!["/bin/sh".into(), "-c".into(), sh.into()], || "2026-12-17".into(), Arc::new(|| {}))
     }
-    fn task(paths: &[&str], uses: Uses) -> Task { let mut t = Task::new("t", "/nowhere", paths.iter().map(|p| Item::new(p)).collect(), vec![Delivery::built_in().remove(0)], Pad::NONE); for o in &mut t.outputs { o.uses = uses; } t }
+    fn task(paths: &[&str], uses: Uses) -> Task { let mut t = Task::new("t", "/nowhere", paths.iter().map(|p| Item::new(p)).collect(), vec![Delivery::built_in().remove(0)], Pad::NONE); for o in &mut t.outputs { o.uses = uses; } t.start(); t }
     fn until(q: &mut Queue, f: impl Fn(&Queue) -> bool) { let t = Instant::now(); while !f(q) { assert!(t.elapsed() < Duration::from_secs(10), "{:?}", q.tasks.iter().flat_map(|t| &t.outputs).map(|o| &o.state).collect::<Vec<_>>()); q.poll(); std::thread::sleep(Duration::from_millis(5)); } }
-    fn states(q: &Queue, i: usize) -> Vec<&'static str> { q.tasks[i].outputs.iter().map(|o| match o.state { State::Waiting => "waiting", State::Running { .. } => "running", State::Done { .. } => "done", State::Failed { .. } => "failed", State::Stopped => "stopped" }).collect() }
+    fn states(q: &Queue, i: usize) -> Vec<&'static str> { q.tasks[i].outputs.iter().map(|o| match o.state { State::Waiting => "waiting", State::Running { .. } => "running", State::Done { .. } => "done", State::Failed { .. } => "failed" }).collect() }
 
     #[cfg(unix)] #[test] fn one_bad_file_stops_nobody() {
         let mut q = queue(None); q.add(task(&["a", "bad", "crash", "b"], Uses::Processor)); until(&mut q, |q| q.tasks[0].is_over()); assert_eq!(states(&q, 0), ["done", "failed", "failed", "done"]);
@@ -127,8 +136,15 @@ mod tests {
     #[cfg(unix)] #[test] fn limits_order_and_stop() {
         let mut q = queue(None); q.add(task(&["slow1", "slow2"], Uses::Processor)); q.add(task(&["slow3", "quick"], Uses::Processor)); q.add(task(&["copy"], Uses::Disk));
         until(&mut q, |q| states(q, 2) == ["done"]); assert_eq!((states(&q, 0), states(&q, 1)), (vec!["running", "waiting"], vec!["waiting", "waiting"]), "the processor is one's; a copy passes by");
-        until(&mut q, |q| q.progress(&q.tasks[0]) == 0.25); let t = Instant::now(); q.stop(0); assert!(t.elapsed() < Duration::from_secs(2)); assert_eq!((states(&q, 0), states(&q, 1)), (vec!["stopped", "stopped"], vec!["running", "waiting"]));
-        q.remove(1); assert_eq!(q.tasks.len(), 2); q.try_again(0); assert_eq!(states(&q, 0), ["running", "waiting"]);
+        until(&mut q, |q| q.progress(&q.tasks[0]) == 0.25); let t = Instant::now(); q.stop(0); assert!(t.elapsed() < Duration::from_secs(2)); assert_eq!((states(&q, 0), states(&q, 1)), (vec!["waiting", "waiting"], vec!["running", "waiting"]));
+        q.remove(1); assert_eq!(q.tasks.len(), 2); assert_eq!(states(&q, 0), ["waiting", "waiting"], "stopped is stopped"); q.start_batch(0); assert_eq!(states(&q, 0), ["running", "waiting"]);
+    }
+    #[cfg(unix)] #[test] fn a_batch_is_changed_while_it_runs() {
+        let mut q = queue(None); let mut t = task(&["slow1"], Uses::Processor); t.started = false; q.add(t); assert_eq!(states(&q, 0), ["waiting"], "a batch waits for Start"); q.start_batch(0); assert_eq!(states(&q, 0), ["running"]);
+        // a file more goes along; the file that was being made is taken out, and the next one has the place
+        q.edit(0, |t| { t.add("quick"); }); assert_eq!(states(&q, 0), ["running", "waiting"]); q.edit(0, |t| { t.items.remove(0); }); until(&mut q, |q| states(q, 0) == ["done"]); assert!(!q.tasks[0].started && q.running.is_empty());
+        // after the end: one more waits for Start
+        q.edit(0, |t| { t.add("b"); }); assert_eq!((states(&q, 0), q.tasks[0].started), (vec!["done", "waiting"], false)); q.start_batch(0); until(&mut q, |q| q.tasks[0].all_done()); q.clear_finished(); assert!(q.tasks.is_empty());
     }
     #[cfg(unix)] #[test] fn a_restart_goes_on() {
         let d = std::env::temp_dir().join(format!("mt-queue-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let l = lock(&d).unwrap(); assert!(lock(&d).unwrap_err().contains("open already"));
