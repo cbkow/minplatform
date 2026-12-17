@@ -1,0 +1,184 @@
+//! A delivery: one kind of output, saved as JSON, imported, exported, shared. It holds settings only, never a command for
+//! FFmpeg, so a stranger's file can do nothing but encode. Keys this version does not know are kept when it is saved again.
+use crate::{name, sound::SoundChoice, Rate};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The newest format this version writes and reads.
+pub const FORMAT: u32 = 1;
+
+/// A length of padding. Seconds count as timecode does: one second at 23.976 is 24 frames.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pad { Frames(u32), Seconds(f64) }
+impl Pad {
+    pub const NONE: Pad = Pad::Frames(0);
+    pub fn frames(self, rate: Rate) -> i64 { match self { Pad::Frames(n) => n as i64, Pad::Seconds(s) => (s.max(0.0) * rate.as_f64().round()).round() as i64 } }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProRes { Proxy, Lt, Standard, Hq, #[serde(rename = "4444")] P4444, #[serde(rename = "4444xq")] P4444Xq }
+impl ProRes {
+    /// The four characters a QuickTime file names the codec by.
+    pub fn fourcc(self) -> &'static str { match self { ProRes::Proxy => "apco", ProRes::Lt => "apcs", ProRes::Standard => "apcn", ProRes::Hq => "apch", ProRes::P4444 => "ap4h", ProRes::P4444Xq => "ap4x" } }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speed { Faster, Fast, Medium, Slow, Slower }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "codec", rename_all = "snake_case")]
+pub enum Codec {
+    Prores { profile: ProRes },
+    /// 8-bit 4:2:0
+    H264 { quality: u8, speed: Speed },
+    /// 10-bit 4:2:0
+    Hevc { quality: u8, speed: Speed },
+}
+impl Codec {
+    pub fn bits(self) -> u32 { match self { Codec::H264 { .. } => 8, Codec::Hevc { .. } => 10, Codec::Prores { profile: ProRes::P4444 | ProRes::P4444Xq } => 12, Codec::Prores { .. } => 10 } }
+    pub fn half_height_chroma(self) -> bool { !matches!(self, Codec::Prores { .. }) }
+    pub fn container(self) -> Container { match self { Codec::Prores { .. } => Container::Mov, _ => Container::Mp4 } }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Container { Mov, Mp4 }
+impl Container { pub fn extension(self) -> &'static str { match self { Container::Mov => "mov", Container::Mp4 => "mp4" } } }
+
+/// The output's size: the source's own, or a fixed one the picture is fitted into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Size { #[default] Source, Fixed { width: u32, height: u32 } }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Color { #[default] AsIs, /// a colour preset, by its identity
+    Preset(String) }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Delivery {
+    pub format: u32,
+    pub id: String,
+    pub name: String,
+    pub encode: Codec,
+    #[serde(default)] pub size: Size,
+    #[serde(default)] pub sound: SoundChoice,
+    #[serde(default)] pub color: Color,
+    /// black before the program
+    #[serde(default = "no_pad")] pub head: Pad,
+    /// black after it; not said = the person's own setting
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub tail: Option<Pad>,
+    /// used only where more than 8 bits become 8
+    #[serde(default = "yes")] pub dither: bool,
+    #[serde(default = "default_pattern")] pub file_name: String,
+    /// what a newer version wrote and this one does not know
+    #[serde(flatten)] pub other: Map<String, Value>,
+}
+fn no_pad() -> Pad { Pad::NONE }
+fn yes() -> bool { true }
+fn default_pattern() -> String { name::DEFAULT_PATTERN.into() }
+
+impl Delivery {
+    pub fn new(name: &str, encode: Codec) -> Delivery {
+        Delivery { format: FORMAT, id: uuid::Uuid::new_v4().to_string(), name: name.into(), encode, size: Size::Source, sound: SoundChoice::AsIs, color: Color::AsIs, head: Pad::NONE, tail: None, dither: true, file_name: default_pattern(), other: Map::new() }
+    }
+    /// What comes with the application. Their identities never change.
+    pub fn built_in() -> Vec<Delivery> {
+        let h264 = Codec::H264 { quality: 18, speed: Speed::Medium };
+        let d = |id: &str, name: &str, encode: Codec, size: Option<(u32, u32)>| Delivery { id: format!("builtin-{id}"), size: size.map_or(Size::Source, |(width, height)| Size::Fixed { width, height }), ..Delivery::new(name, encode) };
+        vec![
+            d("prores-422hq", "ProRes 422 HQ", Codec::Prores { profile: ProRes::Hq }, None),
+            d("prores-4444", "ProRes 4444", Codec::Prores { profile: ProRes::P4444 }, None),
+            d("h264", "H.264 posting", h264, None),
+            d("hevc-10", "HEVC 10-bit", Codec::Hevc { quality: 20, speed: Speed::Medium }, None),
+            d("social-16x9", "Social 16x9", h264, Some((1920, 1080))),
+            d("social-9x16", "Social 9x16", h264, Some((1080, 1920))),
+            d("social-4x5", "Social 4x5", h264, Some((1080, 1350))),
+            d("social-1x1", "Social 1x1", h264, Some((1080, 1080))),
+        ]
+    }
+    /// Read a delivery someone sent. The error is a sentence for the user.
+    pub fn from_json(text: &str) -> Result<Delivery, String> {
+        let v: Value = serde_json::from_str(text).map_err(|_| "This is not a delivery file.".to_string())?;
+        match v.get("format").and_then(Value::as_u64) {
+            None => return Err("This is not a delivery file.".into()),
+            Some(f) if f > FORMAT as u64 => return Err("This delivery was made by a newer version of the application.".into()),
+            _ => {}
+        }
+        let d: Delivery = serde_json::from_value(v).map_err(|e| format!("This delivery cannot be read: {e}."))?;
+        d.check()?;
+        Ok(d)
+    }
+    pub fn to_json(&self) -> String { serde_json::to_string_pretty(self).expect("a delivery is plain data") }
+    /// Is every setting one that can be used?
+    pub fn check(&self) -> Result<(), String> {
+        if self.id.trim().is_empty() || self.name.trim().is_empty() { return Err("The delivery has no name.".into()) }
+        if let Size::Fixed { width, height } = self.size {
+            if !(16..=16384).contains(&width) || !(16..=16384).contains(&height) { return Err(format!("{width} x {height} is not a size that can be made.")) }
+            if width % 2 == 1 || height % 2 == 1 { return Err(format!("{width} x {height}: width and height have to be even.")) }
+        }
+        if let Codec::H264 { quality, .. } | Codec::Hevc { quality, .. } = self.encode { if !(1..=51).contains(&quality) { return Err(format!("{quality} is not a quality between 1 and 51.")) } }
+        for p in [Some(self.head), self.tail].into_iter().flatten() {
+            let ok = match p { Pad::Frames(n) => n <= 36_000, Pad::Seconds(s) => s.is_finite() && (0.0..=600.0).contains(&s) };
+            if !ok { return Err("The black before or after is longer than ten minutes.".into()) }
+        }
+        name::check_pattern(&self.file_name)
+    }
+}
+
+/// What to do with a delivery that is there already (same identity).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Import { Replace, KeepBoth }
+/// `None` = it was there already and differs, and nobody has said what to do: ask.
+pub fn import(list: &mut Vec<Delivery>, mut new: Delivery, answer: Option<Import>) -> Option<String> {
+    let Some(at) = list.iter().position(|d| d.id == new.id) else { let id = new.id.clone(); list.push(new); return Some(id) };
+    if list[at] == new { return Some(new.id) }
+    // the application's own are never replaced
+    let answer = if new.id.starts_with("builtin-") { Some(Import::KeepBoth) } else { answer };
+    match answer? {
+        Import::Replace => { let id = new.id.clone(); list[at] = new; Some(id) }
+        Import::KeepBoth => {
+            new.id = uuid::Uuid::new_v4().to_string();
+            let base = new.name.clone(); let mut n = 2;
+            while list.iter().any(|d| d.name == new.name) { new.name = format!("{base} {n}"); n += 1; }
+            let id = new.id.clone(); list.push(new); Some(id)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn built_ins_are_sound_and_survive_json() {
+        for d in Delivery::built_in() { d.check().unwrap(); assert_eq!(Delivery::from_json(&d.to_json()).unwrap(), d); }
+    }
+    #[test] fn unknown_settings_are_kept() {
+        let d = Delivery::from_json(r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","quality":18,"speed":"medium"},"look":"house-slate","timing":{"pop":true}}"#).unwrap();
+        let v: Value = serde_json::from_str(&d.to_json()).unwrap();
+        assert_eq!(v["look"], "house-slate"); assert_eq!(v["timing"]["pop"], true);
+        assert!(d.dither); assert_eq!(d.tail, None); assert!(v.get("tail").is_none());
+    }
+    #[test] fn bad_files_are_refused_in_words() {
+        for (t, w) in [("no", "not a delivery"), ("{}", "not a delivery"), (r#"{"format":9}"#, "newer version"),
+            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","quality":99,"speed":"medium"}}"#, "quality"),
+            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","quality":18,"speed":"medium"},"size":{"fixed":{"width":1081,"height":1920}}}"#, "even"),
+            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"rm -rf"}}"#, "cannot be read"),
+            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","quality":18,"speed":"medium"},"file_name":"{nmae}"}"#, "{nmae}")] {
+            let e = Delivery::from_json(t).unwrap_err(); assert!(e.contains(w), "{t}: {e}");
+        }
+    }
+    #[test] fn seconds_count_as_timecode_does() {
+        let r = |n, d| Rate::new(n, d);
+        for (rate, n) in [(r(24000, 1001), 168), (r(24, 1), 168), (r(25, 1), 175), (r(30000, 1001), 210), (r(50, 1), 350), (r(60000, 1001), 420)] { assert_eq!(Pad::Seconds(7.0).frames(rate), n); }
+        assert_eq!(Pad::Frames(2).frames(r(25, 1)), 2);
+    }
+    #[test] fn importing_asks_then_replaces_or_keeps_both() {
+        let a = Delivery { id: "x".into(), ..Delivery::new("A", Codec::Prores { profile: ProRes::Hq }) }; let b = Delivery { dither: false, ..a.clone() };
+        let mut l = vec![]; assert!(import(&mut l, a.clone(), None).is_some()); assert!(import(&mut l, a.clone(), None).is_some()); assert_eq!(l.len(), 1);
+        assert_eq!(import(&mut l, b.clone(), None), None); assert_eq!(l, vec![a.clone()]);
+        let id = import(&mut l, b.clone(), Some(Import::KeepBoth)).unwrap(); assert_ne!(id, "x"); assert_eq!((l.len(), l[1].name.as_str()), (2, "A 2"));
+        import(&mut l, b.clone(), Some(Import::Replace)); assert_eq!(l[0], b);
+        let mut l = Delivery::built_in(); let n = l.len(); let own = l[0].clone(); import(&mut l, Delivery { dither: false, ..own.clone() }, Some(Import::Replace)); assert_eq!((l.len(), &l[0]), (n + 1, &own));
+    }
+}

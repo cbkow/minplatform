@@ -3480,6 +3480,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mt-task"
+version = "0.1.0"
+dependencies = [
+ "qcv-timeline",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "muda"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

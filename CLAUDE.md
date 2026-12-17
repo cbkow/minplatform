@@ -1,5 +1,8 @@
 # minplatform — working notes for Claude
 
+- **Phase 6 (minTranscode): OPEN since 2026-12-17, stage 1 of 5 being built (row 670).** Done: the macOS FFmpeg that encodes
+  (`tools/ffmpeg/build-macos-encode.sh`), S30, `crates/mt-task` (the decisions, tests only). Next: `crates/mt-encode`, then the
+  window, `apps/mt`. The plan and the stage's build spec are the owner's local documents; the local memory says where.
 - **UFB 2.1.2 is RELEASED on macOS and PACKED for the Store (2026-12-16, tag `ufb-v2.1.2` at `1f889b1`, rows 668-669; it
   takes 2.1.1's place in the Store; copies in `~/Desktop/UFB 2.1.2 release`):** a link opens in a tab of its own with one
   pane, a second pane never starts on the folder beside it, the sidebar's sections are the tab strip's grey.
