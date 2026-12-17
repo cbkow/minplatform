@@ -209,7 +209,7 @@ mod tests {
         let mut c = Card::new(from, &Setup { picture, tags, picked: &picked, encoder: to, dither, color }).unwrap(); let r = c.push(&mut f).unwrap(); assert!(r.is_none()); let mut o = c.pull().unwrap().unwrap(); assert!(c.pull().unwrap().is_none());
         let to = planar(to); (0..n(to)).map(|i| { let (cw, ch) = dims(to, out.0, out.1, i); let mut v = vec![]; for y in 0..ch { for x in 0..cw { let (p, depth, _) = at(&mut o, to, i, x, y); v.push(unsafe { if depth > 8 { (p as *const u16).read_unaligned() as u32 } else { *p as u32 } }); } } v }).collect()
     }
-    fn noise(i: usize, x: u32, y: u32) -> u32 { let mut v = (x * 73_856_093) ^ (y * 19_349_663) ^ (i as u32 * 83_492_791); v ^= v >> 13; v = v.wrapping_mul(0x5bd1_e995); (v ^ (v >> 15)) & 0xffff }
+    fn noise(i: usize, x: u32, y: u32) -> u32 { let mut v = x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ (i as u32).wrapping_mul(83_492_791); v ^= v >> 13; v = v.wrapping_mul(0x5bd1_e995); (v ^ (v >> 15)) & 0xffff }
     fn worst(a: &[u32], b: impl Fn(u32, u32) -> f64, w: u32) -> f64 { a.iter().enumerate().map(|(k, v)| (*v as f64 - b(k as u32 % w, k as u32 / w)).abs()).fold(0.0, f64::max) }
 
     #[test] fn what_does_not_change_is_the_same_number() {
