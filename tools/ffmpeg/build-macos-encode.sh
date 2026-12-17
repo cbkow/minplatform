@@ -39,6 +39,9 @@ export PKG_CONFIG_LIBDIR="$ENC/lib/pkgconfig:$DEPS/lib/pkgconfig"; unset PKG_CON
 [ -d "$SRC/.git" ] || git clone -q --depth 1 --branch "n$FFMPEG_VERSION" https://github.com/FFmpeg/FFmpeg.git "$SRC"
 cd "$SRC"; git checkout -q -- . && git clean -qfdx
 for p in "$ROOT"/tools/ffmpeg/patches/*.patch; do git apply --verbose "$p" 2>&1 | grep -E '^Applied patch'; done
+# every local patch is in the source, or there is no build (the owner, 2026-12-17: "Lets not forget our patches")
+PATCHES=("$ROOT"/tools/ffmpeg/patches/*.patch(N)); [ ${#PATCHES} -ge 3 ] || { echo "the local patches are missing" >&2; exit 1; }
+for p in $PATCHES; do git apply --check -R "$p" || { echo "not applied: $p" >&2; exit 1; }; done
 ./configure --prefix="$PREFIX" --enable-shared --disable-static --enable-pthreads --enable-gpl --enable-version3 \
   --enable-videotoolbox --enable-audiotoolbox --enable-libdav1d --enable-libx264 --enable-libx265 \
   --disable-xlib --disable-libxcb --disable-sdl2 --disable-vdpau --disable-doc --disable-debug --arch=arm64 \

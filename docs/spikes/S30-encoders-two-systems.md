@@ -1,6 +1,7 @@
 # S30: does one encoding preset give the same file on macOS and Windows?
 
-2026-12-17. Synthetic clips only. Verdict: **the bar is MISSED as written for x264, and for x265 on two or three clips; the quality is the same.**
+2026-12-17. Synthetic clips only. Verdict: **missed on the first bar (the two files alike), which was the wrong question;
+passed on the bar ruled the same day (each system against the source).**
 
 **Bar:** five clips; sizes within 1 %; the two files' pictures alike, SSIM 0.999 or better.
 
@@ -34,5 +35,5 @@ the same pixels, converted beforehand.
 **Traps:** MKV rounds times to a millisecond, so FFmpeg's `ssim` pairs wrong frames at 23.976 and 29.97; number the frames
 (`setpts=N*40`). The first reading here said 26 dB for that reason.
 
-**Proposed bar for a rerun:** against the source, the systems within 0.001 SSIM and 0.3 dB; sizes within 1 % for files over 1 MB.
-These numbers meet it. Not ruled.
+**The bar from here on** (the owner, 2026-12-17: "new bar is fine"): against the source, the systems within 0.001 SSIM and 0.3 dB; sizes within 1 % for files over 1 MB.
+These numbers meet it: **PASSED on the new bar.**
