@@ -72,6 +72,22 @@ impl Convert {
 }
 impl Drop for Convert { fn drop(&mut self) { unsafe { ff::sws_freeContext(self.ctx) } } }
 
+/// Is this a whole ProRes frame: its name, its header, and for each of its pictures a table of slices that fits inside it?
+/// A copy decodes nothing; this much is read of every frame it takes. Damage inside a slice is not seen.
+fn whole_prores(b: &[u8]) -> bool {
+    let u16_at = |i: usize| b.get(i..i + 2).map(|v| u16::from_be_bytes([v[0], v[1]]) as usize); let u32_at = |i: usize| b.get(i..i + 4).map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]) as usize);
+    let look = || -> Option<bool> {
+        let size = u32_at(0)?; if b.get(4..8)? != b"icpf" || size > b.len() { return Some(false) } let head = u16_at(8)?; if head < 20 { return Some(false) }
+        let pictures = if (b.get(20)? >> 2) & 3 == 0 { 1 } else { 2 }; let mut p = 8 + head;
+        for _ in 0..pictures {
+            let (ph, ps, n) = ((*b.get(p)? >> 3) as usize, u32_at(p + 1)?, u16_at(p + 5)?); if ph < 8 || n == 0 || p + ps > size { return Some(false) }
+            let mut sum = ph + 2 * n; for i in 0..n { let s = u16_at(p + ph + 2 * i)?; if s == 0 { return Some(false) } sum += s; } if sum > ps { return Some(false) } p += ps;
+        }
+        Some(true)
+    };
+    look().unwrap_or(false)
+}
+
 pub struct Work<'a> { pub path: &'a str, pub facts: &'a Facts, pub trim: Trim, pub lengths: Lengths, pub picked: &'a Picked, /// the output's
     pub tags: Tags, pub dither: bool, pub color: Option<&'a qcv_color::Chain> }
 
@@ -96,6 +112,7 @@ impl Work<'_> {
             let r = p.raw(); if r.stream_index != self.facts.video as i32 || r.flags & ff::AV_PKT_FLAG_DISCARD != 0 { continue }
             let n = self.facts.number(if r.pts != ff::AV_NOPTS_VALUE { r.pts } else { r.dts }); if n < self.trim.first { continue }
             if n != want || r.size == 0 || r.flags & ff::AV_PKT_FLAG_CORRUPT as i32 != 0 { return Err(self.missing(want)) }
+            if !whole_prores(unsafe { std::slice::from_raw_parts(r.data, r.size as usize) }) { return Err(self.missing(want)) }
             unsafe { ff::av_packet_free_side_data(p.0) }; put(p)?; want += 1;
         }
         for _ in 0..l.tail { put(black.as_ref().ok_or("No black.")?.again())?; }

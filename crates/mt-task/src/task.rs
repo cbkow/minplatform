@@ -21,8 +21,14 @@ pub struct Item {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum State { Waiting, Running { frames: i64 }, Done { file: String }, Failed { why: String }, Stopped }
+/// What an output keeps busy, which says how many of its kind run side by side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Uses { /// frames are copied
+    Disk, /// the media hardware encodes
+    Hardware, #[default] Processor }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Output { pub id: String, pub item: String, pub delivery: String, #[serde(flatten)] pub state: State }
+pub struct Output { pub id: String, pub item: String, pub delivery: String, #[serde(default)] pub uses: Uses, #[serde(flatten)] pub state: State }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
@@ -53,7 +59,7 @@ pub fn trim_by(from_start: i64, from_end: i64, source_frames: i64) -> Option<Tri
 
 impl Task {
     pub fn new(name: &str, folder: &str, items: Vec<Item>, deliveries: Vec<Delivery>, own_tail: Pad) -> Task {
-        let outputs = items.iter().flat_map(|i| deliveries.iter().map(|d| Output { id: new_id(), item: i.id.clone(), delivery: d.id.clone(), state: State::Waiting })).collect();
+        let outputs = items.iter().flat_map(|i| deliveries.iter().map(|d| Output { id: new_id(), item: i.id.clone(), delivery: d.id.clone(), uses: Uses::default(), state: State::Waiting })).collect();
         Task { format: 1, id: new_id(), name: name.into(), folder: folder.into(), items, deliveries, outputs, own_tail }
     }
     /// After a restart or a crash: what was running begins again.
@@ -63,6 +69,10 @@ impl Task {
     pub fn stop(&mut self) { for o in &mut self.outputs { if matches!(o.state, State::Waiting | State::Running { .. }) { o.state = State::Stopped; } } }
     pub fn is_over(&self) -> bool { self.outputs.iter().all(|o| !matches!(o.state, State::Waiting | State::Running { .. })) }
     pub fn next(&self) -> Option<&Output> { self.outputs.iter().find(|o| o.state == State::Waiting) }
+    /// The next output there is room for: one whose kind is not busy to its limit waits for nobody behind it.
+    pub fn next_for(&self, room: impl Fn(Uses) -> bool) -> Option<&Output> { self.outputs.iter().find(|o| o.state == State::Waiting && room(o.uses)) }
+    /// How far all of it is, 0 to 1: every output counts the same.
+    pub fn progress(&self, frames_of: impl Fn(&Output) -> Option<i64>) -> f64 { let n = self.outputs.len().max(1) as f64; self.outputs.iter().map(|o| match o.state { State::Done { .. } => 1.0, State::Running { frames } => frames_of(o).map_or(0.0, |t| (frames as f64 / t.max(1) as f64).min(1.0)), _ => 0.0 }).sum::<f64>() / n }
     pub fn item(&self, id: &str) -> Option<&Item> { self.items.iter().find(|i| i.id == id) }
     pub fn delivery(&self, id: &str) -> Option<&Delivery> { self.deliveries.iter().find(|d| d.id == id) }
 }

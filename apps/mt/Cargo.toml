@@ -34,4 +34,13 @@ png = { workspace = true }
 log = { workspace = true }
 env_logger = { workspace = true }
 rfd = "0.18"
+serde = { workspace = true }
+serde_json = { workspace = true }
+jiff = "0.2"
 arboard = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemInformation"] }

@@ -1,11 +1,12 @@
 //! minTranscode. Stage 1: files in, one trim, several deliveries out, on one computer (canon rows 670 on).
 //! `MT_SETTINGS_DIR` moves its settings; `MT_DEMO` runs a script of its own commands (`ui.rs`, `demo`; `wait 0.5`, `quit`).
-mod clipboard; mod model; mod player; mod settings; mod ui;
+mod awake; mod clipboard; mod model; mod player; mod queue; mod settings; mod ui; mod worker;
 use std::{collections::VecDeque, sync::Arc, time::{Duration, Instant}};
 use winit31 as winit;
 use winit::{application::ApplicationHandler, data_transfer::TypeHint, event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop, EventLoopProxy}, window::{Window, WindowAttributes, WindowId}};
 
-struct Shell { ui: Option<ui::Ui>, proxy: EventLoopProxy, files: Vec<String>, demo: VecDeque<String>, demo_at: Instant }
+struct Shell { ui: Option<ui::Ui>, /// the queue's folder and the hold on it, until the window has them
+    place: Option<(std::path::PathBuf, std::fs::File)>, proxy: EventLoopProxy, files: Vec<String>, demo: VecDeque<String>, demo_at: Instant }
 impl Shell {
     fn asks(&mut self) {
         let Some(u) = self.ui.as_mut() else { return };
@@ -25,7 +26,9 @@ impl ApplicationHandler for Shell {
         // Windows shows a window white until something is drawn in it: a frame first, then the window
         let attrs = WindowAttributes::default().with_title("minTranscode").with_surface_size(winit::dpi::LogicalSize::new(1440.0, 900.0)).with_min_surface_size(winit::dpi::LogicalSize::new(1100.0, 680.0)).with_theme(Some(winit::window::Theme::Dark)).with_visible(!cfg!(windows));
         let w: Arc<Box<dyn Window>> = match el.create_window(attrs) { Ok(w) => Arc::new(w), Err(e) => { eprintln!("minTranscode: no window ({e})"); el.exit(); return } };
-        let p = self.proxy.clone(); self.ui = ui::Ui::new(w.clone(), Arc::new(move || p.wake_up())); let Some(u) = self.ui.as_mut() else { eprintln!("minTranscode: the window's content could not be set up (no graphics card)"); el.exit(); return };
+        let p = self.proxy.clone(); let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || p.wake_up()); let (dir, lock) = self.place.take().map_or((None, None), |(d, l)| (Some(d), Some(l)));
+        let me = std::env::current_exe().map_or("minTranscode".into(), |p| p.to_string_lossy().into_owned()); let line = queue::Queue::open(dir, lock, vec![me, "--worker".into()], today, wake.clone());
+        self.ui = ui::Ui::new(w.clone(), line, wake); let Some(u) = self.ui.as_mut() else { eprintln!("minTranscode: the window's content could not be set up (no graphics card)"); el.exit(); return };
         u.redraw(); w.set_visible(true); let f = std::mem::take(&mut self.files); if !f.is_empty() { u.add_files(f); } w.request_redraw();
     }
     fn window_event(&mut self, el: &dyn ActiveEventLoop, _id: WindowId, e: WindowEvent) {
@@ -53,15 +56,18 @@ impl ApplicationHandler for Shell {
         }
         u.window.request_redraw();
     }
-    fn proxy_wake_up(&mut self, _el: &dyn ActiveEventLoop) { if let Some(u) = &self.ui { u.window.request_redraw(); } }
+    fn proxy_wake_up(&mut self, _el: &dyn ActiveEventLoop) { if let Some(u) = self.ui.as_mut() { u.work(); u.window.request_redraw(); } }
     fn about_to_wait(&mut self, el: &dyn ActiveEventLoop) {
         self.asks(); if !self.demo.is_empty() { self.run_demo(el); } let Some(u) = &self.ui else { return }; if u.dirty || u.animating() { u.window.request_redraw(); }
         el.set_control_flow(if self.demo.is_empty() { ControlFlow::Wait } else { ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(15)) });
     }
 }
+fn today() -> String { jiff::Zoned::now().date().to_string() }
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init(); mt_encode::av::quiet(); 
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init(); mt_encode::av::quiet(); if std::env::args().nth(1).as_deref() == Some("--worker") { return worker::run() }
+    let place = match settings::folder().map(|d| d.join("queue")) { Some(d) => match queue::lock(&d) { Ok(l) => Some((d, l)), Err(e) => { eprintln!("{e}"); if std::env::var_os("MT_DEMO").is_none() { rfd::MessageDialog::new().set_title("minTranscode").set_description(&e).show(); } return } }, None => None };
+
     let demo = std::env::var("MT_DEMO").map(|d| d.split(';').map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default();
     let el = EventLoop::new().expect("the event loop"); let proxy = el.create_proxy(); let files = std::env::args().skip(1).collect();
-    let _ = el.run_app(Shell { ui: None, proxy, files, demo, demo_at: Instant::now() }); qcv_player::wait_retired(Duration::from_secs(3));
+    let _ = el.run_app(Shell { ui: None, place, proxy, files, demo, demo_at: Instant::now() }); qcv_player::wait_retired(Duration::from_secs(3));
 }

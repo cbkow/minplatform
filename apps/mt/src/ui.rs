@@ -1,6 +1,6 @@
 //! The window: Prepare - files, player, deliveries - and Queue. Everything is drawn here, from `min-ui`'s parts and QCView's
 //! bars; what it means is `model.rs`'s.
-use crate::{model::{self, Look, Model, Tone}, player::{Play, Shows, Sound, View}, settings as set};
+use crate::{model::{self, Look, Model, Tone}, queue::Queue, player::{Play, Shows, Sound, View}, settings as set};
 use kurbo::{Affine, Rect};
 use min_present::{Output, Presenter};
 use min_theme::tokens as t;
@@ -20,6 +20,12 @@ const LEFT: f64 = 300.0; const RIGHT: f64 = 312.0; const TABS: f64 = 44.0; const
 pub enum Tab { Prepare, Queue }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit { Tick(usize), Show(usize) }
+/// In the queue: a task, or one of its outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QHit { Toggle(usize), Stop(usize), Again(usize), Back(usize), Remove(usize), Reveal(usize, usize), Clear }
+fn reveal(file: &str) {
+    let r = if cfg!(target_os = "macos") { std::process::Command::new("/usr/bin/open").args(["-R", file]).spawn() } else { std::process::Command::new("explorer").arg(format!("/select,{file}")).spawn() }; if let Err(e) = r { log::warn!("{e}"); }
+}
 /// What the window wants from the shell: things that stop the loop for a moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ask { AddFiles, ChooseFolder, Fullscreen }
@@ -34,6 +40,7 @@ pub struct Ui {
     looked: (mpsc::Sender<(String, Result<Facts, String>)>, mpsc::Receiver<(String, Result<Facts, String>)>), wake: Arc<dyn Fn() + Send + Sync>,
     tabs: [ActionButton; 2], views: [ActionButton; 2], add: TextButton, same: TextButton, choose: TextButton, queue: TextButton, table: Table, bar: TransportBar, clips: ClipBar, scrub: Scrubber,
     sound: Picker, head: NumberField, tail: NumberField, dither: Switch, toast: Toast, hits: Vec<(Rect, Hit)>, hover: Option<Hit>,
+    pub line: Queue, q_hits: Vec<(Rect, QHit)>, q_hover: Option<QHit>, q_bar: min_ui::ScrollBar, closed: std::collections::HashSet<String>,
     viewport: Rect, middle: Rect, pub mods: Mods, pub alt: bool, pub pointer: (f64, f64), cursor: CursorIcon, pub fullscreen: bool, drop: bool, pub dirty: bool, drawn: (i32, bool), pub asks: Vec<Ask>,
 }
 
@@ -41,7 +48,7 @@ fn label(icon: &'static str, text: &str, tip: &str) -> ActionButton { let mut b 
 const SOUNDS: [(SoundChoice, &str); 3] = [(SoundChoice::AsIs, "As it is"), (SoundChoice::Stereo, "Stereo from the file"), (SoundChoice::MixDown51, "Mix 5.1 to stereo")];
 
 impl Ui {
-    pub fn new(window: Arc<Box<dyn Window>>, wake: Arc<dyn Fn() + Send + Sync>) -> Option<Ui> {
+    pub fn new(window: Arc<Box<dyn Window>>, line: Queue, wake: Arc<dyn Fn() + Send + Sync>) -> Option<Ui> {
         let instance = Presenter::instance(); let surface = instance.create_surface(window.clone()).ok()?; let size = window.surface_size();
         #[cfg(target_os = "macos")] let view = { use raw_window_handle::{HasWindowHandle, RawWindowHandle}; match window.window_handle().ok()?.as_raw() { RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr()), _ => None } };
         #[cfg(not(target_os = "macos"))] let view = None;
@@ -55,6 +62,7 @@ impl Ui {
             add: TextButton::new("Add Files\u{2026}", Variant::Secondary).size_s(), same: TextButton::new("Same Trim for All Selected", Variant::Secondary).size_s(), choose: TextButton::new("Choose\u{2026}", Variant::Secondary).size_s(), queue: TextButton::new("Add to Queue", Variant::Primary),
             table: Table::new(vec![Column::new("Files", 0.0, 80.0), Column::new("Length", 96.0, 60.0).right()]), bar: TransportBar::for_trimming(), clips: ClipBar::new(), scrub: Scrubber::new(),
             sound: Picker::new(SOUNDS.iter().map(|s| s.1.to_string()).collect(), 0), head: NumberField::new(0, 0, 14_400, 1), tail: NumberField::new(0, 0, 14_400, 1), dither: Switch::new(true), toast: Toast::new(), hits: vec![], hover: None,
+            line, q_hits: vec![], q_hover: None, q_bar: Default::default(), closed: Default::default(),
             viewport: Rect::ZERO, middle: Rect::ZERO, mods: Mods::default(), alt: false, pointer: (0.0, 0.0), cursor: CursorIcon::Default, fullscreen: false, drop: false, dirty: true, drawn: (-1, false), asks: vec![] })
     }
     fn scale(&self) -> f64 { self.window.scale_factor() }
@@ -68,10 +76,13 @@ impl Ui {
         for p in paths {
             if std::path::Path::new(&p).is_dir() { self.say("Folders cannot be added yet. Add the files in it.", ToastKind::Notice); continue }
             let (i, new) = self.model.add(&p); first.get_or_insert(i);
-            if new { let (tx, wake) = (self.looked.0.clone(), self.wake.clone()); std::thread::spawn(move || { let r = mt_encode::probe(&p); let _ = tx.send((p, r)); wake(); }); }
+            if new { self.look_at(p); }
         }
         self.tab = Tab::Prepare; if let Some(i) = first && (was == 0 || self.file.is_none()) { self.select(i); } self.dirty = true;
     }
+    /// Files that came back from the queue are read like new ones.
+    fn look_again(&mut self) { let p: Vec<String> = self.model.files.iter().filter(|f| matches!(f.look, Look::Looking)).map(|f| f.item.path.clone()).collect(); for p in p { self.look_at(p); } }
+    fn look_at(&self, p: String) { let (tx, wake) = (self.looked.0.clone(), self.wake.clone()); std::thread::spawn(move || { let r = mt_encode::probe(&p); let _ = tx.send((p, r)); wake(); }); }
     fn select(&mut self, i: usize) { self.table.sel.resize(self.model.files.len()); self.table.sel.select_only(i); self.show_file(i); }
     fn show_file(&mut self, i: usize) { let p = self.model.files.get(i).map(|f| f.item.path.clone()); if p != self.file { self.file = p; } self.dirty = true; }
     fn at(&self) -> Option<usize> { let p = self.file.as_ref()?; self.model.files.iter().position(|f| f.item.path == *p) }
@@ -125,7 +136,7 @@ impl Ui {
     }
     fn set_black(&mut self, head: Option<i64>, tail: Option<i64>) { let d = &mut self.model.wanted[self.shown].delivery; if let Some(n) = head { d.head = Pad::Frames(n as u32); } if let Some(n) = tail { d.tail = Some(Pad::Frames(n as u32)); } self.dirty = true; }
     fn blur(&mut self) { let (a, b) = (self.head.blur(), self.tail.blur()); if a.is_some() || b.is_some() { self.set_black(a, b); } }
-    fn enqueue(&mut self) { self.blur(); let n = self.model.files.len() * self.model.chosen().len(); match self.model.add_to_queue() { Ok(()) => { self.file = None; self.table.sel.resize(0); self.say(&if n == 1 { "1 output is in the queue.".to_string() } else { format!("{n} outputs are in the queue.") }, ToastKind::Positive); } Err(e) => self.say(&e, ToastKind::Notice) } }
+    fn enqueue(&mut self) { self.blur(); let n = self.model.files.len() * self.model.chosen().len(); match self.model.add_to_queue() { Ok(t) => { self.line.add(t); self.file = None; self.table.sel.resize(0); self.say(&if n == 1 { "1 output is in the queue.".to_string() } else { format!("{n} outputs are in the queue.") }, ToastKind::Positive); } Err(e) => self.say(&e, ToastKind::Notice) } }
 
     // ---- input -----------------------------------------------------------------------------------------------------------
     pub fn pointer_event(&mut self, e: &Event) {
@@ -133,7 +144,7 @@ impl Ui {
         let size = self.window.surface_size(); let bounds = Rect::new(0.0, 0.0, size.width as f64, size.height as f64); self.toast.event(e);
         if self.fullscreen { if matches!(e, Event::Down { button: min_ui::Button::Primary, .. }) { self.act(Action::TogglePlayback); } return }
         for (i, tab) in [Tab::Prepare, Tab::Queue].into_iter().enumerate() { if self.tabs[i].event(e, now) == min_ui::Response::Clicked { self.set_tab(tab); } }
-        if self.tab == Tab::Queue { return self.point_at(None) }
+        if self.tab == Tab::Queue { self.queue_event(e, now); return self.point_at(None) }
         // an open menu has the pointer to itself
         if self.sound.is_open() { let (c, _, _) = self.sound.event(e, now, &mut self.fonts, bounds, s); if let Some(i) = c { self.model.wanted[self.shown].delivery.sound = SOUNDS[i].0; } return }
         if let Event::Down { x, y, .. } = *e { if !self.head.hit(x, y) && !self.tail.hit(x, y) { self.blur(); } self.table.focused = self.table.hit(x, y); }
@@ -175,7 +186,7 @@ impl Ui {
         }
         if let Some(p) = self.play.as_mut() { p.t.end_edit_preview(); }
     }
-    pub fn wheel(&mut self, dy: f64) { let now = Instant::now(); let (x, y) = self.pointer; self.dirty = true; if self.tab != Tab::Prepare { return } if self.table.hit(x, y) { self.table.wheel(-dy, now); } else if self.scrub.hit(x, y) || self.clips.hit(x, y) { let st = self.state(); let (s, pan) = (self.scale(), self.alt); self.scrub.wheel(x, dy, pan, &st, s); } }
+    pub fn wheel(&mut self, dy: f64) { let now = Instant::now(); let (x, y) = self.pointer; self.dirty = true; if self.tab == Tab::Queue { self.q_bar.wheel(-dy, now); return } if self.table.hit(x, y) { self.table.wheel(-dy, now); } else if self.scrub.hit(x, y) || self.clips.hit(x, y) { let st = self.state(); let (s, pan) = (self.scale(), self.alt); self.scrub.wheel(x, dy, pan, &st, s); } }
     /// `raw`: the key as the transport's table takes it; keys are told both when they go down and when they come up.
     pub fn key(&mut self, k: &KeyEvent, raw: Option<qcv_player::Key>, down: bool, repeat: bool) {
         use min_ui::{Key, Named}; self.dirty = true;
@@ -199,7 +210,7 @@ impl Ui {
     fn rows(&self) -> Rows {
         Rows(self.model.files.iter().map(|f| { let l = match &f.look { Look::Looking => "\u{2026}".into(), Look::Failed(_) => "Cannot be read".into(), Look::Ready(x) => { let r = x.source.rate; if f.is_trimmed() { format!("{} of {}", model::short(f.trim().frames(), r), model::short(x.source.frames, r)) } else { model::short(x.source.frames, r) } } }; (f.name.clone(), l, f.facts().is_none()) }).collect())
     }
-    pub fn animating(&self) -> bool { let now = Instant::now(); self.play.as_ref().is_some_and(|p| p.busy()) && self.tab == Tab::Prepare || self.table.animating(now) || self.toast.is_shown() || self.sound.animating(now) || [&self.tabs[0], &self.tabs[1], &self.views[0], &self.views[1]].iter().any(|b| b.animating(now)) || [&self.add, &self.same, &self.choose, &self.queue].iter().any(|b| b.animating(now)) || self.bar.next_change(now).is_some() }
+    pub fn animating(&self) -> bool { let now = Instant::now(); self.play.as_ref().is_some_and(|p| p.busy()) && self.tab == Tab::Prepare || self.table.animating(now) || (self.tab == Tab::Queue && self.q_bar.animating(now)) || self.toast.is_shown() || self.sound.animating(now) || [&self.tabs[0], &self.tabs[1], &self.views[0], &self.views[1]].iter().any(|b| b.animating(now)) || [&self.add, &self.same, &self.choose, &self.queue].iter().any(|b| b.animating(now)) || self.bar.next_change(now).is_some() }
     /// The picture of this moment, and the interface when something in it changed.
     pub fn redraw(&mut self) {
         let size = self.window.surface_size(); let (w, h) = (size.width as f64, size.height as f64); if w < 1.0 || h < 1.0 { return } let now = Instant::now(); let s = self.scale();
@@ -210,10 +221,10 @@ impl Ui {
         self.bar.sync(self.play.as_ref().map(|p| &p.t as &dyn qcv_player::Playback), now); let st = self.state();
         if self.bar.tick(now) | self.toast.tick(now) | (!self.fullscreen && self.scrub.follow(&st, s)) { self.dirty = true; }
         let (tab, shown) = (self.tab, (st.current, st.playing)); if self.drawn != shown { self.drawn = shown; self.dirty = true; }
-        let quiet = !self.dirty && !self.table.animating(now) && !self.toast.is_shown() && ![&self.tabs[0], &self.tabs[1], &self.views[0], &self.views[1]].iter().any(|b| b.animating(now)) && ![&self.add, &self.same, &self.choose, &self.queue].iter().any(|b| b.animating(now));
+        let quiet = !self.dirty && !self.table.animating(now) && !(self.tab == Tab::Queue && self.q_bar.animating(now)) && !self.toast.is_shown() && ![&self.tabs[0], &self.tabs[1], &self.views[0], &self.views[1]].iter().any(|b| b.animating(now)) && ![&self.add, &self.same, &self.choose, &self.queue].iter().any(|b| b.animating(now));
         if !quiet {
             self.dirty = false; let mut scene = Scene::new();
-            if self.fullscreen { self.viewport = Rect::new(0.0, 0.0, w, h); } else { self.paint_tabs(&mut scene, w, s, now); if tab == Tab::Prepare { self.paint_prepare(&mut scene, w, h, s, now, &st); } else { self.paint_queue(&mut scene, w, h, s); } }
+            if self.fullscreen { self.viewport = Rect::new(0.0, 0.0, w, h); } else { self.paint_tabs(&mut scene, w, s, now); if tab == Tab::Prepare { self.paint_prepare(&mut scene, w, h, s, now, &st); } else { self.paint_queue(&mut scene, w, h, s, now); } }
             self.paint_frame_of_picture(&mut scene, s);
             let all = Rect::new(0.0, 0.0, w, h); self.toast.paint(&mut scene, &mut self.fonts, if self.fullscreen { all } else { self.middle }, s, now);
             if tab == Tab::Prepare && !self.fullscreen { self.sound.paint_menu(&mut scene, &mut self.fonts, s); self.bar.paint_tooltip(&mut scene, &mut self.fonts, s, all, now); }
@@ -229,8 +240,10 @@ impl Ui {
 
     fn paint_tabs(&mut self, scene: &mut Scene, w: f64, s: f64, now: Instant) {
         paint::rect(scene, Rect::new(0.0, 0.0, w, TABS * s), t::BACKGROUND_LAYER_1_COLOR); let mut x = PAD * s;
-        let n = self.model.tasks.len(); self.tabs[1].label = Some(if n == 0 { "Queue".into() } else { format!("Queue  {n}") });
         for (i, b) in self.tabs.iter_mut().enumerate() { b.selected = (i == 1) == (self.tab == Tab::Queue); let (bw, bh) = b.measure(&mut self.fonts, s); b.rect = Rect::new(x, (TABS * s - bh) / 2.0, x + bw, (TABS * s + bh) / 2.0); b.paint(scene, &mut self.fonts, s, now); x += bw + 4.0 * s; }
+        // how far the queue is, wherever one is
+        let (done, all) = self.line.count(); if all > 0 { let p = self.line.tasks.iter().filter(|t| !t.is_over()).map(|t| self.line.progress(t) * t.outputs.len() as f64).sum::<f64>() / all as f64; let cy = TABS * s / 2.0; let bx = w - PAD * s - 160.0 * s; min_ui::progress::bar(scene, Rect::new(bx, cy - min_ui::progress::height(s) / 2.0, w - PAD * s, cy + min_ui::progress::height(s) / 2.0), p, min_ui::progress::Tone::Neutral);
+            let l = self.fonts.layout(&format!("{done} of {all}"), Family::Sans, t::DETAIL_SIZE_M * s as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT)); min_ui::fonts::draw_layout(scene, &l, Affine::translate((bx - 12.0 * s - l.width() as f64, cy - l.height() as f64 / 2.0))); }
         paint::hline(scene, 0.0, w, TABS * s - s, s, t::DIVIDER_COLOR);
     }
     fn paint_prepare(&mut self, scene: &mut Scene, w: f64, h: f64, s: f64, now: Instant, st: &ScrubState) {
@@ -305,12 +318,62 @@ impl Ui {
         } else { self.presenter.engine.set_place(Some([v.x0 as f32, v.y0 as f32, v.width() as f32, v.height() as f32])); }
         if self.drop { for r in [Rect::new(v.x0, v.y0, v.x1, v.y0 + 2.0 * s), Rect::new(v.x0, v.y1 - 2.0 * s, v.x1, v.y1), Rect::new(v.x0, v.y0, v.x0 + 2.0 * s, v.y1), Rect::new(v.x1 - 2.0 * s, v.y0, v.x1, v.y1)] { paint::rect(scene, r, t::ACCENT_VISUAL_COLOR); } }
     }
-    fn paint_queue(&mut self, scene: &mut Scene, w: f64, h: f64, s: f64) {
-        let top = TABS * s; let (ink, sub) = (t::NEUTRAL_CONTENT_COLOR_DEFAULT, t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT); paint::rect(scene, Rect::new(0.0, top, w, h), t::BACKGROUND_LAYER_1_COLOR); self.middle = Rect::new(0.0, top, w, h); let mut y = top + PAD * s;
-        if self.model.tasks.is_empty() { let l = self.fonts.layout("Nothing is in the queue", Family::Sans, t::HEADING_SIZE_S * s as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(sub)); min_ui::fonts::draw_layout(scene, &l, Affine::translate(((w - l.width() as f64) / 2.0, (top + h) / 2.0))); return }
-        let rows: Vec<(String, String)> = self.model.tasks.iter().map(|k| { let waiting = k.outputs.iter().filter(|o| o.state == State::Waiting).count(); (k.name.clone(), format!("{} files, {} deliveries  \u{b7}  {waiting} waiting  \u{b7}  to {}", k.items.len(), k.deliveries.len(), k.folder)) }).collect();
-        for (name, what) in rows { let r = Rect::new(PAD * s, y, w - PAD * s, y + 60.0 * s); paint::rounded(scene, r, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, t::BACKGROUND_LAYER_2_COLOR); self.text(scene, &name, r.x0 + PAD * s, r.y0 + 21.0 * s, t::BODY_SIZE_M, true, ink, r.width() - 2.0 * PAD * s); self.text(scene, &what, r.x0 + PAD * s, r.y0 + 41.0 * s, t::DETAIL_SIZE_M, false, sub, r.width() - 2.0 * PAD * s); y += 68.0 * s; }
+    /// A button of the queue's rows; returns where it begins.
+    fn chip(&mut self, scene: &mut Scene, text: &str, x1: f64, cy: f64, s: f64, hit: QHit) -> f64 {
+        let l = self.fonts.layout(text, Family::Sans, t::DETAIL_SIZE_M * s as f32, t::FONT_WEIGHT_BOLD as f32, paint::color(t::NEUTRAL_CONTENT_COLOR_DEFAULT)); let w = l.width() as f64 + 20.0 * s; let r = Rect::new(x1 - w, cy - 12.0 * s, x1, cy + 12.0 * s);
+        let on = self.q_hover == Some(hit); paint::rounded(scene, r, 12.0 * s, if on { t::NEUTRAL_SELECTED_BACKGROUND_COLOR_HOVER } else { t::NEUTRAL_SUBTLE_BACKGROUND_COLOR_DEFAULT }); min_ui::fonts::draw_layout(scene, &l, Affine::translate((r.x0 + 10.0 * s, cy - l.height() as f64 / 2.0)));
+        self.q_hits.insert(0, (r, hit)); r.x0 - 6.0 * s
     }
+    fn paint_queue(&mut self, scene: &mut Scene, w: f64, h: f64, s: f64, now: Instant) {
+        let top = TABS * s; let (ink, sub, bad) = (t::NEUTRAL_CONTENT_COLOR_DEFAULT, t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT, t::NEGATIVE_CONTENT_COLOR_DEFAULT); let pad = PAD * s; paint::rect(scene, Rect::new(0.0, top, w, h), t::BACKGROUND_LAYER_1_COLOR); self.middle = Rect::new(0.0, top, w, h); self.q_hits.clear();
+        let n = self.line.tasks.len();
+        if n == 0 { let l = self.fonts.layout("Nothing is in the queue", Family::Sans, t::HEADING_SIZE_S * s as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(sub)); min_ui::fonts::draw_layout(scene, &l, Affine::translate(((w - l.width() as f64) / 2.0, (top + h) / 2.0))); return }
+        self.text(scene, &if n == 1 { "1 task".to_string() } else { format!("{n} tasks") }, pad, top + HEAD * s / 2.0, t::BODY_SIZE_S, true, ink, 300.0 * s);
+        let finished = self.line.tasks.iter().any(|t| t.outputs.iter().all(|o| matches!(o.state, State::Done { .. })));
+        let view = Rect::new(0.0, top + HEAD * s, w, h); let (head, row) = (64.0 * s, 32.0 * s); let open = |me: &Ui, i: usize| !me.closed.contains(&me.line.tasks[i].id);
+        let tall: f64 = (0..n).map(|i| head + if open(self, i) { self.line.tasks[i].outputs.len() as f64 * row + 8.0 * s } else { 0.0 } + 8.0 * s).sum(); self.q_bar.set(view, tall + pad, s); let mut y = view.y0 - self.q_bar.offset;
+        scene.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &view);
+        for i in 0..n {
+            let opened = open(self, i); let k = self.line.tasks[i].outputs.len(); let body = if opened { k as f64 * row + 8.0 * s } else { 0.0 }; let card = Rect::new(pad, y, w - pad - 8.0 * s, y + head + body); y = card.y1 + 8.0 * s; if card.y1 < view.y0 || card.y0 > view.y1 { continue }
+            paint::rounded(scene, card, t::CORNER_RADIUS_MEDIUM_DEFAULT as f64 * s, t::BACKGROUND_LAYER_2_COLOR); let hr = Rect::new(card.x0, card.y0, card.x1, card.y0 + head); self.q_hits.push((hr, QHit::Toggle(i)));
+            let (name, folder, over, some) = { let t = &self.line.tasks[i]; let c = |f: fn(&State) -> bool| t.outputs.iter().filter(|o| f(&o.state)).count(); (t.name.clone(), t.folder.clone(), t.is_over(), (c(|s| matches!(s, State::Done { .. })), c(|s| matches!(s, State::Failed { .. })), c(|s| matches!(s, State::Stopped)))) };
+            let cy = hr.y0 + 24.0 * s; let mut x1 = hr.x1 - 12.0 * s; x1 = self.chip(scene, "Remove", x1, cy, s, QHit::Remove(i));
+            if over { x1 = self.chip(scene, "Edit and Add Again", x1, cy, s, QHit::Back(i)); if some.1 + some.2 > 0 { x1 = self.chip(scene, "Try Again", x1, cy, s, QHit::Again(i)); } } else { x1 = self.chip(scene, "Stop", x1, cy, s, QHit::Stop(i)); }
+            let tx = hr.x0 + 34.0 * s; if let Some(l) = self.fonts.icon(if opened { "caret-down" } else { "caret-right" }, 12.0 * s as f32, paint::color(sub)) { min_ui::fonts::draw_layout(scene, &l, Affine::translate((hr.x0 + 12.0 * s, cy - l.height() as f64 / 2.0))); }
+            let nw = self.text(scene, &name, tx, cy, t::BODY_SIZE_M, true, ink, (x1 - tx) * 0.5); let mut what = format!("{} of {k} done", some.0); if some.1 > 0 { what += &format!("  \u{b7}  {} failed", some.1); } if some.2 > 0 { what += &format!("  \u{b7}  {} stopped", some.2); } what += &format!("  \u{b7}  {}", std::path::Path::new(&folder).file_name().map_or(folder.clone(), |f| f.to_string_lossy().into_owned()));
+            self.text(scene, &what, tx + nw + 14.0 * s, cy, t::DETAIL_SIZE_M, false, if some.1 > 0 { bad } else { sub }, x1 - tx - nw - 28.0 * s);
+            let p = self.line.progress(&self.line.tasks[i]); min_ui::progress::bar(scene, Rect::new(tx, hr.y0 + 46.0 * s, hr.x1 - 12.0 * s, hr.y0 + 46.0 * s + min_ui::progress::height(s)), p, if some.1 > 0 && over { min_ui::progress::Tone::Negative } else { min_ui::progress::Tone::Neutral });
+            if !opened { continue }
+            for j in 0..k {
+                let r = Rect::new(card.x0, hr.y1 + j as f64 * row, card.x1, hr.y1 + (j + 1) as f64 * row); if r.y1 < view.y0 || r.y0 > view.y1 { continue } let cy = r.center().y;
+                let (file, deliv, state, left) = { let t = &self.line.tasks[i]; let o = &t.outputs[j]; (t.item(&o.item).map_or(String::new(), |i| i.path.rsplit(['/', '\\']).next().unwrap_or("").to_string()), t.delivery(&o.delivery).map_or(String::new(), |d| d.name.clone()), o.state.clone(), (self.line.left(o), self.line.running.get(&o.id).map_or(0, |r| r.of))) };
+                let (c1, c2, c3) = (tx, tx + (r.width() - 46.0 * s) * 0.30, tx + (r.width() - 46.0 * s) * 0.48); self.text(scene, &file, c1, cy, t::DETAIL_SIZE_M, false, ink, c2 - c1 - 12.0 * s); self.text(scene, &deliv, c2, cy, t::DETAIL_SIZE_M, false, sub, c3 - c2 - 12.0 * s); let end = r.x1 - 12.0 * s;
+                match state {
+                    State::Waiting => { self.text(scene, "Waiting", c3, cy, t::DETAIL_SIZE_M, false, sub, end - c3); }
+                    State::Stopped => { self.text(scene, "Stopped", c3, cy, t::DETAIL_SIZE_M, false, sub, end - c3); }
+                    State::Running { frames } => { let f = if left.1 > 0 { frames as f64 / left.1 as f64 } else { 0.0 }; let bx = end - 210.0 * s; min_ui::progress::bar(scene, Rect::new(c3, cy - min_ui::progress::height(s) / 2.0, bx, cy + min_ui::progress::height(s) / 2.0), f, min_ui::progress::Tone::Neutral); self.text(scene, &format!("{:.0} %{}", f * 100.0, left.0.map_or(String::new(), |l| format!("  \u{b7}  {}", model::left(l)))), bx + 12.0 * s, cy, t::DETAIL_SIZE_M, false, ink, 196.0 * s); }
+                    State::Done { file } => { let x = self.chip(scene, if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in Explorer" }, end, cy, s, QHit::Reveal(i, j)); self.text(scene, &file.rsplit(['/', '\\']).next().unwrap_or("").to_string(), c3, cy, t::DETAIL_SIZE_M, false, ink, x - c3 - 12.0 * s); }
+                    State::Failed { why } => { self.text(scene, &why, c3, cy, t::DETAIL_SIZE_M, false, bad, end - c3); }
+                }
+            }
+        }
+        scene.pop_layer(); self.q_bar.paint(scene, now); if finished { self.chip(scene, "Clear Finished", w - pad - 8.0 * s, top + HEAD * s / 2.0, s, QHit::Clear); }
+    }
+    fn queue_event(&mut self, e: &Event, now: Instant) {
+        if self.q_bar.event(e, now).0 { return } let top = (TABS + HEAD) * self.scale();
+        // a row scrolled under the head is not there
+        self.q_hover = e.pos().and_then(|(x, y)| self.q_hits.iter().find(|(r, h)| r.contains(kurbo::Point::new(x, y)) && (*h == QHit::Clear || y >= top)).map(|h| h.1));
+        if !matches!(e, Event::Down { button: min_ui::Button::Primary, .. }) { return }
+        match self.q_hover {
+            Some(QHit::Toggle(i)) => { let id = self.line.tasks[i].id.clone(); if !self.closed.remove(&id) { self.closed.insert(id); } }
+            Some(QHit::Stop(i)) => self.line.stop(i), Some(QHit::Again(i)) => self.line.try_again(i), Some(QHit::Remove(i)) => self.line.remove(i), Some(QHit::Clear) => self.line.clear_finished(),
+            Some(QHit::Back(i)) => { let t = self.line.tasks[i].clone(); let paths = self.model.take_back(&t); self.add_files(paths); self.look_again(); }
+            Some(QHit::Reveal(i, j)) => if let State::Done { file } = &self.line.tasks[i].outputs[j].state { if std::path::Path::new(file).exists() { reveal(file); } else { self.say("The file is not there any more.", ToastKind::Notice); } }, None => {}
+        }
+        self.q_hover = None;
+    }
+    /// What the workers said; called whenever one speaks, whether the window shows or not.
+    pub fn work(&mut self) { if self.line.poll() { self.dirty = true; } }
 
     // ---- scripted looks (`MT_DEMO`) ------------------------------------------------------------------------------------------
     pub fn demo(&mut self, line: &str) {
@@ -320,6 +383,7 @@ impl Ui {
             "seek" => if let Some(p) = self.play.as_mut() { p.t.seek_to_frame(n(0) as i32); }, "in" => self.act(Action::SetInPoint), "out" => self.act(Action::SetOutPoint), "play" => self.act(Action::TogglePlayback),  "black" => self.set_black(Some(n(0) as i64), Some(n(1) as i64)), "folder" => self.set_folder(arg.into()), "enqueue" => self.enqueue(), "all" => { self.table.sel.select_all(); self.dirty = true; } "same" => { let to: Vec<usize> = self.table.sel.iter().collect(); if let Some(i) = self.at() { self.model.trim_like(i, &to); } self.dirty = true; }
             "move" => self.pointer_event(&Event::Move { x: n(0) * s, y: n(1) * s }), "down" => self.pointer_event(&Event::Down { x: n(0) * s, y: n(1) * s, button: min_ui::Button::Primary }), "up" => self.pointer_event(&Event::Up { x: n(0) * s, y: n(1) * s, button: min_ui::Button::Primary }),
             "click" => { let (x, y) = (n(0) * s, n(1) * s); for e in [Event::Move { x, y }, Event::Down { x, y, button: min_ui::Button::Primary }, Event::Up { x, y, button: min_ui::Button::Primary }] { self.pointer_event(&e); } }
+            "queue" => for t in &self.line.tasks { eprintln!("MT_DEMO: {} {:?}", t.name, t.outputs.iter().map(|o| (o.uses, &o.state)).collect::<Vec<_>>()); },
             "say" => { let i = self.at(); eprintln!("MT_DEMO: trim {:?}  frame {}  shown {:?}", i.map(|i| self.model.files[i].item.trim), self.state().current, self.play.as_ref().map(|p| (&p.shows, p.t.stats.loops, p.t.stats.dropped))); }
             "shot" => { if let Some((px, w, h)) = self.presenter.capture_window() { let o = |v: f32| { let v = v.clamp(0.0, 1.0); ((if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as u8 }; let b: Vec<u8> = px.chunks(4).flat_map(|c| [o(c[0]), o(c[1]), o(c[2])]).collect(); if let Ok(f) = std::fs::File::create(arg) { let mut e = png::Encoder::new(std::io::BufWriter::new(f), w, h); e.set_color(png::ColorType::Rgb); e.set_depth(png::BitDepth::Eight); let _ = e.write_header().and_then(|mut w| w.write_image_data(&b)); eprintln!("MT_DEMO: wrote {arg}"); } } }
             _ => eprintln!("MT_DEMO: {line}?"),

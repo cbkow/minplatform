@@ -3485,7 +3485,9 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "env_logger",
+ "jiff",
  "kurbo 0.13.1",
+ "libc",
  "log",
  "min-paths",
  "min-present",
@@ -3501,8 +3503,11 @@ dependencies = [
  "qcv-timeline",
  "raw-window-handle",
  "rfd",
+ "serde",
+ "serde_json",
  "vello",
  "wgpu",
+ "windows-sys 0.60.2",
  "winit 0.31.0-beta.4",
 ]
 

@@ -4,7 +4,8 @@
   (`tools/ffmpeg/build-macos-encode.sh`), S30, `crates/mt-task` (the decisions, tests only), `crates/mt-encode`, the engine (rows
   671-672; `tools/mt-check/check.py` after every change to it). Step 4 (row 673): black as a clip in the
   player, QCView's clip bar and transport bar in `crates/qcv-bars`. Step 5 (row 674): `apps/mt`,
-  the window with Prepare. Next: step 6, the queue that runs. The plan and the stage's build spec are the owner's local documents; the local memory says where.
+  the window with Prepare. Step 6 (row 675): the queue
+  runs, in worker processes. Next: step 7, presets (with OCIO and the faster encoders). The plan and the stage's build spec are the owner's local documents; the local memory says where.
 - **UFB 2.1.2 is RELEASED on macOS and PACKED for the Store (2026-12-16, tag `ufb-v2.1.2` at `1f889b1`, rows 668-669; it
   takes 2.1.1's place in the Store; copies in `~/Desktop/UFB 2.1.2 release`):** a link opens in a tab of its own with one
   pane, a second pane never starts on the folder beside it, the sidebar's sections are the tab strip's grey.

@@ -117,6 +117,7 @@ def main():
     if p: d = ff('-i', p, '-frames:v', 1, '-vf', 'crop=300:360:340:0,format=gray', '-f', 'rawvideo', '-'); say('the clear half is black', set(d) <= {0, 1}, str(sorted(set(d))))
     print('REFUSED IN WORDS'); r, o, e = mt('make', s('mono8.mov'), OUT, 'prores-422hq', 'sound=stereo'); say('eight tracks without names: asks', r != 0 and 'Pick' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'h264', 'in=90', 'out=110'); say('a damaged frame, on the way to the card', r != 0 and 'Frame 100' in e, e)
+    r, o, e = mt('make', s('broken.mov'), OUT, 'prores-422hq'); say('a damaged frame, in a copy', r != 0 and 'Frame 100' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'hevc-10', 'in=90', 'out=110'); say('a damaged frame', r != 0 and 'Frame 100' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'hevc-10', 'in=101', 'out=110'); say('the damage is outside the trim: made', r == 0, e)
     r, o, e = mt('make', s('hq2398.mov'), OUT, 'prores-422hq', 'in=5', 'out=999'); say('a trim outside the file', r != 0 and 'in and out' in e, e)

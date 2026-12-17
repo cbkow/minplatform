@@ -1,6 +1,6 @@
 //! What Prepare holds: the files with their trims, the deliveries, where the outputs go. No window in here.
 use mt_encode::Facts;
-use mt_task::{delivery::{Codec, Delivery, Pad, ProRes, Size}, sound::{self, Plan, SoundChoice}, task::{self, Item, Lengths, Task, Trim}, way::{self, Picked, Way}, Rate};
+use mt_task::{delivery::{Codec, Delivery, Pad, ProRes, Size}, sound::{self, Plan, SoundChoice}, task::{self, Item, Lengths, Task, Trim, Uses}, way::{self, Picked, Way}, Rate};
 use qcv_timeline::{Clip, ClipMediaKind, MediaInfo, SourceMode, Timeline, Track, TRACK_A};
 use std::path::PathBuf;
 
@@ -27,10 +27,12 @@ pub enum Tone { Plain, Wrong }
 pub struct Outcome { pub timeline: Timeline, pub program: String, pub lengths: Lengths, pub picked: Picked }
 
 #[derive(Default)]
-pub struct Model { pub files: Vec<File>, pub wanted: Vec<Wanted>, pub folder: Option<PathBuf>, pub own_tail: i64, pub tasks: Vec<Task> }
+pub struct Model { pub files: Vec<File>, pub wanted: Vec<Wanted>, pub folder: Option<PathBuf>, pub own_tail: i64 }
 
 /// `00:01:05:12`, counted from nothing, at the rate's whole number of frames.
 pub fn length(frames: i64, rate: Rate) -> String { let r = (rate.as_f64().round() as i64).max(1); let s = frames.max(0) / r; format!("{:02}:{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60, frames.max(0) % r) }
+/// What is left, as people say it.
+pub fn left(seconds: f64) -> String { let s = seconds.round() as i64; if s < 60 { format!("{} s left", s.max(1)) } else { format!("{} min left", (s + 30) / 60) } }
 /// `0:30`, or `1:02:03` from an hour on.
 pub fn short(frames: i64, rate: Rate) -> String { let s = (frames as f64 / rate.as_f64().max(1.0)).round() as i64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 pub fn rate_text(r: Rate) -> String { let f = r.as_f64(); if r.den == 1 { r.num.to_string() } else { format!("{f:.3}").trim_end_matches('0').trim_end_matches('.').to_string() } }
@@ -96,12 +98,22 @@ impl Model {
         if self.folder.is_none() { return Some("Choose where the files go.".into()) }
         None
     }
+    /// What making it keeps busy.
+    fn uses(&self, file: usize, delivery: usize) -> Uses { match self.outcome(file, delivery) { Ok(o) if o.picked.way == Way::Copy => Uses::Disk, Ok(_) if cfg!(target_os = "macos") && matches!(self.wanted[delivery].delivery.encode, Codec::Prores { .. }) => Uses::Hardware, _ => Uses::Processor } }
+    /// A queued task's files back into the list, with their trims, its deliveries and its folder. The task stays what it was.
+    pub fn take_back(&mut self, t: &Task) -> Vec<String> {
+        for i in &t.items { let at = self.add(&i.path).0; let f = &mut self.files[at]; f.item = Item { id: f.item.id.clone(), ..i.clone() }; f.first = i.trim.map(|t| t.first).filter(|n| *n > 0); f.last = i.trim.map(|t| t.end - 1); }
+        for w in &mut self.wanted { w.on = false; } for d in &t.deliveries { match self.wanted.iter_mut().find(|w| w.delivery.id == d.id) { Some(w) => *w = Wanted { delivery: d.clone(), on: true }, None => self.wanted.push(Wanted { delivery: d.clone(), on: true }) } }
+        self.folder = Some(t.folder.clone().into()); t.items.iter().map(|i| i.path.clone()).collect()
+    }
     /// All files, every ticked delivery, as one task. The files leave the list: they are the queue's now.
-    pub fn add_to_queue(&mut self) -> Result<(), String> {
+    pub fn add_to_queue(&mut self) -> Result<Task, String> {
         if let Some(w) = self.obstacle() { return Err(w) }
         let items: Vec<Item> = self.files.iter().map(|f| f.item.clone()).collect(); let ds = self.chosen().iter().map(|&i| self.wanted[i].delivery.clone()).collect();
         let name = match items.len() { 1 => self.files[0].name.clone(), n => format!("{} and {} more", self.files[0].name, n - 1) };
-        let t = Task::new(&name, &self.folder.as_ref().expect("looked at above").to_string_lossy(), items, ds, self.tail()); self.tasks.push(t); self.files.clear(); Ok(())
+        let mut t = Task::new(&name, &self.folder.as_ref().expect("looked at above").to_string_lossy(), items, ds, self.tail());
+        let on = self.chosen(); let mut uses = (0..self.files.len()).flat_map(|f| on.iter().map(move |&d| (f, d))).map(|(f, d)| self.uses(f, d)).collect::<Vec<_>>().into_iter(); for o in &mut t.outputs { o.uses = uses.next().expect("one for each"); }
+        self.files.clear(); Ok(t)
     }
 }
 
@@ -146,7 +158,8 @@ mod tests {
         let Some(p) = clip("n.mov", 2, &HQ) else { return }; let mut m = with(&[&p]); let (hq, h264) = (at(&m, "prores-422hq"), at(&m, "h264"));
         assert!(m.notes(0, hq)[0].1.contains("copied untouched")); assert!(m.notes(0, h264).iter().any(|n| n.1.contains("AAC")));
         assert_eq!(m.obstacle().as_deref(), Some("Choose where the files go.")); m.wanted[hq].delivery.sound = SoundChoice::MixDown51; assert!(m.obstacle().unwrap().contains("No 5.1")); m.wanted[hq].delivery.sound = SoundChoice::AsIs;
-        m.folder = Some("/out".into()); m.own_tail = 1; m.add_to_queue().unwrap(); assert!(m.files.is_empty()); let t = &m.tasks[0]; assert_eq!((t.outputs.len(), t.own_tail), (2, Pad::Frames(1)));
+        m.folder = Some("/out".into()); m.own_tail = 1; m.files[0].set_points(Some(5), None); let t = m.add_to_queue().unwrap(); assert!(m.files.is_empty()); assert_eq!((t.outputs.len(), t.own_tail), (2, Pad::Frames(1))); assert_eq!(t.outputs.iter().map(|o| o.uses).collect::<Vec<_>>(), [Uses::Disk, Uses::Processor]);
+        m.wanted[h264].on = false; m.take_back(&t); assert_eq!((m.files.len(), m.files[0].first, m.wanted[h264].on), (1, Some(5), true)); m.files.clear();
         assert!(m.add_to_queue().is_err()); m.add("/no/such.mov"); assert!(m.obstacle().unwrap().contains("being read")); m.looked("/no/such.mov", mt_encode::probe("/no/such.mov").map_err(|e| e)); assert!(m.obstacle().unwrap().starts_with("such.mov: The file could not be opened"));
         let _ = std::fs::remove_file(p);
     }
