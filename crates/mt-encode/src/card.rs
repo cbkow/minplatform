@@ -20,16 +20,36 @@ impl Grid { /// the same samples, counted from the other end
 struct Part { plane: usize, offset: u32, step: u32, shift: u32, bits: u32, float: bool, width: u32, height: u32, turned: (u32, u32), x: Grid, y: Grid }
 struct Plane { at: usize, rows: usize, bytes: usize }
 
+/// The card as this process has it, set up once: the next file finds it ready, its passes and the colour kernel (seconds on Windows) compiled.
+struct Ready { device: wgpu::Device, queue: wgpu::Queue, pipes: std::sync::Arc<std::collections::HashMap<&'static str, wgpu::ComputePipeline>>, most: u32 }
+static READY: std::sync::Mutex<Option<Ready>> = std::sync::Mutex::new(None);
+static CHAIN: std::sync::Mutex<Option<qcv_color::MinColorPass>> = std::sync::Mutex::new(None);
+fn ready() -> Res<(wgpu::Device, wgpu::Queue, std::sync::Arc<std::collections::HashMap<&'static str, wgpu::ComputePipeline>>, u32)> {
+    let mut r = READY.lock().unwrap_or_else(|e| e.into_inner());
+    if r.is_none() {
+        let instance = min_present::Presenter::instance();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|_| "No graphics card was found.")?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("mt-encode"), required_limits: adapter.limits(), ..Default::default() })).map_err(|e| format!("The graphics card did not start: {e}."))?;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("card"), source: wgpu::ShaderSource::Wgsl(include_str!("card.wgsl").into()) });
+        let pipes = ["unpack", "across", "down", "mix3", "join", "split", "pack"].into_iter().map(|n| (n, device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(n), layout: None, module: &module, entry_point: Some(n), compilation_options: Default::default(), cache: None }))).collect();
+        let most = device.limits().max_texture_dimension_2d; *r = Some(Ready { device, queue, pipes: std::sync::Arc::new(pipes), most });
+    }
+    let r = r.as_ref().expect("made above"); Ok((r.device.clone(), r.queue.clone(), r.pipes.clone(), r.most))
+}
+
 pub struct Card {
-    device: wgpu::Device, queue: wgpu::Queue, pipes: std::collections::HashMap<&'static str, wgpu::ComputePipeline>,
+    device: wgpu::Device, queue: wgpu::Queue, pipes: std::sync::Arc<std::collections::HashMap<&'static str, wgpu::ComputePipeline>>,
     source: P, rgb: bool, full: bool, alpha_in: bool, matrix: Matrix, turns: u8, parts: Vec<Part>, size: (u32, u32),
-    out: P, out_bits: u32, out_parts: Vec<(u32, u32, Grid, Grid)>, to: Picked, dither: bool, color: Option<Box<dyn ColorPass>>, out_matrix: Matrix, tags: Tags,
+    out: P, out_bits: u32, out_parts: Vec<(u32, u32, Grid, Grid)>, to: Picked, dither: bool, color: Option<qcv_color::MinColorPass>, out_matrix: Matrix, tags: Tags,
     waiting: VecDeque<Waiting>, steps: Vec<Step>,
 }
 fn tex(v: &wgpu::TextureView) -> wgpu::BindingResource<'_> { wgpu::BindingResource::TextureView(v) }
 struct Waiting { buffer: wgpu::Buffer, done: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>> }
 /// How a component gets from one grid to another: the weights, kept for every frame.
 struct Step { key: (usize, usize), across: (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer, u32), down: (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer, u32) }
+
+/// The colour kernel waits for the next file.
+impl Drop for Card { fn drop(&mut self) { if let Some(p) = self.color.take() { *CHAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(p); } } }
 
 /// The planar format the card writes for an encoder's own; FFmpeg only interleaves after that.
 pub fn planar(encoder: P) -> P { match encoder { P::AV_PIX_FMT_P210LE => P::AV_PIX_FMT_YUV422P10LE, P::AV_PIX_FMT_P416LE => P::AV_PIX_FMT_YUV444P16LE, P::AV_PIX_FMT_AYUV64LE => P::AV_PIX_FMT_YUVA444P16LE, p => p } }
@@ -82,13 +102,8 @@ impl Card {
         let out = planar(s.encoder); let o = unsafe { &*ff::av_pix_fmt_desc_get(out) }; let out_tags = tags(s.tags, rgb, s.color.is_some()); let (ox, oy) = grids(o, out_tags.chroma);
         let out_parts = (0..o.nb_components as usize).map(|i| if i == 1 || i == 2 { (s.picked.width >> o.log2_chroma_w, s.picked.height >> o.log2_chroma_h, ox, oy) } else { (s.picked.width, s.picked.height, FULL, FULL) }).collect();
 
-        let instance = min_present::Presenter::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|_| "No graphics card was found.")?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("mt-encode"), required_limits: adapter.limits(), ..Default::default() })).map_err(|e| format!("The graphics card did not start: {e}."))?;
-        let most = device.limits().max_texture_dimension_2d; if w.max(h).max(s.picked.width).max(s.picked.height) > most { return Err(format!("The graphics card takes pictures up to {most} pixels wide.")) }
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("card"), source: wgpu::ShaderSource::Wgsl(include_str!("card.wgsl").into()) });
-        let pipes = ["unpack", "across", "down", "mix3", "join", "split", "pack"].into_iter().map(|n| (n, device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(n), layout: None, module: &module, entry_point: Some(n), compilation_options: Default::default(), cache: None }))).collect();
-        let color = s.color.map(|c| Box::new(qcv_color::MinColorPass::new(&device, &queue, *c)) as Box<dyn ColorPass>);
+        let (device, queue, pipes, most) = ready()?; if w.max(h).max(s.picked.width).max(s.picked.height) > most { return Err(format!("The graphics card takes pictures up to {most} pixels wide.")) }
+        let color = s.color.map(|c| { let kept = CHAIN.lock().unwrap_or_else(|e| e.into_inner()).take(); match kept { Some(mut p) => { p.set_chain(*c); p } None => qcv_color::MinColorPass::new(&device, &queue, *c) } });
         Ok(Card { matrix: min_ffmpeg::yuv_planar::effective_matrix(s.tags.matrix), out_matrix: min_ffmpeg::yuv_planar::effective_matrix(out_tags.matrix), full: if rgb { s.tags.range != ff::AVColorRange::AVCOL_RANGE_MPEG } else { s.tags.range == ff::AVColorRange::AVCOL_RANGE_JPEG },
             device, queue, pipes, source, rgb, alpha_in, turns, parts, size, out, out_bits: o.comp[0].depth as u32, out_parts, to: s.picked.clone(), dither: s.dither, color, tags: out_tags, waiting: VecDeque::new(), steps: vec![] })
     }
@@ -274,4 +289,9 @@ mod tests {
             assert!(off < 2.1, "{name}: off by {off} of 1023");
         }
     }
+}
+#[cfg(test)]
+mod kept {
+    /// The second file does not wait for the card again.
+    #[test] fn the_card_is_set_up_once() { let t = std::time::Instant::now(); let a = super::ready().unwrap(); let first = t.elapsed(); let t = std::time::Instant::now(); let b = super::ready().unwrap(); assert!(std::sync::Arc::ptr_eq(&a.2, &b.2) && t.elapsed() <= first); }
 }
