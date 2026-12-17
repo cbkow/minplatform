@@ -135,9 +135,10 @@ def main():
     r, o, e = mt('make', s('hq2398.mov'), OUT, 'h264', 'most=0.1'); say('a size nobody can reach: told, and nothing left', r != 0 and 'MB' in e, e)
     if MAC: r, o, e = mt('make', s4, OUT, 'hevc-10', 'alpha=keep', 'most=0.15'); p = o.split('\t')[0]; say("with alpha, Apple's encoder", r != 0 and 'MB' in e or os.path.getsize(p) <= 150000, e or f'{os.path.getsize(p) / 1e6:.3f} MB')
     experts(s)
+    # the LUT's path goes into FFmpeg's filter without its drive: a colon would end the filter's words
     print('COLOR'); cube = os.path.join(W, 'look.cube'); n = 17
     with open(cube, 'w') as f: f.write(f'LUT_3D_SIZE {n}\n' + ''.join('%.6f %.6f %.6f\n' % (b / (n - 1) * 0.8 + 0.1, (g / (n - 1)) ** 1.2, r / (n - 1) * 0.6 + 0.2) for b in range(n) for g in range(n) for r in range(n)))
-    named = os.path.splitdrive(cube)[1].replace('\\', '/');   # a colon in a filter's words would end them: the drive is the one this runs on hq = s('hq2398.mov')
+    named = os.path.splitdrive(cube)[1].replace('\\', '/'); hq = s('hq2398.mov')
     p = make('a LUT alone', 'hq2398.mov', 'prores-422hq', 'Card', 10, 33, 0, 0, f'lut={cube}'); near(hq, p, 10, 24, 0, 38, f"format=gbrp16le,lut3d=file='{named}':interp=tetrahedral")
     if p: v = video(p); say('tagged Rec.709', (v.get('color_primaries'), v.get('color_transfer'), v.get('color_space')) == ('bt709', 'bt709', 'bt709'), str((v.get('color_primaries'), v.get('color_transfer'))))
     p = make('a LUT, in a delivery that leaves the color', 'hq2398.mov', 'prores-422hq', 'Copy', 10, 33, 0, 0, f'lut={cube}', 'leave=1')
