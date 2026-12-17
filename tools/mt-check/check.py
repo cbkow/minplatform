@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""The transcoder's engine against FFmpeg's own program: every frame and every sample. Synthetic clips only, made here.
+    python3 tools/mt-check/check.py FFMPEG_FOLDER MT_ENCODE WORK_FOLDER        (FFMPEG_FOLDER: the encoding build, with bin and lib)
+"""
+import array, hashlib, json, os, shutil, subprocess, sys
+FF, MT, W = (os.path.abspath(p) for p in sys.argv[1:4]); EXE = '.exe' if os.name == 'nt' else ''; MAC = sys.platform == 'darwin'
+SRC, OUT = os.path.join(W, 'src'), os.path.join(W, 'out'); ENV = dict(os.environ)
+if MAC: ENV['DYLD_LIBRARY_PATH'] = os.path.join(FF, 'lib')
+else: ENV['PATH'] = os.path.join(FF, 'bin') + os.pathsep + ENV['PATH']
+def ff(*a):
+    r = subprocess.run([os.path.join(FF, 'bin', 'ffmpeg' + EXE), '-y', '-hide_banner', '-loglevel', 'error', *map(str, a)], capture_output=True)
+    if r.returncode: raise SystemExit('ffmpeg: ' + r.stderr.decode()[:900])
+    return r.stdout
+def probe(p): return json.loads(subprocess.run([os.path.join(FF, 'bin', 'ffprobe' + EXE), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', p], capture_output=True).stdout)
+def mt(*a): r = subprocess.run([MT, *map(str, a)], capture_output=True, env=ENV, text=True); return r.returncode, r.stdout.strip(), r.stderr.strip()
+TAG = ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv']
+def pic(size, rate, secs, fmt='yuv422p10le'): return ['-f', 'lavfi', '-i', f'testsrc2=s={size}:r={rate}:d={secs},format={fmt},noise=alls=6:allf=t,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv']
+def noise(secs): return ['-f', 'lavfi', '-i', f'anoisesrc=r=48000:a=0.4:d={secs}:seed=11[l];anoisesrc=r=48000:a=0.4:d={secs}:seed=23[r];[l][r]amerge,aformat=channel_layouts=stereo']   # aevalsrc's random() repeats itself: no use for finding a place
+def snd(expr, secs, layout): return ['-f', 'lavfi', '-i', f'aevalsrc=exprs={expr}:c={layout}:s=48000:d={secs}']
+KS = lambda p, f='yuv422p10le': ['-c:v', 'prores_ks', '-profile:v', p, '-vendor', 'apl0', '-pix_fmt', f, *TAG]
+SINES = '|'.join(f'sin({f}*2*PI*t*(1+t/97))*{a}' for f, a in ((440, .9), (550, .9), (660, .9), (60, .9), (770, .9), (880, .9)))
+def sources():
+    os.makedirs(SRC, exist_ok=True); s = lambda n: os.path.join(SRC, n)
+    def make(n, *a):
+        if not os.path.exists(s(n)): ff(*a, s(n))
+    make('hq2398.mov', *pic('1920x1080', '24000/1001', 10), *noise(10.01), *KS(3), '-c:a', 'pcm_s24le', '-timecode', '01:00:00:00', '-t', '10.01')
+    make('std2997.mov', *pic('1280x720', '30000/1001', 8), *snd(SINES, 8.008, '5.1'), *noise(8.008), '-map', '0:v', '-map', '1:a', '-map', '2:a', *KS(2), '-c:a', 'pcm_s24le', '-timecode', '00:59:58;00')
+    make('short_sound.mov', *pic('640x360', '25', 4), *noise(2), *KS(3), '-c:a', 'pcm_s16le')
+    make('h264_25.mp4', *pic('1280x720', '25', 6, 'yuv420p'), *noise(6), '-c:v', 'libx264', '-crf', '12', '-pix_fmt', 'yuv420p', *TAG, '-c:a', 'aac', '-b:a', '256k')
+    make('p4444_50.mov', *pic('640x360', '50', 4, 'yuv444p10le'), *KS(4, 'yuv444p10le'))
+    make('hq2398.mkv', '-i', s('hq2398.mov'), '-map', '0:v', '-map', '0:a', '-c', 'copy'); make('float.mov', *pic('640x360', '24', 3), *noise(3), *KS(3), '-c:a', 'pcm_f32le')
+    make('mono8.mov', *pic('640x360', '24', 2), *sum((snd(f'sin({200+100*i}*2*PI*t)*0.5', 2, 'mono') for i in range(8)), []), *sum((['-map', f'{i}'] for i in range(9)), []), *KS(3), '-c:a', 'pcm_s24le')
+    make('dnx.mxf', *pic('1920x1080', '24000/1001', 3), *noise(3.003), '-c:v', 'dnxhd', '-profile:v', 'dnxhr_hqx', '-pix_fmt', 'yuv422p10le', *TAG, '-c:a', 'pcm_s24le', '-timecode', '10:00:00:00')
+    if not os.path.exists(s('broken.mov')):
+        # one frame's data overwritten in the middle
+        b = bytearray(open(s('hq2398.mov'), 'rb').read()); p = [i for i in json.loads(subprocess.run([os.path.join(FF, 'bin', 'ffprobe' + EXE), '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pos,size', '-of', 'json', s('hq2398.mov')], capture_output=True).stdout)['packets']][100]
+        a = int(p['pos']); b[a:a + int(p['size'])] = bytes(int(p['size'])); open(s('broken.mov'), 'wb').write(b)
+fails = 0
+def say(name, good, note=''):
+    global fails; fails += not good; print(('  ok    ' if good else '  WRONG ') + name + (f'   {note}' if note else ''))
+def hashes(p, copy=False, fmt=None): return [l.split(',')[-1].strip() for l in ff('-i', p, '-map', '0:v:0', *(['-c', 'copy'] if copy else ['-pix_fmt', fmt] if fmt else []), '-fps_mode', 'passthrough', '-f', 'framemd5', '-').decode().splitlines() if l and l[0] != '#']
+def pcm(p, track=0, fmt='s32le'): return ff('-i', p, '-map', f'0:a:{track}', '-c:a', 'pcm_' + fmt, '-f', fmt, '-')
+def first(frames, rate, hz=48000): n, d = map(int, (rate.split('/') + ['1'])[:2]); return (2 * frames * d * hz + n) // (2 * n)
+def make(title, src, delivery, way, a=None, b=None, head=0, tail=0, *extra):
+    """a, b: first and last frame kept"""
+    print(title); args = [f'head={head}', f'tail={tail}', *extra] + ([f'in={a}'] if a is not None else []) + ([f'out={b}'] if b is not None else [])
+    r, o, e = mt('make', os.path.join(SRC, src), OUT, delivery, *args); say(f'made, {way}', r == 0 and f'\t{way}\t' in o, o.split('\t', 1)[-1].split('\n')[0] if r == 0 else e)
+    return o.split('\t')[0] if r == 0 else None
+def black(p, at):
+    "exact black in the format's own numbers"
+    for i in at:
+        d = ff('-i', p, '-map', '0:v:0', '-vf', f'select=eq(n\\,{i})', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv444p16le', '-f', 'rawvideo', '-'); v = array.array('H', d); n = len(v) // 3
+        if not n or set(v[:n]) != {4096} or set(v[n:]) != {32768}: return False
+    return True
+def sound(src, out, a, n, head, tail, rate, track=0, otrack=0):
+    x, y = pcm(src, track), pcm(out, otrack); st = [s for s in probe(out)['streams'] if s['codec_type'] == 'audio'][otrack]; k = 4 * st['channels']
+    H, P0, T = first(head, rate), first(a, rate), first(head + n + tail, rate); E = first(head + n, rate); want = x[P0 * k:(P0 + E - H) * k]
+    # the same samples one frame off must not pass, or the test is worth nothing
+    say('sound: the clip can tell one sample from the next', want[k:k + 4000] not in (want[:4000],) and x.count(want[4000:4400]) == 1)
+    say('sound: the same samples, silence around them', len(y) == T * k and y[H * k:H * k + len(want)] == want and not any(y[:H * k]) and not any(y[H * k + len(want):]), f"{len(y)//k} samples, {st['codec_name']}")
+def tc(p): return next((s['tags']['timecode'] for s in probe(p)['streams'] if 'timecode' in s.get('tags', {})), None)
+def video(p): return next(s for s in probe(p)['streams'] if s['codec_type'] == 'video')
+
+def main():
+    sources(); shutil.rmtree(OUT, ignore_errors=True); os.makedirs(OUT); s = lambda n: os.path.join(SRC, n)
+    for title, src, d, rate, a, b, h, t, code in (('COPY, whole file', 'hq2398.mov', 'prores-422hq', '24000/1001', 0, 239, 0, 0, '01:00:00:00'), ('COPY, trimmed, black at both ends', 'hq2398.mov', 'prores-422hq', '24000/1001', 37, 200, 48, 4, '00:59:59:13'),
+            ('COPY out of a Matroska file', 'hq2398.mkv', 'prores-422hq', '24000/1001', 37, 200, 0, 2, None), ('COPY, sound shorter than the picture', 'short_sound.mov', 'prores-422hq', '25', 10, 99, 0, 3, None)):
+        p = make(title, src, d, 'Copy', a, b, h, t)
+        if not p: continue
+        x, y = hashes(s(src), True)[a:b + 1], hashes(p, True); say('program: the same bytes, frame for frame', y[h:h + len(x)] == x and len(y) == h + len(x) + t, f'{len(x)} frames')
+        if h or t: say('black is exact', black(p, [i for i in ([0, h - 1] if h else []) + ([h + len(x), h + len(x) + t - 1] if t else [])]))
+        sound(s(src), p, a, len(x), h, t, rate)
+        if code: say('timecode', tc(p) == code, str(tc(p)))
+        v = video(p); say('rate and tags', v['r_frame_rate'] == v['avg_frame_rate'] and v['r_frame_rate'].split('/1')[0] == rate.split('/1')[0] and (v.get('color_primaries'), v.get('color_space')) == ('bt709', 'bt709'), f"{v['r_frame_rate']} {v['codec_tag_string']}")
+    print('A repeat'); r, o, e = mt('make', s('hq2398.mov'), OUT, 'prores-422hq', 'in=0', 'out=5'); r2, o2, _ = mt('make', s('hq2398.mov'), OUT, 'prores-422hq', 'in=0', 'out=5'); n = [os.path.basename(x.split('\t')[0]) for x in (o, o2)]; say('numbered on, nothing overwritten', n == ['hq2398_ProRes 422 HQ_v004.mov', 'hq2398_ProRes 422 HQ_v005.mov'] or n == ['hq2398_ProRes 422 HQ_v003.mov', 'hq2398_ProRes 422 HQ_v004.mov'], ', '.join(n))
+
+    p = make('STRAIGHT: ProRes 422 to HQ, drop-frame, 5.1 and stereo', 'std2997.mov', 'prores-422hq', 'Straight', 30, 209, 60, 2)
+    if p:
+        sound(s('std2997.mov'), p, 30, 180, 60, 2, '30000/1001', 0, 0); sound(s('std2997.mov'), p, 30, 180, 60, 2, '30000/1001', 1, 1); say('timecode', tc(p) == '00:59:57;00', str(tc(p))); say('black is exact', black(p, [0, 59, 240, 241])); near(s('std2997.mov'), p, 30, 180, 60, 45)
+    p = make('STRAIGHT: H.264 to H.264, AAC', 'h264_25.mp4', 'h264', 'Straight', 33, 120, 10, 3)
+    if p: near(s('h264_25.mp4'), p, 33, 88, 10, 40); say('black is exact', black(p, [0, 9, 98, 100])); lag(s('h264_25.mp4'), p, 33, 10, '25'); v = video(p); say('frames', int(v['nb_frames']) == 101, v['nb_frames'])
+    p = make('STRAIGHT: ProRes to HEVC 10-bit', 'hq2398.mov', 'hevc-10', 'Straight', 100, 147, 0, 4)
+    if p: near(s('hq2398.mov'), p, 100, 48, 0, 36); v = video(p); say('10 bits, as Apple wants it named', v['pix_fmt'] == 'yuv420p10le' and v['codec_tag_string'] == 'hvc1'); lag(s('hq2398.mov'), p, 100, 0, '24000/1001')
+    p = make('STRAIGHT: MXF', 'dnx.mxf', 'prores-422hq', 'Straight', 5, 60, 0, 1)
+    if p: near(s('dnx.mxf'), p, 5, 56, 0, 45); sound(s('dnx.mxf'), p, 5, 56, 0, 1, '24000/1001'); say('timecode', tc(p) == '10:00:00:05', str(tc(p)))
+    p = make('COPY: 4444, no sound', 'p4444_50.mov', 'prores-4444', 'Copy', 20, 119, 2, 2)
+    if p: say('no sound track', all(x['codec_type'] != 'audio' for x in probe(p)['streams']))
+    p = make('STRAIGHT: 422 to 4444', 'hq2398.mov', 'prores-4444', 'Straight', 10, 40, 1, 1)
+    if p: near(s('hq2398.mov'), p, 10, 31, 1, 45); say('black is exact', black(p, [0, 32]))
+    p = make('Floating-point sound', 'float.mov', 'prores-422hq', 'Copy', 3, 60, 1, 1)
+    if p: x, y = pcm(s('float.mov'), 0, 'f32le'), pcm(p, 0, 'f32le'); say('the same floats', y[2000 * 8:2000 * 8 + 58 * 2000 * 8] == x[6000 * 8:6000 * 8 + 58 * 2000 * 8] and len(y) == 60 * 2000 * 8)
+
+    p = make('SOUND: stereo out of 5.1 + stereo', 'std2997.mov', 'prores-422hq', 'Straight', 0, 59, 0, 0, 'sound=stereo')
+    if p: sound(s('std2997.mov'), p, 0, 60, 0, 0, '30000/1001', 1, 0); say('one track', sum(x['codec_type'] == 'audio' for x in probe(p)['streams']) == 1)
+    p = make('SOUND: 5.1 mixed down, too loud as it is', 'std2997.mov', 'prores-422hq', 'Straight', 0, 89, 0, 0, 'sound=mix')
+    if p:
+        x = array.array('i', pcm(s('std2997.mov'), 0)); y = array.array('i', pcm(p, 0)); n = len(y) // 2; k = .5 ** .5; big = 2. ** 31
+        want = [((x[6*i] + k * x[6*i+2] + k * x[6*i+4]) / big, (x[6*i+1] + k * x[6*i+2] + k * x[6*i+5]) / big) for i in range(n)]; g = .999 / max(max(abs(l), abs(r)) for l, r in want)
+        worst = max(max(abs(l * g - y[2*i] / big), abs(r * g - y[2*i+1] / big)) for i, (l, r) in enumerate(want)); say('the right sum, lowered as a whole, never clipped', worst < 3e-7, f'gain {g:.3f}, off by at most {worst:.1e}')
+    r, o, e = mt('make', s('mono8.mov'), OUT, 'prores-422hq', 'sound=stereo'); print('REFUSED IN WORDS'); say('eight tracks without names: asks', r != 0 and 'Pick' in e, e)
+    r, o, e = mt('make', s('broken.mov'), OUT, 'h264', 'in=0', 'out=20'); say('needs the card', r != 0 and 'card' in e, e)
+    r, o, e = mt('make', s('broken.mov'), OUT, 'hevc-10', 'in=90', 'out=110'); say('a damaged frame', r != 0 and 'Frame 100' in e, e)
+    r, o, e = mt('make', s('broken.mov'), OUT, 'hevc-10', 'in=101', 'out=110'); say('the damage is outside the trim: made', r == 0, e)
+    r, o, e = mt('make', s('hq2398.mov'), OUT, 'prores-422hq', 'in=5', 'out=999'); say('a trim outside the file', r != 0 and 'in and out' in e, e)
+    left = [f for f in os.listdir(OUT) if f.startswith('.mt-')]; say('no working files left', not left, str(left or ''))
+    print(f'\n{fails} wrong' if fails else '\nall good'); sys.exit(bool(fails))
+def near(src, out, a, n, head, least):
+    "right frames, in the right place: each is close to its source, and less so to the source's next one"
+    def psnr(shift): return ff_psnr(src, out, a + shift, n - 1, head)
+    x, y = psnr(0), psnr(1); say('frames in their places, close to the source', x >= least and x > y + 3, f'worst frame {x:.1f} dB; one frame off it would be {y:.1f}')
+def ff_psnr(src, out, a, n, head):
+    f = lambda i, first: f'[{i}:v]settb=1/1000,setpts=N*40,select=between(n\\,{first}\\,{first+n-1}),setpts=N*40,format=yuv422p10le'
+    log = ff('-i', src, '-i', out, '-lavfi', f"{f(0, a)}[x];{f(1, head)}[y];[x][y]psnr=stats_file=-", '-f', 'null', '-').decode(); v = [float(l.split('psnr_avg:')[1].split()[0]) for l in log.splitlines() if 'psnr_avg:' in l]; assert len(v) == n, (len(v), n); return min(v)
+def lag(src, out, a, head, rate):
+    "compressed sound: where it sits, to the sample"
+    x, y = (array.array('f', pcm(p, 0, 'f32le'))[::2] for p in (src, out)); P0, H = first(a, rate), first(head, rate); N = 4000; at = 20000; w = x[P0 + at:P0 + at + N]
+    best = max(range(-1200, 1201), key=lambda d: sum(p * q for p, q in zip(w[::4], y[H + at + d:H + at + d + N:4]))); say('compressed sound sits to the sample', best == 0, f'off by {best}')
+main()

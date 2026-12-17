@@ -1,0 +1,152 @@
+//! The picture: black, the program's frames, black. The frames are copied as they are, or decoded and encoded.
+use crate::{av::{self, c, ok, Codec, Frame, Packet, Reader, Res}, input::{Facts, Tags}, job::{Sender, Share}};
+use ffmpeg_sys_next as ff;
+use mt_task::{delivery::{Codec as Kind, ProRes, Speed}, task::{Lengths, Trim}, way::{Picked, Way}};
+use std::ptr;
+use ff::AVPixelFormat as P;
+
+/// The encoder for a delivery, open, with the pixel format it takes.
+pub struct Encoder { pub codec: Codec, pub format: P }
+
+fn speed(s: Speed) -> &'static str { match s { Speed::Faster => "faster", Speed::Fast => "fast", Speed::Medium => "medium", Speed::Slow => "slow", Speed::Slower => "slower" } }
+
+pub fn encoder(kind: Kind, p: &Picked, f: &Facts, tags: Tags, alpha: bool) -> Res<Encoder> {
+    let mut last = String::new();
+    let tries: Vec<(&str, P)> = match kind {
+        Kind::H264 { .. } => vec![("libx264", P::AV_PIX_FMT_YUV420P)],
+        Kind::Hevc { .. } => vec![("libx265", P::AV_PIX_FMT_YUV420P10LE)],
+        Kind::Prores { profile } => {
+            let four = matches!(profile, ProRes::P4444 | ProRes::P4444Xq);
+            let ks = ("prores_ks", if !four { P::AV_PIX_FMT_YUV422P10LE } else if alpha { P::AV_PIX_FMT_YUVA444P10LE } else { P::AV_PIX_FMT_YUV444P10LE });
+            // Apple's own where there is one; the other when it will not start
+            if cfg!(target_os = "macos") { vec![("prores_videotoolbox", if !four { P::AV_PIX_FMT_P210LE } else if alpha { P::AV_PIX_FMT_AYUV64LE } else { P::AV_PIX_FMT_P416LE }), ks] } else { vec![ks] }
+        }
+    };
+    for (name, format) in tries { match open(name, format, kind, p, f, tags) { Ok(codec) => return Ok(Encoder { codec, format }), Err(e) => { log::info!("{name}: {e}"); last = e; } } }
+    Err(last)
+}
+fn open(name: &str, format: P, kind: Kind, p: &Picked, f: &Facts, t: Tags) -> Res<Codec> {
+    let mut e = Codec::encoder(name)?; let r = e.raw(); let rate = f.source.rate;
+    r.width = p.width as i32; r.height = p.height as i32; r.pix_fmt = format; r.sample_aspect_ratio = ff::AVRational { num: 1, den: 1 };
+    r.time_base = ff::AVRational { num: rate.den as i32, den: rate.num as i32 }; r.framerate = ff::AVRational { num: rate.num as i32, den: rate.den as i32 };
+    r.color_primaries = t.primaries; r.color_trc = t.transfer; r.colorspace = t.matrix; r.color_range = t.range; r.chroma_sample_location = t.chroma;
+    r.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as i32; r.thread_count = 0;
+    match kind {
+        Kind::H264 { quality, speed: s } => { e.set("preset", speed(s))?; e.set("crf", &quality.to_string())?; }
+        Kind::Hevc { quality, speed: s } => { e.set("preset", speed(s))?; e.set("crf", &quality.to_string())?; e.set("x265-params", "log-level=error")?; e.raw().codec_tag = u32::from_le_bytes(*b"hvc1"); }
+        Kind::Prores { profile } => {
+            let n = match profile { ProRes::Proxy => "proxy", ProRes::Lt => "lt", ProRes::Standard => "standard", ProRes::Hq => "hq", ProRes::P4444 => "4444", ProRes::P4444Xq => if name == "prores_ks" { "4444xq" } else { "xq" } };
+            e.set("profile", n)?; if name == "prores_ks" { e.set("vendor", "apl0")?; } else { e.set("allow_sw", "1")?; }
+        }
+    }
+    e.open()?; Ok(e)
+}
+
+/// Black as the format has it: luma at its lowest legal value, colour in the middle, alpha solid.
+pub fn black(format: P, w: i32, h: i32, t: Tags) -> Res<Frame> { unsafe {
+    let mut f = Frame::picture(format, w, h)?; let d = &*ff::av_pix_fmt_desc_get(format); let full = t.range == ff::AVColorRange::AVCOL_RANGE_JPEG;
+    let alpha = d.flags & ff::AV_PIX_FMT_FLAG_ALPHA as u64 != 0; let rgb = d.flags & ff::AV_PIX_FMT_FLAG_RGB as u64 != 0; let n = d.nb_components as usize;
+    for i in 0..n {
+        let c = &d.comp[i]; let bits = c.depth as u32; let is_alpha = alpha && i == n - 1; let chroma = !rgb && !is_alpha && (i == 1 || i == 2);
+        let v: u32 = if is_alpha { (1 << bits) - 1 } else if chroma { 1 << (bits - 1) } else if full || rgb { 0 } else { 16 << (bits - 8) };
+        let (cw, ch) = if i == 1 || i == 2 { (-((-w) >> d.log2_chroma_w), -((-h) >> d.log2_chroma_h)) } else { (w, h) };
+        let base = f.raw().data[c.plane as usize]; let line = f.raw().linesize[c.plane as usize] as isize;
+        for y in 0..ch as isize { let row = base.offset(y * line + c.offset as isize); for x in 0..cw as isize { let at = row.offset(x * c.step as isize); if bits > 8 { (at as *mut u16).write_unaligned(((v << c.shift) as u16).to_le()) } else { *at = v as u8 } } }
+    }
+    paint_tags(&mut f, t); Ok(f)
+} }
+fn paint_tags(f: &mut Frame, t: Tags) { let r = f.raw(); r.color_primaries = t.primaries; r.color_trc = t.transfer; r.colorspace = t.matrix; r.color_range = t.range; r.chroma_location = t.chroma; r.sample_aspect_ratio = ff::AVRational { num: 1, den: 1 }; }
+
+/// From the decoder's layout to the encoder's: depth and chroma only, at the same size.
+struct Convert { ctx: *mut ff::SwsContext, from: P, to: P }
+impl Convert {
+    fn run(&mut self, f: Frame, t: Tags) -> Res<Frame> { unsafe {
+        let mut f = f; let (w, h) = (f.raw().width, f.raw().height); let from = std::mem::transmute::<i32, P>(f.raw().format);
+        if from == self.to { return Ok(f) }
+        if self.ctx.is_null() || self.from != from { ff::sws_freeContext(self.ctx); self.from = from; self.ctx = ff::sws_getContext(w, h, from, w, h, self.to, (ff::SwsFlags::SWS_BICUBIC as u32 | ff::SwsFlags::SWS_ACCURATE_RND as u32 | ff::SwsFlags::SWS_FULL_CHR_H_INT as u32) as i32, ptr::null_mut(), ptr::null_mut(), ptr::null()); }
+        if self.ctx.is_null() { return Err("The picture's format cannot be converted.".into()) }
+        let mut o = Frame::picture(self.to, w, h)?; let (src, ls) = (f.raw().data, f.raw().linesize); let (dst, ld) = (o.raw().data, o.raw().linesize);
+        ok(ff::sws_scale(self.ctx, src.as_ptr() as *const *const u8, ls.as_ptr(), 0, h, dst.as_ptr() as *const *mut u8, ld.as_ptr()), "The picture could not be converted")?;
+        paint_tags(&mut o, t); Ok(o)
+    } }
+}
+impl Drop for Convert { fn drop(&mut self) { unsafe { ff::sws_freeContext(self.ctx) } } }
+
+pub struct Work<'a> { pub path: &'a str, pub facts: &'a Facts, pub trim: Trim, pub lengths: Lengths, pub picked: &'a Picked, pub tags: Tags }
+
+impl Work<'_> {
+    /// Every packet of the output's picture, in the order it is written.
+    pub fn run(&self, enc: Option<Encoder>, out: &Sender, share: &Share) -> Res<()> {
+        let mut reader = Reader::open(self.path)?; reader.only(&[self.facts.video]);
+        if self.trim.first > 0 { reader.seek(self.facts.video, self.facts.time(self.trim.first))?; }
+        match self.picked.way { Way::Copy => self.copy(reader, enc, out, share), _ => self.encode(reader, enc.ok_or("No encoder.")?, out, share) }
+    }
+    fn missing(&self, n: i64) -> String { format!("Frame {n} of the file is missing or damaged.") }
+
+    fn copy(&self, mut reader: Reader, enc: Option<Encoder>, out: &Sender, share: &Share) -> Res<()> {
+        let l = self.lengths; let mut at = 0i64;
+        let mut put = |mut p: Packet| -> Res<()> { let r = p.raw(); r.pts = at; r.dts = at; r.duration = 1; r.flags |= ff::AV_PKT_FLAG_KEY as i32; at += 1; share.count(); out.picture(p, at - 1) };
+        // every frame of this format stands alone: one black frame is encoded, and repeated
+        let black = match enc { Some(e) if l.head + l.tail > 0 => Some(self.one_black(e)?), _ => None };
+        for _ in 0..l.head { put(black.as_ref().ok_or("No black.")?.again())?; }
+        let mut want = self.trim.first;
+        while want < self.trim.end {
+            let Some(mut p) = reader.next()? else { return Err(self.missing(want)) };
+            let r = p.raw(); if r.stream_index != self.facts.video as i32 || r.flags & ff::AV_PKT_FLAG_DISCARD != 0 { continue }
+            let n = self.facts.number(if r.pts != ff::AV_NOPTS_VALUE { r.pts } else { r.dts }); if n < self.trim.first { continue }
+            if n != want || r.size == 0 || r.flags & ff::AV_PKT_FLAG_CORRUPT as i32 != 0 { return Err(self.missing(want)) }
+            unsafe { ff::av_packet_free_side_data(p.0) }; put(p)?; want += 1;
+        }
+        for _ in 0..l.tail { put(black.as_ref().ok_or("No black.")?.again())?; }
+        Ok(())
+    }
+    fn one_black(&self, mut e: Encoder) -> Res<Packet> {
+        let mut f = black(e.format, self.picked.width as i32, self.picked.height as i32, self.tags)?; f.raw().pts = 0;
+        e.codec.send(Some(&f))?; e.codec.send(None)?; e.codec.packet()?.ok_or("The encoder made no black frame.".into())
+    }
+
+    fn encode(&self, mut reader: Reader, mut e: Encoder, out: &Sender, share: &Share) -> Res<()> {
+        let l = self.lengths; let mut at = 0i64;
+        let mut put = |e: &mut Encoder, f: &mut Frame| -> Res<()> { let r = f.raw(); r.pts = at; r.duration = 1;
+            // program and black each begin with a whole picture, so that nothing of the one is left in the other
+            r.pict_type = if at == l.head || at == l.head + l.program { ff::AVPictureType::AV_PICTURE_TYPE_I } else { ff::AVPictureType::AV_PICTURE_TYPE_NONE }; r.flags &= !(ff::AV_FRAME_FLAG_KEY as i32); at += 1; e.codec.send(Some(f))?; share.count(); Self::drain(e, out) };
+        let mut dark = if l.head + l.tail > 0 { Some(black(e.format, self.picked.width as i32, self.picked.height as i32, self.tags)?) } else { None };
+        for _ in 0..l.head { put(&mut e, dark.as_mut().unwrap())?; }
+        let dec = Codec::decoder(reader.stream(self.facts.video))?;
+        let mut conv = Convert { ctx: ptr::null_mut(), from: P::AV_PIX_FMT_NONE, to: e.format };
+        let (mut want, mut ended) = (self.trim.first, false);
+        while want < self.trim.end {
+            let mut f = Frame::new();
+            match unsafe { ff::avcodec_receive_frame(dec.0, f.0) } {
+                r if r == av::AGAIN => {
+                    if ended { return Err(self.missing(want)) }
+                    match reader.next()? {
+                        Some(mut p) => { if p.raw().stream_index == self.facts.video as i32 { let r = unsafe { ff::avcodec_send_packet(dec.0, p.0) }; if r < 0 { log::warn!("{}: {}", self.path, av::text(r)); } } }
+                        None => { ended = true; unsafe { ff::avcodec_send_packet(dec.0, ptr::null()) }; }
+                    }
+                    continue
+                }
+                r if r == ff::AVERROR_EOF => return Err(self.missing(want)),
+                // the frame itself is found missing below, if it is one of ours
+                r if r < 0 => { log::warn!("{}: {}", self.path, av::text(r)); continue }
+                _ => {}
+            }
+            let r = f.raw(); let n = self.facts.number(r.best_effort_timestamp); if n < self.trim.first { continue }
+            if n != want || r.decode_error_flags != 0 || r.flags & ff::AV_FRAME_FLAG_CORRUPT as i32 != 0 || (r.width, r.height) != (self.picked.width as i32, self.picked.height as i32) { return Err(self.missing(want)) }
+            paint_tags(&mut f, self.tags); let mut f = conv.run(f, self.tags)?; put(&mut e, &mut f)?; want += 1;
+        }
+        for _ in 0..l.tail { put(&mut e, dark.as_mut().unwrap())?; }
+        e.codec.send(None)?; Self::drain(&mut e, out)
+    }
+    fn drain(e: &mut Encoder, out: &Sender) -> Res<()> { while let Some(mut p) = e.codec.packet()? { let d = p.raw().dts; out.picture(p, d)?; } Ok(()) }
+}
+
+/// The output's picture stream: the source's own description for a copy, else the encoder's.
+pub fn describe(st: *mut ff::AVStream, f: &Facts, path: &str, way: Way, enc: Option<&Encoder>, timecode: Option<&str>) -> Res<()> { unsafe {
+    let rate = f.source.rate; let s = &mut *st;
+    if way == Way::Copy { let r = Reader::open(path)?; ok(ff::avcodec_parameters_copy(s.codecpar, (*r.stream(f.video)).codecpar), "The output could not be set up")?; }
+    else { let e = enc.ok_or("No encoder.")?; ok(ff::avcodec_parameters_from_context(s.codecpar, e.codec.0), "The output could not be set up")?; }
+    s.time_base = ff::AVRational { num: rate.den as i32, den: rate.num as i32 }; s.avg_frame_rate = ff::AVRational { num: rate.num as i32, den: rate.den as i32 }; s.r_frame_rate = s.avg_frame_rate; s.sample_aspect_ratio = ff::AVRational { num: 1, den: 1 };
+    if let Some(t) = timecode { ff::av_dict_set(&mut s.metadata, c"timecode".as_ptr(), c(t).as_ptr(), 0); }
+    Ok(())
+} }

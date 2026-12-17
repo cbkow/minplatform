@@ -10,7 +10,8 @@ pub struct Source {
     pub picture: Picture, pub rate: Rate, /// frames; every one of them is there, at an even pace
     pub frames: i64, pub steady: bool, /// `apch`, `avc1` …; empty for an image sequence
     pub fourcc: String, pub bits: u32, /// stored as RGB
-    pub rgb: bool, pub alpha: bool, /// each frame stands alone, so it can be cut anywhere
+    pub rgb: bool, pub alpha: bool, /// 0 to 255 rather than 16 to 235
+    pub full_range: bool, /// each frame stands alone, so it can be cut anywhere
     pub all_key_frames: bool, pub scan: Scan,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,14 +50,14 @@ pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
     if interlaced { return Err("This file is interlaced. It can only be copied to the same kind of ProRes for now.".into()) }
     if !s.steady { return Err("This file's frame rate is not steady, so its frames cannot be kept as they are.".into()) }
     // FFmpeg's own step from more bits to 8 differs between the systems (S30), so that one is ours
-    let straight = untouched && !colored && !to_8_bits && !s.rgb && (!s.alpha || matches!(d.encode, Codec::Prores { profile } if profile.fourcc().starts_with("ap4")));
+    let straight = untouched && !colored && !to_8_bits && !s.rgb && !s.full_range && (!s.alpha || matches!(d.encode, Codec::Prores { profile } if profile.fourcc().starts_with("ap4")));
     Ok(Picked { way: if straight { Way::Straight } else { Way::Card }, width, height, place, to_8_bits, not_copied: no })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*; use crate::delivery::{ProRes, Speed};
-    fn src() -> Source { Source { picture: Picture { width: 1920, height: 1080, pixel_aspect: 1.0, turns: 0 }, rate: Rate::new(24000, 1001), frames: 720, steady: true, fourcc: "apch".into(), bits: 10, rgb: false, alpha: false, all_key_frames: true, scan: Scan::Progressive } }
+    fn src() -> Source { Source { picture: Picture { width: 1920, height: 1080, pixel_aspect: 1.0, turns: 0 }, rate: Rate::new(24000, 1001), frames: 720, steady: true, fourcc: "apch".into(), bits: 10, rgb: false, alpha: false, full_range: false, all_key_frames: true, scan: Scan::Progressive } }
     fn hq() -> Delivery { Delivery::new("HQ", Codec::Prores { profile: ProRes::Hq }) }
     fn h264() -> Delivery { Delivery::new("P", Codec::H264 { quality: 18, speed: Speed::Medium }) }
     #[test] fn the_same_prores_is_copied() { let p = pick(&src(), &hq()).unwrap(); assert_eq!((p.way, p.width, p.not_copied.len()), (Way::Copy, 1920, 0)); }
@@ -74,7 +75,7 @@ mod tests {
     }
     #[test] fn rgb_alpha_turned_and_wide_pixels_go_through_the_card() {
         let hevc = Delivery::new("H", Codec::Hevc { quality: 20, speed: Speed::Medium }); let way = |s: Source| pick(&s, &hevc).unwrap().way;
-        assert_eq!(way(Source { rgb: true, ..src() }), Way::Card); assert_eq!(way(Source { alpha: true, ..src() }), Way::Card);
+        assert_eq!(way(Source { rgb: true, ..src() }), Way::Card); assert_eq!(way(Source { alpha: true, ..src() }), Way::Card); assert_eq!(way(Source { full_range: true, ..src() }), Way::Card);
         let turned = Picture { turns: 1, ..src().picture }; let p = pick(&Source { picture: turned, ..src() }, &hq()).unwrap(); assert_eq!((p.way, p.width, p.height), (Way::Card, 1080, 1920));
         assert_eq!(way(Source { picture: Picture { pixel_aspect: 2.0, ..src().picture }, ..src() }), Way::Card);
     }

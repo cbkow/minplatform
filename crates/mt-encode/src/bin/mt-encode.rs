@@ -1,0 +1,23 @@
+//! The engine from the command line, for its tests.
+//!   mt-encode probe FILE
+//!   mt-encode make FILE FOLDER DELIVERY [in=N] [out=N] [head=N] [tail=N] [sound=as_is|stereo|mix]
+//! DELIVERY: a built-in's identity (prores-422hq, h264 ...) or a delivery's JSON file. Frames from 0; `out` is the last one kept.
+use mt_task::{delivery::{Delivery, Pad}, sound::SoundChoice, task::{Item, Trim}};
+fn main() { mt_encode::av::quiet(); if let Err(e) = go() { eprintln!("{e}"); std::process::exit(1) } }
+fn go() -> Result<(), String> {
+    let a: Vec<String> = std::env::args().skip(1).collect(); let a: Vec<&str> = a.iter().map(String::as_str).collect();
+    match a[..] {
+        ["probe", file] => { let f = mt_encode::probe(file)?; println!("{:#?}\n{:#?}\n{:#?}\n{:?}", f.source, f.tracks, f.sounds, f.timecode); Ok(()) }
+        ["make", file, folder, delivery, ref rest @ ..] => {
+            let mut d = match Delivery::built_in().into_iter().find(|d| d.id == format!("builtin-{delivery}")) { Some(d) => d, None => Delivery::from_json(&std::fs::read_to_string(delivery).map_err(|e| format!("{delivery}: {e}"))?)? };
+            let (mut item, mut first, mut end) = (Item::new(file), None, None);
+            for r in rest { let (k, v) = r.split_once('=').ok_or(format!("{r}?"))?; let n = v.parse::<i64>(); match k { "in" => first = n.ok(), "out" => end = n.ok().map(|n| n + 1), "head" => item.head = n.ok().map(|n| Pad::Frames(n as u32)), "tail" => item.tail = n.ok().map(|n| Pad::Frames(n as u32)),
+                "sound" => d.sound = match v { "stereo" => SoundChoice::Stereo, "mix" => SoundChoice::MixDown51, _ => SoundChoice::AsIs }, _ => return Err(format!("{r}?")) } }
+            if first.is_some() || end.is_some() { let n = mt_encode::probe(file)?.source.frames; item.trim = Some(Trim { first: first.unwrap_or(0), end: end.unwrap_or(n) }); }
+            let t = std::time::Instant::now(); let id = item.id.clone();
+            let r = mt_encode::run(&mt_encode::Job { item: &item, delivery: &d, own_tail: Pad::NONE, folder: folder.into(), output: &id, date: "2026-12-17" }, &std::sync::atomic::AtomicBool::new(false), &mut |_, _| {})?;
+            println!("{}\t{} frames\t{:?}\t{}\t{:.2} s", r.file.display(), r.frames, r.picked.way, r.encoder, t.elapsed().as_secs_f64()); for w in r.picked.not_copied { println!("  not copied: {w}"); } Ok(())
+        }
+        _ => Err("mt-encode probe FILE | make FILE FOLDER DELIVERY [in=N] [out=N] [head=N] [tail=N] [sound=as_is|stereo|mix]".into()),
+    }
+}

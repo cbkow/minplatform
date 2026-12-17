@@ -3480,6 +3480,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mt-encode"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "ffmpeg-sys-next",
+ "libc",
+ "log",
+ "mt-task",
+ "qcv-meta",
+ "serde_json",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
 name = "mt-task"
 version = "0.1.0"
 dependencies = [
