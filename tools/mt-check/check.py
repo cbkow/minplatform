@@ -111,7 +111,7 @@ def main():
         if not p: continue
         near(s(src), p, a, n, h, least, ref); v = video(p); say('frames and tags', int(v['nb_frames']) == h + n + t and v.get('color_space') == 'bt709' and v.get('color_range') == 'tv' and v.get('sample_aspect_ratio', '1:1') == '1:1', f"{v['width']}x{v['height']} {v['pix_fmt']} {v['nb_frames']}")
         if h or t: say('black is exact', black(p, [i for i in ([0, h - 1] if h else []) + ([h + n, h + n + t - 1] if t else [])]))
-        if 'pad=' in ref: say('the bars are black all through', bars(p, ref))
+        if 'pad=' in ref: bars(s(src), p, a, n, ref)
         if src in ('hq2398.mov',) and d.startswith('prores'): sound(s(src), p, a, n, h, t, '24000/1001')
     p = make('CARD: alpha over black', 'alpha.mov', 'h264', 'Card', 0, 20, 0, 0)
     if p: d = ff('-i', p, '-frames:v', 1, '-vf', 'crop=300:360:340:0,format=gray', '-f', 'rawvideo', '-'); say('the clear half is black', set(d) <= {0, 1}, str(sorted(set(d))))
@@ -127,15 +127,19 @@ def near(src, out, a, n, head, least, ref='null'):
     "right frames, in the right place: each is close to its source, and less so to the source's next one"
     def psnr(shift): return ff_psnr(src, out, a + shift, n - 1, head, ref)
     x, y = psnr(0), psnr(1); say('frames in their places, close to the source', x >= least and x > y + 3, f'worst frame {x:.1f} dB; one frame off it would be {y:.1f}')
-def bars(p, ref):
-    """exact black, but for the eight rows next to the picture: H.264 codes those together with it (FFmpeg's own files have the same)"""
-    w, h, x, y = map(int, ref.split('pad=')[1].split(':')); d = ff('-i', p, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'); size = w * h * 3 // 2
+def stain(p, w, h, y):
+    "how far the bars are from black: more than eight rows from the picture, and next to it (H.264 codes those rows together with the picture)"
+    d = ff('-i', p, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'); size = w * h * 3 // 2; far = close = 0
     for f in range(len(d) // size):
-        k = d[f * size:(f + 1) * size]; luma, color = k[:w * h], k[w * h:]; c = w * h // 4; cw = w // 2; cy = y // 2
-        for pl, width, height, edge, v, n in ((luma, w, h, y, 16, 8), (color[:c], cw, h // 2, cy, 128, 8), (color[c:], cw, h // 2, cy, 128, 8)):
-            far = pl[:(edge - n) * width] + pl[(height - edge + n) * width:]; close = pl[(edge - n) * width:edge * width] + pl[(height - edge) * width:(height - edge + n) * width]
-            if set(far) != {v} or max(abs(q - v) for q in set(close)) > 12: return False
-    return True
+        for at, pw, ph, e, v in ((0, w, h, y, 16), (w * h, w // 2, h // 2, y // 2, 128), (w * h * 5 // 4, w // 2, h // 2, y // 2, 128)):
+            k = d[f * size + at:f * size + at + pw * ph]; n = 8; off = lambda q: max(abs(c - v) for c in set(q))
+            far = max(far, off(k[:(e - n) * pw] + k[(ph - e + n) * pw:])); close = max(close, off(k[(e - n) * pw:e * pw] + k[(ph - e) * pw:(ph - e + n) * pw]))
+    return far, close
+def bars(src, p, a, n, ref):
+    w, h, x, y = map(int, ref.split('pad=')[1].split(':')); own = os.path.join(W, 'own.mp4')
+    ff('-i', src, '-an', '-vf', f'trim=start_frame={a}:end_frame={a+n},{ref}', '-c:v', 'libx264', '-preset', 'medium', '-crf', 18, '-pix_fmt', 'yuv420p', own)
+    (far, close), (_, theirs) = stain(p, w, h, y), stain(own, w, h, y); os.remove(own)
+    say('the bars are exact black; next to the picture as good as in a file of FFmpeg\'s own', far == 0 and close <= theirs + 3, f'off by {close} there, theirs by {theirs}')
 def ff_psnr(src, out, a, n, head, ref='null'):
     f = lambda i, first: f'[{i}:v]settb=1/1000,setpts=N*40,select=between(n\\,{first}\\,{first+n-1}),setpts=N*40,{ref if i == 0 else "null"},format=yuv422p10le'
     log = ff('-i', src, '-i', out, '-lavfi', f"{f(0, a)}[x];{f(1, head)}[y];[x][y]psnr=stats_file=-", '-f', 'null', '-').decode(); v = [float(l.split('psnr_avg:')[1].split()[0]) for l in log.splitlines() if 'psnr_avg:' in l]; assert len(v) == n, (len(v), n); return min(v)
