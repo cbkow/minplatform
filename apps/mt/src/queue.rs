@@ -119,9 +119,9 @@ impl Drop for Queue { fn drop(&mut self) { for i in 0..self.tasks.len() { self.e
 mod tests {
     use super::*;
     use mt_task::{delivery::{Delivery, Pad}, task::Item};
-    /// A worker of shell script: `bad` in the path fails, `crash` ends it, `slow` takes its time, the rest is done at once.
+    /// A worker of shell script: `wrong` in the path fails (no word of hex letters: the identities in an order are made of those), `crash` ends it, `slow` takes its time, the rest is done at once.
     fn queue(dir: Option<PathBuf>) -> Queue {
-        let sh = r#"while read -r l; do case "$l" in *crash*) exit 3;; *bad*) echo '{"failed":"No good."}';; *slow*) echo '{"frames":5,"of":10}'; sleep 30;; *) echo '{"frames":1,"of":2}'; echo '{"done":"/out/x.mov"}';; esac; done"#;
+        let sh = r#"while read -r l; do case "$l" in *crash*) exit 3;; *wrong*) echo '{"failed":"No good."}';; *slow*) echo '{"frames":5,"of":10}'; sleep 30;; *) echo '{"frames":1,"of":2}'; echo '{"done":"/out/x.mov"}';; esac; done"#;
         Queue::open(dir, None, vec!["/bin/sh".into(), "-c".into(), sh.into()], || "2026-12-17".into(), Arc::new(|| {}))
     }
     fn task(paths: &[&str], uses: Uses) -> Task { let mut t = Task::new("t", "/nowhere", paths.iter().map(|p| Item::new(p)).collect(), vec![Delivery::built_in().remove(0)], Pad::NONE); for o in &mut t.outputs { o.uses = uses; } t.start(); t }
@@ -129,7 +129,7 @@ mod tests {
     fn states(q: &Queue, i: usize) -> Vec<&'static str> { q.tasks[i].outputs.iter().map(|o| match o.state { State::Waiting => "waiting", State::Running { .. } => "running", State::Done { .. } => "done", State::Failed { .. } => "failed" }).collect() }
 
     #[cfg(unix)] #[test] fn one_bad_file_stops_nobody() {
-        let mut q = queue(None); q.add(task(&["a", "bad", "crash", "b"], Uses::Processor)); until(&mut q, |q| q.tasks[0].is_over()); assert_eq!(states(&q, 0), ["done", "failed", "failed", "done"]);
+        let mut q = queue(None); q.add(task(&["a", "wrong", "crash", "b"], Uses::Processor)); until(&mut q, |q| q.tasks[0].is_over()); assert_eq!(states(&q, 0), ["done", "failed", "failed", "done"]);
         assert!(matches!(&q.tasks[0].outputs[1].state, State::Failed { why } if why == "No good.")); assert!(matches!(&q.tasks[0].outputs[2].state, State::Failed { why } if why.contains("unexpectedly")));
         assert_eq!((q.count(), q.running.len()), ((0, 0), 0)); q.clear_finished(); assert_eq!(q.tasks.len(), 1, "a task with a failure stays");
     }
@@ -148,7 +148,7 @@ mod tests {
     }
     #[cfg(unix)] #[test] fn a_restart_goes_on() {
         let d = std::env::temp_dir().join(format!("mt-queue-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let l = lock(&d).unwrap(); assert!(lock(&d).unwrap_err().contains("open already"));
-        let mut q = queue(Some(d.clone())); q.add(task(&["a", "slow"], Uses::Processor)); q.add(task(&["bad"], Uses::Disk)); until(&mut q, |q| states(q, 0) == ["done", "running"] && states(q, 1) == ["failed"]);
+        let mut q = queue(Some(d.clone())); q.add(task(&["a", "slow"], Uses::Processor)); q.add(task(&["wrong"], Uses::Disk)); until(&mut q, |q| states(q, 0) == ["done", "running"] && states(q, 1) == ["failed"]);
         let kept = std::fs::read_dir(&d).unwrap().count(); drop(q); std::fs::write(d.join("x.json"), "broken").unwrap();
         let q = queue(Some(d.clone())); assert_eq!((states(&q, 0), states(&q, 1), kept), (vec!["done", "running"], vec!["failed"], 3)); drop(q); drop(l); lock(&d).unwrap(); let _ = std::fs::remove_dir_all(&d);
     }
