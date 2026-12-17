@@ -137,12 +137,12 @@ def main():
     experts(s)
     print('COLOR'); cube = os.path.join(W, 'look.cube'); n = 17
     with open(cube, 'w') as f: f.write(f'LUT_3D_SIZE {n}\n' + ''.join('%.6f %.6f %.6f\n' % (b / (n - 1) * 0.8 + 0.1, (g / (n - 1)) ** 1.2, r / (n - 1) * 0.6 + 0.2) for b in range(n) for g in range(n) for r in range(n)))
-    named = cube.replace('\\', '/').replace(':', '\\\\:'); hq = s('hq2398.mov')
-    p = make('a LUT alone', 'hq2398.mov', 'prores-422hq', 'Card', 10, 33, 0, 0, f'lut={cube}'); near(hq, p, 10, 24, 0, 38, f"format=gbrp16le,lut3d='{named}':interp=tetrahedral")
+    named = os.path.splitdrive(cube)[1].replace('\\', '/');   # a colon in a filter's words would end them: the drive is the one this runs on hq = s('hq2398.mov')
+    p = make('a LUT alone', 'hq2398.mov', 'prores-422hq', 'Card', 10, 33, 0, 0, f'lut={cube}'); near(hq, p, 10, 24, 0, 38, f"format=gbrp16le,lut3d=file='{named}':interp=tetrahedral")
     if p: v = video(p); say('tagged Rec.709', (v.get('color_primaries'), v.get('color_transfer'), v.get('color_space')) == ('bt709', 'bt709', 'bt709'), str((v.get('color_primaries'), v.get('color_transfer'))))
     p = make('a LUT, in a delivery that leaves the color', 'hq2398.mov', 'prores-422hq', 'Copy', 10, 33, 0, 0, f'lut={cube}', 'leave=1')
     if p: say('the frames are the file\'s own', hashes(p, True) == hashes(hq, True)[10:34])
-    p = make('a LUT with black, H.264', 'hq2398.mov', 'h264', 'Card', 10, 33, 3, 2, f'lut={cube}'); near(hq, p, 10, 24, 3, 30, f"format=gbrp16le,lut3d='{named}':interp=tetrahedral")
+    p = make('a LUT with black, H.264', 'hq2398.mov', 'h264', 'Card', 10, 33, 3, 2, f'lut={cube}'); near(hq, p, 10, 24, 3, 30, f"format=gbrp16le,lut3d=file='{named}':interp=tetrahedral")
     if p: say('the black is exact black, without the LUT', black(p, [0, 1, 2, 27, 28]))
     make('a color that comes with the application', 'hq2398.mov', 'prores-422hq', 'Card', 0, 11, 0, 0, 'color=Apple Log')
     a = make('OCIO, a view for an SDR screen', 'hq2398.mov', 'prores-4444', 'Card', 0, 11, 0, 0, 'ocio=ACES_2.0|ACEScct|ACES 2.0 - SDR 100 nits (Rec.709)'); ha = hashes(a) if a else []
