@@ -14,7 +14,10 @@ min-i18n = { path = "../min-i18n" }
 min-theme = { path = "../min-theme" }
 min-ui = { path = "../min-ui" }
 qcv-player = { path = "../qcv-player" }
+qcv-color = { path = "../qcv-color" }
+min-present = { path = "../min-present" }
 qcv-timeline = { path = "../qcv-timeline" }
 kurbo = { workspace = true }
 peniko = { workspace = true }
 vello = { workspace = true }
+parley = { workspace = true }

@@ -57,8 +57,7 @@ mod clip_popover;
 mod i18n;
 mod color;
 use qcv_color::model as color_model;   // the colour model lives in qcv-color since row 610
-mod color_drawer;
-mod color_columns;
+pub(crate) use qcv_bars::color_drawer;
 mod dual_controls;
 mod dual_bars;
 mod guides;

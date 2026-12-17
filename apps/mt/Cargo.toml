@@ -17,6 +17,7 @@ path = "src/main.rs"
 mt-task = { path = "../../crates/mt-task" }
 mt-encode = { path = "../../crates/mt-encode" }
 qcv-bars = { path = "../../crates/qcv-bars" }
+qcv-color = { path = "../../crates/qcv-color" }
 qcv-player = { path = "../../crates/qcv-player" }
 qcv-timeline = { path = "../../crates/qcv-timeline" }
 min-paths = { path = "../../crates/min-paths" }

@@ -8,7 +8,8 @@ use min_theme::tokens as t;
 use min_ui::{checkbox, paint, Dialog, Menu, MenuItem, progress, selection::Mods, ActionButton, Event, Family, Fonts, KeyEvent, NumberField, Picker, Response, ScrollBar, ScrubCmd, ScrubState, Scrubber, Switch, TextButton, Toast, ToastKind, UiLayer, Variant};
 use mt_encode::Facts;
 use mt_task::{delivery::{Codec, Delivery, Import, Pad, Size}, sound::SoundChoice, task::{self, Item, Look as Tint, State, Task, Trim}, Rate};
-use qcv_bars::{clip_bar::{BarCmd, ClipBar, Zone}, transport_bar::{Cmd, TransportBar}};
+use qcv_bars::{clip_bar::{BarCmd, ClipBar, Zone}, color_drawer::{self as drawer, ColorDrawer}, transport_bar::{Cmd, TransportBar}};
+use qcv_color::model::{ClipChain, Library, OcioChain, Preset, Stored};
 use qcv_player::{Action, HwDevice, TimecodeFormatter};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{mpsc, Arc, Mutex}, time::Instant};
 use vello::Scene;
@@ -32,7 +33,8 @@ enum Modal { Import(String), Allow { batch: String, preset: String }, Delete(Str
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask { AddFiles, AddFolder, /// for a batch, which starts when it has one
     ChooseFolder { batch: String, start: bool }, Fullscreen, ImportPreset, /// its file's name, and what goes into it
-    ExportPreset { name: String, text: String }, ChooseLut }
+    ExportPreset { name: String, text: String }, ChooseLut, /// for the open file's OCIO chain
+    SceneLut, OcioConfig }
 /// A row of the color picker.
 #[derive(Clone, Debug, PartialEq)]
 enum Shade { Mixed, AsItIs, Known(usize), Own, Lut }
@@ -56,6 +58,7 @@ pub struct Ui {
     /// folders that are being looked through, and what was in them
     walking: usize, walked: mpsc::Receiver<Walked>, walk: mpsc::Sender<Walked>, add_folder: TextButton, add: TextButton, back: ActionButton, prev: ActionButton, next: ActionButton, views: [ActionButton; 2], same: TextButton, choose: TextButton, bar: TransportBar, clips: ClipBar, scrub: Scrubber,
     /// the colors there are to choose from, the picker's rows, and the pass the player shows: the one it has, the one being set up
+    colors: Library, presets: Vec<Preset>, drawer: ColorDrawer, tone: ActionButton,
     looks: Vec<Tint>, color: Picker, shades: Vec<Shade>, apply: Switch, tint: Option<String>, tinting: Option<(String, mpsc::Receiver<Passed>)>, tint_bad: Option<String>,
     sound: Picker, head: NumberField, tail: NumberField, dither: Switch, toast: Toast, hits: Vec<(Rect, Hit)>, hover: Option<Hit>, list: ScrollBar, folded: HashSet<String>, unfolded: HashSet<String>, last_click: Option<(String, Instant)>,
     area: Rect, viewport: Rect, pub mods: Mods, pub alt: bool, pub pointer: (f64, f64), cursor: CursorIcon, pub fullscreen: bool, drop: Option<(f64, f64)>, /// where a drop would go: a batch, or a new one
@@ -63,11 +66,8 @@ pub struct Ui {
 }
 
 fn label(icon: &'static str, text: &str, tip: &str) -> ActionButton { let mut b = ActionButton::new(icon, tip).size_s(); b.label = Some(text.into()); b.corners = min_ui::Corners::all(t::CORNER_RADIUS_MEDIUM_SIZE_SMALL as f64); b }
-/// The colors that come with the application, then the ones saved in QCView. A scripted run or a walk reads QCView's only when told where (`MT_QCVIEW_SETTINGS`).
-fn looks() -> Vec<Tint> {
-    let mut v = mt_encode::color::built_in(); let dir = match std::env::var_os("MT_QCVIEW_SETTINGS") { Some(d) => Some(PathBuf::from(d)), None if std::env::var_os("MT_SETTINGS_DIR").is_none() => min_settings::Settings::dir_for("QCView", "QCV"), None => None };
-    if let Some(d) = dir { for l in mt_encode::color::saved(&d.join("settings.json")) { if !v.iter().any(|x| x.name == l.name) { v.push(l); } } } v
-}
+/// QCView's settings file, for the colors saved there. A scripted run or a walk reads it only when told where (`MT_QCVIEW_SETTINGS`).
+fn qcview() -> Option<PathBuf> { match std::env::var_os("MT_QCVIEW_SETTINGS") { Some(d) => Some(PathBuf::from(d)), None if std::env::var_os("MT_SETTINGS_DIR").is_none() => min_settings::Settings::dir_for("QCView", "QCV"), None => None }.map(|d| d.join("settings.json")) }
 pub const SOUNDS: [(SoundChoice, &str); 4] = [(SoundChoice::AsIs, "As it is"), (SoundChoice::Stereo, "Stereo from the file"), (SoundChoice::MixDown51, "Mix 5.1 to stereo"), (SoundChoice::Silent, "None")];
 
 impl Ui {
@@ -84,10 +84,12 @@ impl Ui {
         let (walk, walked) = mpsc::channel(); let mut me = Ui { walking: 0, walk, walked, add_folder: TextButton::new("Add Folder\u{2026}", Variant::Secondary).size_s(), window, presenter, layer, fonts: Fonts::new(), hw: HwDevice::platform(dev), line, files: Files::default(), settings: set::open(), shelf: Shelf::open(set::folder().map(|d| d.join("presets"))), aside: HashMap::new(), editor: None, menu: Menu::new(), acts: vec![], modal: None, arriving: vec![], find: false, rows: ScrollBar::default(), rows_at: Rect::ZERO, wake, batch: None, chosen: vec![], open: None, view: View::Source, shown: 0, play: None, trouble: None, read, looked,
             add: TextButton::new("Add Files\u{2026}", Variant::Secondary).size_s(), back: label("arrow-left", "Back", "Back to the list (Esc)"), prev: ActionButton::new("caret-left", "The file before").size_s(), next: ActionButton::new("caret-right", "The file after").size_s(),
             views: [label("", "Source", "The whole file, with its in and out points (Tab)"), label("", "Result", "What will be made, black included (Tab)")], same: TextButton::new("", Variant::Secondary).size_s(), choose: TextButton::new("Choose\u{2026}", Variant::Secondary).size_s(), bar: TransportBar::for_trimming(), clips: ClipBar::new(), scrub: Scrubber::new(),
-            looks: looks(), color: Picker::new(vec!["As it is".into()], 0), shades: vec![Shade::AsItIs], apply: Switch::new(true), tint: None, tinting: None, tint_bad: None,
+            colors: Library::load(None), presets: vec![], drawer: ColorDrawer::new(false, 300.0, (None, 1000.0, false)), tone: label("", "Color", if cfg!(target_os = "macos") { "This file's color, in full (\u{2318}3)" } else { "This file's color, in full (Ctrl+3)" }),
+            looks: vec![], color: Picker::new(vec!["As it is".into()], 0), shades: vec![Shade::AsItIs], apply: Switch::new(true), tint: None, tinting: None, tint_bad: None,
             sound: Picker::new(SOUNDS.iter().map(|s| s.1.to_string()).collect(), 0), head: NumberField::new(0, 0, 14_400, 1), tail: NumberField::new(0, 0, 14_400, 1), dither: Switch::new(true), toast: Toast::new(), hits: vec![], hover: None, list: ScrollBar::default(), folded: HashSet::new(), unfolded: HashSet::new(), last_click: None,
             area: Rect::ZERO, viewport: Rect::ZERO, mods: Mods::default(), alt: false, pointer: (0.0, 0.0), cursor: CursorIcon::Default, fullscreen: false, drop: None, aim: None, dirty: true, drawn: (-1, false), asks: vec![] };
-        let paths: Vec<String> = me.line.tasks.iter().flat_map(|t| t.items.iter().map(|i| i.path.clone())).collect(); for p in paths { me.look_at(&p); } me.batch = me.line.tasks.first().map(|t| t.id.clone()); me.settle_shelf(); Some(me)
+        let paths: Vec<String> = me.line.tasks.iter().flat_map(|t| t.items.iter().map(|i| i.path.clone())).collect(); for p in paths { me.look_at(&p); } me.batch = me.line.tasks.first().map(|t| t.id.clone()); me.settle_shelf();
+        me.colors = Library::load(me.settings.path()); me.refresh_colors(); me.drawer = ColorDrawer::new(me.settings.bool(set::DRAWER), me.settings.int(set::DRAWER_HEIGHT) as f64, (None, 1000.0, false)); me.drawer.lean = true; me.drawer.name_apply_all("Apply to All Files"); Some(me)
     }
     fn scale(&self) -> f64 { self.window.scale_factor() }
     pub fn resize(&mut self, w: u32, h: u32) { if w == 0 || h == 0 { return } self.presenter.resize(w, h); self.presenter.engine.set_ui_scale(self.window.scale_factor() as f32); self.layer.resize(&self.presenter.engine.device, w, h); self.presenter.engine.set_overlay(Some(self.layer.view())); self.dirty = true; }
@@ -202,6 +204,47 @@ impl Ui {
             _ => { self.presenter.engine.set_color_pass(None); self.tint = None; self.dirty = true; }
         }
     }
+
+    // ---- the Color drawer: QCView's, for the open file ----------------------------------------------------------------
+    fn refresh_colors(&mut self) { self.presets = mt_encode::color::presets(&self.colors, qcview().as_deref()); self.looks = self.presets.iter().map(mt_encode::color::look_of).collect(); }
+    /// What the drawer shows of the open file. A file without a color shows Rec.709 video, switched off; a LUT alone has no chain to show.
+    fn color_view(&self) -> Option<drawer::View> {
+        let i = self.item()?; let lut = i.color.as_ref().filter(|l| l.chain.get("engine").and_then(|v| v.as_str()) == Some("lut")); let chain = i.color.as_ref().filter(|_| lut.is_none()).and_then(|l| Stored::from_map(&l.chain));
+        let on = chain.is_some(); let stored = chain.unwrap_or(Stored { chain: qcv_color::model::fallback_default().chain, preset: String::new() });
+        let custom = on && self.presets.iter().find(|p| p.name == stored.preset).is_none_or(|p| p.stored.chain != stored.chain);
+        let ocio = if let ClipChain::Ocio(o) = &stored.chain { mt_encode::color::config(&o.config).ok().map(|c| { let mut configs: Vec<(String, String)> = mt_encode::color::BUNDLED.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect(); if !configs.iter().any(|(k, _)| *k == o.config) { configs.push((o.config.clone(), Path::new(&o.config).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| o.config.clone()))); } drawer::OcioLists { configs, inputs: c.inputs(), looks: c.looks(), views: c.views() } }) } else { None };
+        let target = match lut { Some(l) => format!("{}  \u{b7}  LUT {}", name_of(&i.path), l.name), None => name_of(&i.path).to_string() };
+        Some(drawer::View { target, side: None, has_clip: true, own: true, stored, custom, on, presets: self.presets.clone(), file_peak: (0, 0.0), ocio, hdr_source: false, clip_warn: false, video: false, video_state: 0, lut_error: String::new(), export_ok: false })
+    }
+    /// A chain for the open file, under the name people will see beside it.
+    fn write_chain(&mut self, mut st: Stored) {
+        if let ClipChain::Ocio(o) = st.chain { st.chain = ClipChain::Ocio(mt_encode::color::fitted(o)); }
+        let known = self.presets.iter().any(|p| p.name == st.preset && p.stored.chain == st.chain);
+        let name = if known { st.preset.clone() } else { match &st.chain { ClipChain::Ocio(o) => format!("{} \u{2192} {}", o.input, o.view), ClipChain::MinColor(_) if st.preset.is_empty() => "Custom".into(), _ => format!("Custom (from {})", st.preset) } };
+        self.set_color(Some(Tint { name, chain: st.to_map() }));
+    }
+    fn open_chain(&self) -> Option<Stored> { self.color_view().filter(|v| v.on).map(|v| v.stored) }
+    fn color_cmd(&mut self, c: drawer::Cmd) {
+        use drawer::Cmd as C; self.dirty = true;
+        match c {
+            C::Pick(st) | C::Edit(st) => self.write_chain(st),
+            C::NewOcio => self.write_chain(Stored { chain: ClipChain::Ocio(OcioChain { config: mt_encode::color::BUNDLED[0].0.into(), input: String::new(), look: String::new(), view: String::new(), scene_lut: String::new(), ccc_id: String::new(), knee: qcv_color::Knee::default() }), preset: String::new() }),
+            C::PickLut => self.asks.push(Ask::SceneLut), C::OpenConfig => self.asks.push(Ask::OcioConfig),
+            C::SetOn(false) => self.set_color(None), C::SetOn(true) => { let p = self.presets.first().cloned(); if let Some(p) = p { self.write_chain(Stored { preset: p.name.clone(), ..p.stored }); } }
+            // the open file's color for every file of the batch, and for those that come
+            C::ApplyToAll => { let l = self.item().and_then(|i| i.color.clone()); let keep = std::mem::take(&mut self.chosen); self.set_color(l); self.chosen = keep; if !self.locked() { self.say("Every file in the batch has this color now.", ToastKind::Positive); } }
+            C::SavePreset(name) => if let Some(st) = self.open_chain() { let name = self.colors.unique(&name); let name = if self.presets.iter().any(|p| p.name == name) { format!("{name} 2") } else { name }; self.colors.user.push(Preset { name: name.clone(), stored: Stored { chain: st.chain.clone(), preset: name.clone() }, builtin: false }); self.colors.save(); self.refresh_colors(); self.write_chain(Stored { chain: st.chain, preset: name }); },
+            C::RenamePreset(old, new) => { if self.presets.iter().any(|p| p.name == new) { return } if !self.colors.user.iter().any(|p| p.name == old) { return self.say("This one was saved in QCView. It is renamed there.", ToastKind::Notice) } if let Some(p) = self.colors.user.iter_mut().find(|p| p.name == old) { p.name = new.clone(); p.stored.preset = new.clone(); } self.colors.save(); self.refresh_colors(); if let Some(st) = self.open_chain().filter(|s| s.preset == old) { self.write_chain(Stored { preset: new, ..st }); } }
+            C::UpdatePreset(name) => { let Some(st) = self.open_chain() else { return }; match self.colors.user.iter_mut().find(|p| p.name == name) { Some(p) => { p.stored.chain = st.chain.clone(); self.colors.save(); self.refresh_colors(); if st.preset == name { self.write_chain(st); } } None => self.say("This one was saved in QCView. It is changed there.", ToastKind::Notice) } }
+            C::DeletePreset(name) => { if self.colors.user.iter().any(|p| p.name == name) { self.colors.user.retain(|p| p.name != name); self.colors.save(); self.refresh_colors(); } else { self.say("This one was saved in QCView. It is deleted there.", ToastKind::Notice); } }
+            C::Height(h) => { self.settings.set_int(set::DRAWER_HEIGHT, h.round() as i64); let _ = self.settings.save_if_dirty(); }
+            C::Toggle | C::Tab => { self.drawer.toggle(Instant::now()); if std::env::var_os("MT_DEMO").is_none() { self.settings.set_bool(set::DRAWER, self.drawer.open); let _ = self.settings.save_if_dirty(); } }
+            _ => {}
+        }
+    }
+    /// What a dialog brought back for the open file's OCIO chain.
+    pub fn set_scene_lut(&mut self, p: &str) { if let Some(Stored { chain: ClipChain::Ocio(o), preset }) = self.open_chain() { self.write_chain(Stored { chain: ClipChain::Ocio(OcioChain { scene_lut: p.into(), ccc_id: String::new(), ..o }), preset }); } }
+    pub fn set_ocio_config(&mut self, p: &str) { if let Some(Stored { chain: ClipChain::Ocio(o), preset }) = self.open_chain() { if let Err(e) = mt_encode::color::config(p) { return self.say(&e, ToastKind::Negative) } self.write_chain(Stored { chain: ClipChain::Ocio(OcioChain { config: p.into(), ..o }), preset }); } }
 
     // ---- the player ----------------------------------------------------------------------------------------------------
     /// The player that the open file, the view and the delivery ask for.
@@ -331,6 +374,11 @@ impl Ui {
         if let Some(ed) = self.editor.as_mut() { match ed.event(e, now, &mut self.fonts, bounds, s) { Out::None => {} Out::Cancel => self.editor = None, Out::Save => self.save_preset(false), Out::SaveNew => self.save_preset(true) } if self.editor.as_ref().is_none_or(|e| e.has_menu()) || right && !matches!(e, Event::Move { .. } | Event::Up { .. }) { self.hover = None; return } }
         // an open menu has the pointer to itself
         if self.sound.is_open() { let (c, _, _) = self.sound.event(e, now, &mut self.fonts, bounds, s); if let Some(i) = c { self.change(|d| d.sound = SOUNDS[i].0); } return }
+        // the drawer: its menu and the name being typed have the pointer to themselves; a press elsewhere takes a typed number
+        if self.open.is_some() && !self.scrub.is_pressed() && !self.bar.is_pressed() && !self.clips.is_pressed() {
+            let mut cmds = vec![]; if matches!(e, Event::Down { .. }) && self.drawer.has_focus() && !e.pos().is_some_and(|(x, y)| self.drawer.rect.contains(kurbo::Point::new(x, y))) { cmds.extend(self.drawer.blur()); }
+            let modal = self.drawer.is_modal(); let (c, _, used) = self.drawer.event(e, now, &mut self.fonts, bounds); cmds.extend(c); for c in cmds { self.color_cmd(c); } if used || modal { self.hover = None; return }
+        }
         if self.color.is_open() { let (c, _, _) = self.color.event(e, now, &mut self.fonts, bounds, s); if let Some(i) = c { self.pick_color(i); } return }
         if let Event::Down { x, y, .. } = *e && !self.head.hit(x, y) && !self.tail.hit(x, y) { self.blur(); }
         // what holds the pointer keeps it: a drag over another panel is still that drag
@@ -340,6 +388,7 @@ impl Ui {
             if self.open.is_some() {
                 if self.back.event(e, now) == Response::Clicked { return self.close() } if self.prev.event(e, now) == Response::Clicked { return self.neighbour(-1) } if self.next.event(e, now) == Response::Clicked { return self.neighbour(1) }
                 for (i, v) in [View::Source, View::Result].into_iter().enumerate() { if self.views[i].event(e, now) == Response::Clicked { self.set_view(v); } }
+                if self.tone.event(e, now) == Response::Clicked { return self.color_cmd(drawer::Cmd::Toggle) }
                 if self.same.event(e, now).0 && let (Some(i), Some(o)) = (self.at(), self.open.clone()) { let mut short = vec![]; let files = &self.files; self.line.edit(i, |t| { short = files.trim_like(t, &o); files.plan(t); }); if short.is_empty() { self.say("Every file in the batch has this trim now.", ToastKind::Positive); } else { self.say(&format!("Too short for this trim, left as they were: {}", short.join(", ")), ToastKind::Notice); } }
             } else if self.add.event(e, now).0 { self.asks.push(Ask::AddFiles); return } else if self.add_folder.event(e, now).0 { self.asks.push(Ask::AddFolder); return }
             if self.batch.is_some() && self.editor.is_none() {
@@ -372,7 +421,7 @@ impl Ui {
         match c { BarCmd::TrimHead { new_source_in, .. } => self.set_trim(Trim { first: new_source_in, ..now }), BarCmd::TrimTail { new_source_out, .. } => self.set_trim(Trim { end: new_source_out, ..now }), BarCmd::Seek(n) => if let Some(p) = self.play.as_mut() { p.t.seek_to_frame(n as i32); }, _ => {} }
         if let Some(p) = self.play.as_mut() { p.t.end_edit_preview(); }
     }
-    pub fn wheel(&mut self, dy: f64) { let now = Instant::now(); let (x, y) = self.pointer; self.dirty = true; if self.modal.is_some() || self.menu.is_open() { return } if self.color.is_open() { self.color.wheel(-dy); return } if x >= self.area.x1 { if let Some(e) = self.editor.as_mut() { e.wheel(x, y, dy, &mut self.fonts, now); } else if self.rows_at.contains(kurbo::Point::new(x, y)) { self.rows.wheel(-dy, now); } return } if self.open.is_none() { if self.area.contains(kurbo::Point::new(x, y)) { self.list.wheel(-dy, now); } } else if self.scrub.hit(x, y) || self.clips.hit(x, y) { let st = self.state(); let (s, pan) = (self.scale(), self.alt); self.scrub.wheel(x, dy, pan, &st, s); } }
+    pub fn wheel(&mut self, dy: f64) { let now = Instant::now(); let (x, y) = self.pointer; self.dirty = true; if self.modal.is_some() || self.menu.is_open() { return } if self.color.is_open() { self.color.wheel(-dy); return } if self.open.is_some() && self.drawer.rect.contains(kurbo::Point::new(x, y)) { if self.alt || self.mods.shift { self.drawer.hwheel(x, y, -dy); } else { self.drawer.wheel(x, y, -dy); } return } if x >= self.area.x1 { if let Some(e) = self.editor.as_mut() { e.wheel(x, y, dy, &mut self.fonts, now); } else if self.rows_at.contains(kurbo::Point::new(x, y)) { self.rows.wheel(-dy, now); } return } if self.open.is_none() { if self.area.contains(kurbo::Point::new(x, y)) { self.list.wheel(-dy, now); } } else if self.scrub.hit(x, y) || self.clips.hit(x, y) { let st = self.state(); let (s, pan) = (self.scale(), self.alt); self.scrub.wheel(x, dy, pan, &st, s); } }
     /// `raw`: the key as the transport's table takes it; keys are told both when they go down and when they come up.
     pub fn key(&mut self, k: &KeyEvent, raw: Option<qcv_player::Key>, down: bool, repeat: bool) {
         use min_ui::{Key, Named}; self.dirty = true;
@@ -382,6 +431,11 @@ impl Ui {
             if !down { return } if k.cmd && let Key::Char(c) = &k.key { match c.to_lowercase().as_str() { "c" | "x" => { if let Some(t) = e.copy(c.eq_ignore_ascii_case("x"), &mut self.fonts) { crate::clipboard::set(&t); } return } "v" => { if let Some(t) = crate::clipboard::get() { e.paste(&t, &mut self.fonts); } return } _ => {} } }
             return match e.key(k, &mut self.fonts) { Out::None => {} Out::Cancel => self.editor = None, Out::Save => self.save_preset(false), Out::SaveNew => self.save_preset(true) }
         }
+        if self.open.is_some() && (self.drawer.has_focus() || self.drawer.is_modal()) {
+            if !down { return } if k.cmd && let Key::Char(c) = &k.key { match c.to_lowercase().as_str() { "c" | "x" => { if let Some(t) = self.drawer.copy(c.eq_ignore_ascii_case("x"), &mut self.fonts) { crate::clipboard::set(&t); } return } "v" => { if let Some(t) = crate::clipboard::get() { self.drawer.paste(&t, &mut self.fonts); } return } _ => {} } }
+            let (cmds, _) = self.drawer.key(k, &mut self.fonts); for c in cmds { self.color_cmd(c); } return
+        }
+        if down && !repeat && k.cmd && self.open.is_some() && k.key == Key::Char("3".into()) { return self.color_cmd(drawer::Cmd::Toggle) }
         if down && (self.head.focused() || self.tail.focused()) {
             if k.cmd && let Key::Char(c) = &k.key { let f = if self.head.focused() { &mut self.head.field } else { &mut self.tail.field }; match c.to_lowercase().as_str() { "c" | "x" => { if let Some(t) = f.copy(c.eq_ignore_ascii_case("x"), &mut self.fonts) { crate::clipboard::set(&t); } return } "v" => { if let Some(t) = crate::clipboard::get() { f.paste(&t, &mut self.fonts); } return } "a" => { f.select_all(&mut self.fonts); return } _ => {} } }
             if self.head.focused() { if let Some(n) = self.head.key(k, &mut self.fonts) { self.set_black(Some(n), None); } } else if let Some(n) = self.tail.key(k, &mut self.fonts) { self.set_black(None, Some(n)); }
@@ -404,7 +458,7 @@ impl Ui {
     // ---- drawing -----------------------------------------------------------------------------------------------------------
     /// What the workers said; called whenever one speaks, whether the window shows or not.
     pub fn work(&mut self) { if self.line.poll() { self.dirty = true; } }
-    fn moving(&self, now: Instant) -> bool { self.toast.is_shown() || self.editor.as_ref().is_some_and(|e| e.animating(now)) || self.modal.as_ref().is_some_and(|m| m.1.animating(now)) || self.rows.animating(now) || self.list.animating(now) || self.sound.animating(now) || self.color.animating(now) || self.tinting.is_some() || [&self.views[0], &self.views[1], &self.back, &self.prev, &self.next].iter().any(|b| b.animating(now)) || [&self.add, &self.add_folder, &self.same, &self.choose].iter().any(|b| b.animating(now)) }
+    fn moving(&self, now: Instant) -> bool { self.toast.is_shown() || self.editor.as_ref().is_some_and(|e| e.animating(now)) || self.modal.as_ref().is_some_and(|m| m.1.animating(now)) || self.rows.animating(now) || self.list.animating(now) || self.sound.animating(now) || self.open.is_some() && (self.drawer.animating(now) || self.tone.animating(now)) || self.color.animating(now) || self.tinting.is_some() || [&self.views[0], &self.views[1], &self.back, &self.prev, &self.next].iter().any(|b| b.animating(now)) || [&self.add, &self.add_folder, &self.same, &self.choose].iter().any(|b| b.animating(now)) }
     pub fn animating(&self) -> bool { let now = Instant::now(); self.play.as_ref().is_some_and(|p| p.busy()) || self.moving(now) || self.open.is_some() && self.bar.next_change(now).is_some() }
     /// The picture of this moment, and the interface when something in it changed.
     pub fn redraw(&mut self) {
@@ -417,7 +471,7 @@ impl Ui {
         self.bar.sync(self.play.as_ref().map(|p| &p.t as &dyn qcv_player::Playback), now); let st = self.state();
         if self.bar.tick(now) | self.toast.tick(now) | (!self.fullscreen && self.scrub.follow(&st, s)) { self.dirty = true; }
         let shown = (st.current, st.playing); if self.drawn != shown { self.drawn = shown; self.dirty = true; }
-        if self.editor.as_mut().is_some_and(|e| e.tick(now)) { self.dirty = true; } if self.task().is_none() { self.editor = None; }
+        if self.editor.as_mut().is_some_and(|e| e.tick(now)) { self.dirty = true; } if self.open.is_some() && self.drawer.tick(now) { self.dirty = true; } if self.task().is_none() { self.editor = None; }
         if self.dirty || self.moving(now) {
             self.settle_shelf(); self.dirty = false; let mut scene = Scene::new(); let all = Rect::new(0.0, 0.0, w, h);
             if self.fullscreen { self.viewport = all; } else {
@@ -427,7 +481,7 @@ impl Ui {
             }
             if self.open.is_some() { self.paint_frame_of_picture(&mut scene, s); } else { self.presenter.engine.set_place(Some([-10.0, -10.0, 1.0, 1.0])); }
             self.toast.paint(&mut scene, &mut self.fonts, if self.fullscreen { all } else { self.area }, s, now);
-            if !self.fullscreen { self.sound.paint_menu(&mut scene, &mut self.fonts, s); self.color.paint_menu(&mut scene, &mut self.fonts, s); if let Some(e) = self.editor.as_mut() { e.paint_menus(&mut scene, &mut self.fonts, s); } self.menu.paint(&mut scene, &mut self.fonts, s); if let Some((_, d)) = self.modal.as_mut() { d.layout(&mut self.fonts, all, s); d.paint(&mut scene, &mut self.fonts, s, all, now); } if self.open.is_some() { self.bar.paint_tooltip(&mut scene, &mut self.fonts, s, all, now); } }
+            if !self.fullscreen { self.sound.paint_menu(&mut scene, &mut self.fonts, s); self.color.paint_menu(&mut scene, &mut self.fonts, s); if let Some(e) = self.editor.as_mut() { e.paint_menus(&mut scene, &mut self.fonts, s); } self.menu.paint(&mut scene, &mut self.fonts, s); if let Some((_, d)) = self.modal.as_mut() { d.layout(&mut self.fonts, all, s); d.paint(&mut scene, &mut self.fonts, s, all, now); } if self.open.is_some() { self.drawer.paint_overlays(&mut scene, &mut self.fonts, all, now); self.bar.paint_tooltip(&mut scene, &mut self.fonts, s, all, now); } }
             *self.layer.scene_mut() = scene; self.layer.render(&self.presenter.engine.device, &self.presenter.engine.queue);
         }
         let win = self.window.clone(); self.presenter.draw(|| win.pre_present_notify());
@@ -563,11 +617,14 @@ impl Ui {
         let v = self.area; let (top, h, lx, rx, pad) = (v.y0, v.y1, v.x0, v.x1, PAD * s); let (ink, sub) = (t::NEUTRAL_CONTENT_COLOR_DEFAULT, t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT); let item = self.item().cloned(); let d = self.delivery(self.shown); let own = self.task().map_or(Pad::NONE, |t| t.own_tail);
         paint::rect(scene, Rect::new(lx, top, rx, top + HEAD * s), t::BACKGROUND_LAYER_2_COLOR); let mut x = lx + pad;
         for (i, b) in self.views.iter_mut().enumerate() { b.selected = (i == 1) == (self.view == View::Result); let (bw, bh) = b.measure(&mut self.fonts, s); b.rect = Rect::new(x, top + (HEAD * s - bh) / 2.0, x + bw, top + (HEAD * s + bh) / 2.0); b.paint(scene, &mut self.fonts, s, now); x += bw + 4.0 * s; }
+        { let b = &mut self.tone; b.selected = self.drawer.open; let (bw, bh) = b.measure(&mut self.fonts, s); x += 12.0 * s; b.rect = Rect::new(x, top + (HEAD * s - bh) / 2.0, x + bw, top + (HEAD * s + bh) / 2.0); b.paint(scene, &mut self.fonts, s, now); x += bw + 4.0 * s; }
         let mut end = rx - pad; let n = self.task().map_or(0, |t| t.items.len()); let cut = item.as_ref().is_some_and(|i| i.trim.is_some());
         if n > 1 { self.same.label = format!("Same Trim for All {n} Files"); self.same.enabled = cut && !self.locked(); let (bw, bh) = self.same.measure(&mut self.fonts, s); self.same.rect = Rect::new(end - bw, top + (HEAD * s - bh) / 2.0, end, top + (HEAD * s + bh) / 2.0); self.same.paint(scene, &mut self.fonts, s, now); end -= bw + 12.0 * s; } else { self.same.rect = Rect::ZERO; }
         let about = item.as_ref().and_then(|i| { let x = self.files.facts(&i.path)?; let r = x.source.rate; Some(match self.view { View::Source => format!("{} x {}  \u{b7}  {} fps{}", x.source.picture.width, x.source.picture.height, model::rate_text(r), i.color.as_ref().map_or(String::new(), |l| format!("  \u{b7}  Color: {}", l.name))), View::Result => { let o = self.files.outcome(i, &d, own).ok()?; format!("{}  \u{b7}  {} x {}  \u{b7}  {}", d.name, o.picked.width, o.picked.height, model::length(o.lengths.total(), r)) } }) });
         if let Some(a) = about { self.text(scene, &a, x + 12.0 * s, top + HEAD * s / 2.0, t::DETAIL_SIZE_M, false, sub, end - x - 12.0 * s); }
-        let (strip, tb, sc, cb) = (t::STATUS_STRIP_HEIGHT as f64 * s, t::TRANSPORT_BAR_HEIGHT as f64 * s, t::SCRUBBER_HEIGHT as f64 * s, ClipBar::height(s)); let y0 = h - strip - tb - sc - cb; self.viewport = Rect::new(lx, top + HEAD * s, rx, y0);
+        let (strip, tb, sc, cb) = (t::STATUS_STRIP_HEIGHT as f64 * s, t::TRANSPORT_BAR_HEIGHT as f64 * s, t::SCRUBBER_HEIGHT as f64 * s, ClipBar::height(s)); let y0 = h - strip - tb - sc - cb;
+        // the drawer pushes the picture up, as in QCView
+        if let Some(v) = self.color_view() { self.drawer.sync(v, now); } let dh = self.drawer.visible_height(now, s).min((y0 - top - HEAD * s - 120.0 * s).max(0.0)); self.drawer.layout(&mut self.fonts, Rect::ZERO, lx, y0 - dh, rx, s, now); self.viewport = Rect::new(lx, top + HEAD * s, rx, y0 - dh); self.drawer.paint(scene, &mut self.fonts, now);
         paint::rect(scene, Rect::new(lx, y0, rx, h), t::BACKGROUND_LAYER_1_COLOR); paint::hline(scene, lx, rx, y0, s, t::DIVIDER_COLOR);
         if let (Some(p), Some((facts, trim))) = (&self.play, item.as_ref().and_then(|i| { let f = self.files.facts(&i.path)?; Some((f, model::trim(i, f))) })) {
             // the file's own timecode under the playhead; in Result the output's, which counts back through the black
@@ -606,6 +663,7 @@ impl Ui {
             "queue" => for t in &self.line.tasks { eprintln!("MT_DEMO: {} started {} {:?}", t.title(), t.started, t.outputs.iter().map(|o| (o.uses, &o.state)).collect::<Vec<_>>()); },
             "presets" => eprintln!("MT_DEMO: {:?}", self.seen().iter().map(|k| (*k, self.shelf.list[*k].name.clone(), self.shelf.is_held(&self.shelf.list[*k]))).collect::<Vec<_>>()), "edit" => self.edit(n(0) as usize), "new" => self.preset_act(Act::New), "save" => self.save_preset(arg == "new"), "cancel" => self.editor = None, "set" => { let (a, b) = arg.split_once(' ').unwrap_or((arg, "")); let mut f = std::mem::replace(&mut self.fonts, Fonts::new()); if let Some(e) = self.editor.as_mut() { e.demo(a, &b.replace("\\n", "\n"), &mut f); } self.fonts = f; } "import" => self.import_files(&[arg.into()]), "export" => { let d = self.delivery(self.shown); let _ = std::fs::write(arg, d.to_json()); } "answer" => self.answered(n(0) as usize), "hide" => self.preset_act(Act::Hide), "menu" => self.pointer_event(&Event::Down { x: n(0) * s, y: n(1) * s, button: min_ui::Button::Secondary }),
             "color" => { let l = self.looks.iter().find(|l| l.name == arg).cloned(); if l.is_none() && arg != "none" { eprintln!("MT_DEMO: no color {arg}"); } else { self.set_color(l); } } "lut" => self.set_color(Some(Tint::lut(arg))), "apply" => self.change(|d| d.color = arg != "0"), "choose" => { if let Some(t) = self.task() { self.chosen = arg.split_whitespace().filter_map(|k| t.items.get(k.parse::<usize>().ok()?)).map(|i| i.id.clone()).collect(); } }
+            "drawer" => self.color_cmd(drawer::Cmd::Toggle), "ocio" => self.color_cmd(drawer::Cmd::NewOcio), "savecolor" => self.color_cmd(drawer::Cmd::SavePreset(arg.into())),
             "looks" => eprintln!("MT_DEMO: {:?}  tint {:?}  files {:?}", self.looks.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), self.tint.is_some(), self.task().map(|t| t.items.iter().map(|i| i.color.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())),
             "again" => self.again(n(0) as usize, |_| true), "act" => self.item_act(match arg { "copy" => Act::BatchCopy, "file" => Act::FileAgain, _ => Act::Nothing }),
             "type" => for c in arg.chars() { let k = KeyEvent { key: min_ui::Key::Char(c.to_string()), text: Some(c.to_string()), shift: false, cmd: false }; self.key(&k, c.is_ascii().then_some(qcv_player::Key::Char(c)), true, false); self.key(&k, None, false, false); }, "key" => { use min_ui::{Key, Named as N}; let (cmd, n) = arg.strip_prefix("cmd+").map_or((false, arg), |a| (true, a)); let key = match n { "tab" => Key::Named(N::Tab), "esc" => Key::Named(N::Escape), "enter" => Key::Named(N::Enter), "back" => Key::Named(N::Backspace), c => Key::Char(c.into()) }; self.key(&KeyEvent { key, text: None, shift: false, cmd }, None, true, false); }

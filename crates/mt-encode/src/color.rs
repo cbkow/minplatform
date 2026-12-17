@@ -18,7 +18,7 @@ pub fn of(look: &Look) -> Result<Color, String> {
     }
 }
 /// Two looks with the same key are the same pass.
-pub fn key(look: &Look) -> String { serde_json::to_string(&look.chain).unwrap_or_default() }
+pub fn key(look: &Look) -> String { let mut c = look.chain.clone(); c.remove("preset"); serde_json::to_string(&c).unwrap_or_default() }
 
 /// Where the OCIO configs that come with the application are: `MT_OCIO_CONFIGS`, beside the program, in the bundle, else
 /// this workspace's copy (QCView's).
@@ -39,6 +39,17 @@ pub fn config(key: &str) -> Result<Arc<ocio::Config>, String> {
 }
 fn native(p: &str) -> String { min_paths::map::to_native(p, min_paths::Os::current()) }
 
+/// The configs that come with the application: folder, name.
+pub const BUNDLED: [(&str, &str); 3] = [("ACES_2.0", "ACES 2.0"), ("ACES_1.3", "ACES 1.3"), ("Blender5.3", "Blender 5.3")];
+/// An OCIO chain's names against its config, as QCView does it: an input the config does not have becomes its scene-linear
+/// one, a view its first for an SDR screen, a look none.
+pub fn fitted(mut o: OcioChain) -> OcioChain {
+    let Ok(c) = config(&o.config) else { return o };
+    let ins = c.inputs(); if !ins.contains(&o.input) { let r = c.role("scene_linear"); o.input = if ins.contains(&r) { r } else { ins.first().cloned().unwrap_or_default() }; }
+    let vs = c.views(); if !vs.contains(&o.view) { o.view = vs.iter().find(|v| v.contains("SDR") || v.as_str() == "Standard").or(vs.first()).cloned().unwrap_or_default(); }
+    if !o.look.is_empty() && !c.looks().contains(&o.look) { o.look.clear(); } o
+}
+
 /// The pass, set up: OCIO's shader is generated and compiled here, which takes a moment (seconds on Windows the first time).
 pub fn pass(device: &wgpu::Device, queue: &wgpu::Queue, c: &Color) -> Result<Box<dyn ColorPass + Send>, String> {
     match c {
@@ -52,7 +63,12 @@ pub fn pass(device: &wgpu::Device, queue: &wgpu::Queue, c: &Color) -> Result<Box
     }
 }
 
+/// The colors there are to choose from: QCView's own, a person's (kept beside this application's settings), and the ones
+/// they saved in QCView, which are changed there.
+pub fn presets(own: &qcv_color::model::Library, qcview_settings: Option<&std::path::Path>) -> Vec<qcv_color::model::Preset> {
+    let mut v = own.all(); if let Some(f) = qcview_settings { for p in qcv_color::model::Library::load(Some(f)).user { if !v.iter().any(|x| x.name == p.name) { v.push(p); } } } v
+}
+/// A preset as a file's color.
+pub fn look_of(p: &qcv_color::model::Preset) -> Look { Look { name: p.name.clone(), chain: Stored { preset: p.name.clone(), ..p.stored.clone() }.to_map() } }
 /// The colors that come with the application: QCView's.
-pub fn built_in() -> Vec<Look> { qcv_color::model::builtins().into_iter().map(|p| Look { name: p.name, chain: Stored { preset: String::new(), ..p.stored }.to_map() }).collect() }
-/// The colors a person saved in QCView, by its settings file. None when there are none, or they cannot be read from here.
-pub fn saved(settings_file: &std::path::Path) -> Vec<Look> { qcv_color::model::Library::load(Some(settings_file)).user.into_iter().map(|p| Look { name: p.name, chain: p.stored.to_map() }).collect() }
+pub fn built_in() -> Vec<Look> { qcv_color::model::builtins().iter().map(look_of).collect() }

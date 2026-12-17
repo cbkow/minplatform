@@ -7,7 +7,7 @@
 //! ColorPanel.qml) with their whole interface, collapsing to a slim strip. Every column is a layer-2 card under its caption
 //! with the rails' overlay scrollbar (the user 2026-11-08: "some layer-2 background around lists … scrollbars for the lists").
 //! OCIO's columns, the viewer aids and the waveform follow.
-use crate::color_model::{ClipChain, OcioChain, Preset, Stored};
+use qcv_color::model::{ClipChain, OcioChain, Preset, Stored};
 use kurbo::{Affine, Rect};
 use min_theme::tokens as t;
 use crate::color_columns::{AgxPanel, KneePanel, LutCmd, LutPanel};
@@ -73,6 +73,9 @@ enum Naming { Save, Rename(String) }
 enum PresetRow { Custom, Preset(String), NewOcio, None }
 
 pub struct ColorDrawer {
+    /// Another application's drawer (the transcoder's, canon row 682): the chain's columns, its presets and the switch.
+    /// No waveform, no viewer aids, no Export LUT, no project default - what is seen there is what is made.
+    pub lean: bool,
     pub open: bool,
     open_ramp: Ramp,
     /// logical px (the user can resize later; the store keeps it)
@@ -101,7 +104,7 @@ pub struct ColorDrawer {
     /// the readout's band under the card (QCView's readout sits below its waveform; the caption row had no room)
     wf_readout: Rect, /// the readout's tooltip (QCView: the brightest channel lives there, not inline)
     tips: min_ui::Tooltips,
-    exp: Slider, gam: Slider, chan: ActionGroup, video: ActionButton, video_pill: Rect, export: ActionButton, aids_reset: ActionButton, pub(crate) aids: ViewerAids, exp_rect: Rect, gam_rect: Rect, last_aid_press: Option<(u8, Instant)>,
+    exp: Slider, gam: Slider, chan: ActionGroup, video: ActionButton, video_pill: Rect, export: ActionButton, aids_reset: ActionButton, pub aids: ViewerAids, exp_rect: Rect, gam_rect: Rect, last_aid_press: Option<(u8, Instant)>,
     save_as: TextButton, reset: TextButton, apply_all: TextButton, make_default: TextButton,
     header: Rect,
     menu: Menu, menu_for: Option<String>,
@@ -133,7 +136,7 @@ impl ColorDrawer {
         let gamut_names = qcv_color::input_gamuts();
         let transfer_names = qcv_color::input_transfers();
         ColorDrawer {
-            open, open_ramp: Ramp::new(if open { 1.0 } else { 0.0 }, t::RAIL_COLLAPSE_DURATION), height, rect: Rect::ZERO, split_hover: false, split_drag: None,
+            lean: false, open, open_ramp: Ramp::new(if open { 1.0 } else { 0.0 }, t::RAIL_COLLAPSE_DURATION), height, rect: Rect::ZERO, split_hover: false, split_drag: None,
             tab: Rect::ZERO, tab_hover: false, tab_ramp: Ramp::new(0.0, t::ANIMATION_DURATION_HOVER), present: Ramp::new(0.0, t::ANIMATION_DURATION_SLIDE), clip_pill: Rect::ZERO, notes_open: false,
             presets: ListColumn::new(tr("Presets")), gamut: ListColumn::new(tr("Input gamut")), transfer: ListColumn::new(tr("Input transfer")), render: ListColumn::new(tr("Rendering")),
             ocfg: ListColumn::new(tr("Config")), oinput: ListColumn::new(tr("Input")).with_filter(), olook: ListColumn::new(tr("Look")), oview: ListColumn::new(tr("View")), ocfg_keys: vec![],
@@ -154,6 +157,8 @@ impl ColorDrawer {
             view: None, gamut_names, transfer_names, look_names: qcv_color::look_names(), scale: 1.0,
         }
     }
+    /// What the button that gives the chain to everything else is called (QCView: "Apply to all clips").
+    pub fn name_apply_all(&mut self, label: &str) { self.apply_all.label = label.into(); }
     pub fn toggle(&mut self, now: Instant) { self.open = !self.open; self.open_ramp.set_target(if self.open { 1.0 } else { 0.0 }, now); }
     /// The drawer's height on screen now (px), for the layout that pushes the picture up.
     pub fn visible_height(&self, now: Instant, scale: f64) -> f64 { (self.height * scale * self.open_ramp.value(now) as f64).round() }
@@ -274,7 +279,7 @@ impl ColorDrawer {
         // Only when the controls' minimums do not fit does their area scroll sideways (the waveform never moves).
         let ocio = self.view.as_ref().is_some_and(|v| v.stored.chain.is_ocio());
         let cap = t::COMPONENT_HEIGHT_75 as f64 * scale;
-        let ww = if self.wf_expanded { WAVEFORM_W * scale } else { COLLAPSED * scale };
+        let ww = if self.lean { -gap } else if self.wf_expanded { WAVEFORM_W * scale } else { COLLAPSED * scale };
         self.wf_col = Rect::new(body.x1 - ww, body.y0, body.x1, body.y1);
         // the readout band: one line, two in dual (a line per side); none while collapsed
         let lines = if !self.wf_expanded { 0.0 } else if self.peaks_dual.is_some() { 2.0 } else { 1.0 };
@@ -318,6 +323,12 @@ impl ColorDrawer {
         if self.wf_expanded { let w: f64 = self.wf_scale.buttons.iter().map(|b| b.measure(fonts, scale).0).sum::<f64>() + t::ACTION_GROUP_GAP_COMPACT as f64 * scale; cx -= w; self.wf_scale.layout(fonts, cx, body.y0 + (cap - ch) / 2.0, scale); } else { self.wf_scale.layout(fonts, -1e6, -1e6, scale); }
         let p = t::SPACING_100 as f64 * scale; let label_w = 34.0 * scale;
         self.wf_trace = if self.wf_expanded { Rect::new(self.wf_card.x0 + p + label_w, self.wf_card.y0 + p, self.wf_card.x1 - p, self.wf_card.y1 - p) } else { Rect::ZERO };
+        if self.lean {
+            // what is not there cannot be pressed
+            let (w, bh) = self.apply_all.measure(fonts, scale); self.apply_all.rect = Rect::new(self.header.x1 - w, self.header.y0 + (row - bh) / 2.0, self.header.x1, self.header.y0 + (row + bh) / 2.0);
+            for r in [&mut self.reset.rect, &mut self.make_default.rect, &mut self.wf_col, &mut self.wf_card, &mut self.wf_readout, &mut self.wf_collapse, &mut self.wf_trace, &mut self.wf_peak.rect, &mut self.exp_rect, &mut self.gam_rect, &mut self.exp.rect, &mut self.gam.rect, &mut self.export.rect, &mut self.video.rect, &mut self.aids_reset.rect, &mut self.tab] { *r = Rect::ZERO; }
+            self.wf_scale.layout(fonts, -1e6, -1e6, scale); self.chan.layout(fonts, -1e6, -1e6, scale);
+        }
     }
 
     fn edited(&self, f: impl FnOnce(&mut qcv_color::Chain)) -> Option<Cmd> {
@@ -533,6 +544,9 @@ impl ColorDrawer {
         if self.agx.focused() { return (self.agx.key(k, fonts).and_then(|c| self.with_chain(c)).into_iter().collect(), true) }
         (vec![], false)
     }
+    /// The clipboard, for the name that is being typed (the window owns the clipboard).
+    pub fn paste(&mut self, text: &str, fonts: &mut Fonts) -> bool { if self.naming.is_some() { self.name_field.paste(text, fonts); true } else { false } }
+    pub fn copy(&mut self, cut: bool, fonts: &mut Fonts) -> Option<String> { if self.naming.is_some() { self.name_field.copy(cut, fonts) } else { None } }
     pub fn ime(&mut self, e: &ImeEvent, fonts: &mut Fonts) { if self.naming.is_some() { self.name_field.ime(e, fonts); } else if self.oinput.focused() { self.oinput.ime(e, fonts); } else if self.lut.focused() { self.lut.ime(e, fonts); } }
     pub fn is_typing(&self) -> bool { self.naming.is_some() || self.oinput.focused() || self.lut.focused() }
     /// A press elsewhere commits a typed knee number.
@@ -570,7 +584,7 @@ impl ColorDrawer {
         if let Some(side) = v.side { let a = side == qcv_player::Side::A; let l = fonts.layout(if a { "A" } else { "B" }, Family::Sans, t::RAIL_LABEL_SIZE * s as f32, t::FONT_WEIGHT_BOLD as f32, paint::color(if a { t::SIDE_A_COLOR } else { t::SIDE_B_COLOR })); min_ui::fonts::draw_layout(scene, &l, Affine::translate((x, mid(&l, self.header)))); x += l.width() as f64 + t::SPACING_100 as f64 * s; }
         let tl = fonts.layout(&v.target, Family::Sans, t::RAIL_LABEL_SIZE * s as f32, t::FONT_WEIGHT_BOLD as f32, paint::color(t::RAIL_LABEL_COLOR));
         min_ui::fonts::draw_layout(scene, &tl, Affine::translate((x, mid(&tl, self.header)))); x += tl.width() as f64 + t::SPACING_200 as f64 * s;
-        let status = if !v.has_clip { tr("Clips without their own chain follow this one") } else if v.own { tr("Own chain") } else { tr("Following the project default") };
+        let status = if self.lean { "" } else if !v.has_clip { tr("Clips without their own chain follow this one") } else if v.own { tr("Own chain") } else { tr("Following the project default") };
         let sl = fonts.layout(status, Family::Sans, t::RAIL_LABEL_SIZE * s as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(t::RAIL_GROUP_HEADER_COLOR));
         min_ui::fonts::draw_layout(scene, &sl, Affine::translate((x, mid(&sl, self.header)))); x += sl.width() as f64 + t::SPACING_200 as f64 * s;
         // QCView's amber KNEE pill: the picture is not 1:1 while the knee compresses
@@ -601,7 +615,7 @@ impl ColorDrawer {
             paint::rounded(scene, self.clip_pill, ph / 2.0, t::STATE_PILL_BACKGROUND_COLOR);
             min_ui::fonts::draw_layout(scene, &pl, Affine::translate((x + t::SPACING_100 as f64 * s, py + (ph - pl.height() as f64) / 2.0)));
         }
-        for b in [&self.reset, &self.apply_all, &self.make_default] { if v.has_clip { b.paint(scene, fonts, s, now); } }
+        for b in [&self.reset, &self.apply_all, &self.make_default] { if v.has_clip && b.rect.width() > 0.0 { b.paint(scene, fonts, s, now); } }
         scene.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &Rect::new(self.body.x0, self.body.y0, self.body.x1, self.body.y1));
         self.presets.paint(scene, fonts, now);
         self.save_as.paint(scene, fonts, s, now);
@@ -617,14 +631,14 @@ impl ColorDrawer {
         }
         // the waveform card: caption + scale chips; the graticule under the presenter's trace
         scene.pop_layer();
-        if !self.wf_expanded {
+        if !self.wf_expanded && !self.lean {
             let bg = if self.wf_hover { t::HOVER_BACKGROUND_COLOR } else { t::BACKGROUND_LAYER_2_COLOR };
             paint::rounded(scene, self.wf_card, t::CORNER_RADIUS_500 as f64 * s, bg);
             let l = fonts.layout(tr("Waveform"), Family::Sans, t::RAIL_LABEL_SIZE * s as f32, t::FONT_WEIGHT_BOLD as f32, paint::color(t::RAIL_GROUP_HEADER_COLOR));
             let cx = self.wf_card.x0 + (self.wf_card.width() - l.height() as f64) / 2.0; let top = self.wf_card.y0 + t::SPACING_200 as f64 * s;
             min_ui::fonts::draw_layout(scene, &l, Affine::translate((cx, top + l.width() as f64)) * Affine::rotate(-std::f64::consts::FRAC_PI_2));
         }
-        if self.wf_expanded && self.wf_card.width() > 40.0 {
+        if self.wf_expanded && self.wf_card.width() > 40.0 && !self.lean {
             if self.wf_hover { paint::rounded(scene, self.wf_collapse, t::CORNER_RADIUS_SMALL_DEFAULT as f64 * s, t::HOVER_BACKGROUND_COLOR); }
             if let Some(g) = fonts.icon("caret-left", t::ICON_SIZE_SMALL * s as f32, paint::color(if self.wf_hover { t::NEUTRAL_CONTENT_COLOR_HOVER } else { t::RAIL_OPEN_TAB_COLOR })) { min_ui::fonts::draw_layout(scene, &g, Affine::translate((self.wf_collapse.x0 + (self.wf_collapse.width() - g.width() as f64) / 2.0, self.wf_collapse.y0 + (self.wf_collapse.height() - g.height() as f64) / 2.0))); }
             let capr = Rect::new(self.wf_card.x0, self.wf_card.y0 - t::COMPONENT_HEIGHT_75 as f64 * s, self.wf_card.x1, self.wf_card.y0);
@@ -675,6 +689,7 @@ impl ColorDrawer {
         self.on.paint(scene, s, now);
         let ol = fonts.layout(if v.on { tr("Color On") } else { tr("Color Off") }, Family::Sans, t::RAIL_LABEL_SIZE * s as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(if v.on { t::RAIL_LABEL_COLOR } else { t::RAIL_GROUP_HEADER_COLOR }));
         min_ui::fonts::draw_layout(scene, &ol, Affine::translate((self.on.rect.x1 + t::SPACING_100 as f64 * s, mid(&ol, self.on_rect))));
+        if self.lean { scene.pop_layer(); return }
         for (r, sl, name, val) in [(self.exp_rect, &self.exp, tr("Exposure"), format!("{:+.1} st", self.aids.exposure)), (self.gam_rect, &self.gam, tr("Gamma"), format!("{:.2}", self.aids.gamma))] {
             let l = fonts.layout(name, Family::Sans, t::RAIL_LABEL_SIZE * s as f32, t::FONT_WEIGHT_REGULAR as f32, paint::color(t::RAIL_GROUP_HEADER_COLOR));
             min_ui::fonts::draw_layout(scene, &l, Affine::translate((r.x0, mid(&l, r))));
