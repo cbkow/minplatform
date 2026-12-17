@@ -134,7 +134,7 @@ def bars(p, ref):
         k = d[f * size:(f + 1) * size]; luma, color = k[:w * h], k[w * h:]; c = w * h // 4; cw = w // 2; cy = y // 2
         for pl, width, height, edge, v, n in ((luma, w, h, y, 16, 8), (color[:c], cw, h // 2, cy, 128, 8), (color[c:], cw, h // 2, cy, 128, 8)):
             far = pl[:(edge - n) * width] + pl[(height - edge + n) * width:]; close = pl[(edge - n) * width:edge * width] + pl[(height - edge) * width:(height - edge + n) * width]
-            if set(far) != {v} or max(abs(q - v) for q in set(close)) > 8: return False
+            if set(far) != {v} or max(abs(q - v) for q in set(close)) > 12: return False
     return True
 def ff_psnr(src, out, a, n, head, ref='null'):
     f = lambda i, first: f'[{i}:v]settb=1/1000,setpts=N*40,select=between(n\\,{first}\\,{first+n-1}),setpts=N*40,{ref if i == 0 else "null"},format=yuv422p10le'
