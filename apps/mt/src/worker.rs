@@ -16,7 +16,7 @@ pub enum Say { Progress { frames: i64, of: i64 }, Done { done: String, #[serde(d
 
 /// What a stopped or crashed worker left half-made.
 pub fn sweep(folder: &str, output: &str, d: &Delivery) {
-    let p = Path::new(folder).join(mt_task::name::working(output, d.extension())); if d.at_most().is_some() { let _ = std::fs::remove_file(mt_encode::job::beside(&p)); } if d.is_command() || d.at_most().is_some() { let _ = std::fs::remove_dir_all(mt_encode::command::temp_of(&p)); }
+    let p = Path::new(folder).join(mt_task::name::working(output, d.extension())); if d.at_most().is_some() { let _ = std::fs::remove_file(mt_encode::job::beside(&p)); } if d.is_command() || d.at_most().is_some() { let t = mt_encode::command::temp_of(&p); for _ in 0..20 { match std::fs::remove_dir_all(&t) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(50)), _ => break } } }
     // Windows lets a file go a moment after the process that held it
     for _ in 0..20 { match std::fs::remove_file(&p) { Ok(()) => return, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return, Err(_) => std::thread::sleep(Duration::from_millis(50)) } }
     log::warn!("{} could not be removed", p.display());

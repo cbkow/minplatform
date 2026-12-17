@@ -149,6 +149,9 @@ def near(src, out, a, n, head, least, ref='null'):
     "right frames, in the right place: each is close to its source, and less so to the source's next one"
     def psnr(shift): return ff_psnr(src, out, a + shift, n - 1, head, ref)
     x, y = psnr(0), psnr(1); say('frames in their places, close to the source', x >= least and x > y + 3, f'worst frame {x:.1f} dB; one frame off it would be {y:.1f}')
+def only_notes(f):
+    "x264 on Windows keeps its notes open when it refuses to start; the window's queue clears them when the worker is gone"
+    d = os.path.join(__import__('tempfile').gettempdir(), f); return bool(EXE) and os.path.isdir(d) and os.listdir(d) == ['pass.mbtree']
 def own_settings(D, src, name, ending, text, *args, source=None):
     f = os.path.join(D, name + '.json'); r, o, e = mt('settings', f, ending, text); r, o, e = mt('make', source or src, OUT, f, *args); return (o.split('\t')[0] if r == 0 else None), e
 def experts(s):
@@ -189,7 +192,7 @@ def experts(s):
     for name, text, word, args in (('copyblack', '-c copy', 'copy the picture', ['head=3']), ('filter', '-vf nosuchfilter=1', 'nosuchfilter', ['head=3']), ('alone', '-crf 3 out.mp4', 'stands alone', [])): p, e = nuts(name, 'mp4', text, *args); say(f'refused in words: {name}', p is None and word in e, e)
     for name, kind, text, word in (('tune', 'paste', 'ffmpeg -i a.mov -c:v libx264 -tune flim out.mp4', 'option'), ('unknown', 'paste', 'ffmpeg -i a.mov -c:v libx264 -nonsense 4 out.mp4', '-nonsense'), ('noenc', 'paste', 'ffmpeg -i a.mov -c:v nosuch out.mkv', 'nosuch'), ('badcmd', 'command', 'ffmpeg -i {input} -vf nosuchfilter=1 out.mp4', 'nosuchfilter'), ('empty', 'command', 'ffmpeg -i {input} -ss 500 -c copy out.mov', 'empty')):
         p, e, o = own(kind, name, text); say(f'refused in words: {name}', p is None and word in e and len(e) > 10, e)
-    say('no files of its own left behind', not [f for f in os.listdir(__import__('tempfile').gettempdir()) if f.startswith('minTranscode-')])
+    say('no files of its own left behind', not [f for f in os.listdir(__import__('tempfile').gettempdir()) if f.startswith('minTranscode-') and not only_notes(f)])
 
 def stain(p, w, h, y):
     "how far the bars are from black: more than eight rows from the picture, and next to it (H.264 codes those rows together with the picture)"

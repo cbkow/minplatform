@@ -57,7 +57,7 @@ impl Queue {
                 None => { self.workers.remove(w); let Some(o) = on else { continue }; if let Some((i, _)) = self.find(&o) { self.sweep(i, &o); } self.finish(&o, State::Failed { why: "The encoder ended unexpectedly on this file.".into() }); continue }
             };
             // a worker that failed is not used again: what went wrong may be its own (a graphics card that was lost)
-            if matches!(end, State::Failed { .. }) { self.workers.remove(w); } else { self.workers[w].on = None; self.workers[w].idle = Instant::now(); }
+            if matches!(end, State::Failed { .. }) { self.workers.remove(w); if let Some(o) = &on && let Some((i, _)) = self.find(o) { self.sweep(i, o); } } else { self.workers[w].on = None; self.workers[w].idle = Instant::now(); }
             if let Some(o) = on { self.finish(&o, end); }
         }
         if any { self.pump(); } self.workers.retain(|w| w.on.is_some() || w.idle.elapsed() < IDLE); any
