@@ -30,13 +30,15 @@ pub struct ClipBar {
     pub rect: Rect, pub selected: Option<String>, hover: Option<(String, Zone)>, press: Option<Gesture>, last_click: Option<(String, Instant)>,
     /// an incoming drop (rows or OS files) over the bar / scrubber: the insertion index and its edge x
     drop_hint: Option<(usize, f64)>, pointer: (f64, f64),
+    /// the transcoder's: this clip's two ends can be dragged and nothing else in the bar; `None` = QCView's playlist
+    pub only_ends_of: Option<String>,
 }
 
 /// QCView's catalog context (canon row 195).
 fn tr(s: &str) -> &str { min_i18n::trc("TimelinePanel", s) }
 
 impl ClipBar {
-    pub fn new() -> ClipBar { ClipBar { rect: Rect::ZERO, selected: None, hover: None, press: None, last_click: None, drop_hint: None, pointer: (0.0, 0.0) } }
+    pub fn new() -> ClipBar { ClipBar { rect: Rect::ZERO, selected: None, hover: None, press: None, last_click: None, drop_hint: None, pointer: (0.0, 0.0), only_ends_of: None } }
     pub fn height(scale: f64) -> f64 { t::PLAYLIST_BAR_HEIGHT as f64 * scale }
     pub fn hit(&self, x: f64, y: f64) -> bool { self.rect.contains(kurbo::Point::new(x, y)) }
     /// A gesture holds the pointer until its release (the shell's grab).
@@ -51,6 +53,7 @@ impl ClipBar {
             let (x0, x1) = Self::span(c, sc, st, scale);
             if x < x0 || x >= x1 { return None }
             let wide = x1 - x0 > 3.0 * hw;
+            if self.only_ends_of.as_ref().is_some_and(|id| *id != c.id) { return Some((c.clone(), Zone::Body)) }
             Some((c.clone(), if wide && x < x0 + hw { Zone::Head } else if wide && x > x1 - hw { Zone::Tail } else { Zone::Body }))
         })
     }
@@ -95,6 +98,8 @@ impl ClipBar {
         match *e {
             Event::Move { x, y } => {
                 if let Some(g) = self.press.as_mut() {
+                    // a clip that stays where it is: a press on it is a click, however far it goes
+                    if self.only_ends_of.is_some() && matches!(g.op, Op::Reorder | Op::Slip) { return (cmds, dirty) }
                     if !g.active && (x - g.x0).abs() > THRESHOLD_PX * scale { g.active = true; self.last_click = None; }
                     if g.active { g.x = x; dirty = true; }
                 } else {
@@ -241,6 +246,15 @@ mod tests {
         bar.event(&Event::Down { x, y, button: Button::Primary }, now, false, &ed.timeline, &sc, &st, 1.0);
         let (c, _) = bar.event(&Event::Up { x, y, button: Button::Primary }, now, false, &ed.timeline, &sc, &st, 1.0);
         assert!(matches!(&c[..], [BarCmd::Precision(_), BarCmd::Select(Some(_))]), "{c:?}");
+    }
+    #[test]
+    fn with_only_the_ends_of_one_clip_nothing_else_moves() {
+        let (mut bar, ed, sc, st) = setup(); let ids: Vec<String> = ed.timeline.tracks[0].clips.iter().map(|c| c.id.clone()).collect(); bar.only_ends_of = Some(ids[1].clone());
+        let px = |n: f64| n / sc.frames_per_px(&st);
+        assert!(matches!(&drag(&mut bar, &ed, &sc, &st, x_of(&sc, &st, 100) + 2.0, x_of(&sc, &st, 100) + 2.0 + px(10.0), false)[..], [BarCmd::TrimHead { clip, .. }] if *clip == ids[1]));
+        assert!(matches!(&drag(&mut bar, &ed, &sc, &st, x_of(&sc, &st, 200) - 2.0, x_of(&sc, &st, 200) - 2.0 - px(10.0), false)[..], [BarCmd::TrimTail { clip, .. }] if *clip == ids[1]));
+        // the ends of the others, a body, a slip: clicks
+        for (x, ctrl) in [(x_of(&sc, &st, 100) - 2.0, false), (x_of(&sc, &st, 200) + 2.0, false), (x_of(&sc, &st, 150), false), (x_of(&sc, &st, 150), true)] { let c = drag(&mut bar, &ed, &sc, &st, x, x + px(40.0), ctrl); assert!(matches!(&c[..], [BarCmd::Seek(_), BarCmd::Select(_)] | [BarCmd::Precision(_), BarCmd::Select(_)]), "{c:?}"); }
     }
     #[test]
     fn the_drop_index_snaps_within_tolerance_and_otherwise_reports_none() {

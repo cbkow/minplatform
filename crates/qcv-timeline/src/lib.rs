@@ -51,7 +51,11 @@ pub enum SourceMode { /// 1 video track + optional audio; locked
     Dual }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipMediaKind { Video, ImageSequence, Audio, /// frames pulled from a provider, another program (canon row 624)
-    RemoteSequence }
+    RemoteSequence, /// a picture made by its number, not read from a file (canon row 673): black; `media_path` says which
+    Generated }
+
+/// What a generated clip's `media_path` says for black.
+pub const GENERATED_BLACK: &str = "generated:black";
 
 /// A clip on a track. `start` / `duration` in TIMELINE frames; `source_in` / `source_out` (exclusive) / `source_duration`
 /// in SOURCE frames at `source_rate`. A gap has no media and keeps only `duration`.
@@ -68,6 +72,8 @@ pub struct Clip {
 impl Clip {
     pub fn gap(duration: i64) -> Clip { Clip { id: fresh_id(), name: "Gap".into(), is_gap: true, duration, ..Clip::empty() } }
     pub fn empty() -> Clip { Clip { id: String::new(), name: String::new(), start: 0, duration: 0, source_in: 0, source_out: 0, is_gap: false, media_kind: ClipMediaKind::Video, media_path: String::new(), media_item_id: String::new(), source_rate: Rate::new(24, 1), source_width: 0, source_height: 0, source_duration: 0, has_audio: false, sequence_pattern: String::new(), sequence_start_frame: 1, sequence_end_frame: 1, sequence_exr_layer: String::new(), audio_muted: false, sequence_missing: vec![] } }
+    /// `frames` of black at the timeline's own rate and size: a clip like any other, unlike a gap, which holds the picture before it.
+    pub fn black(frames: i64, rate: Rate, width: u32, height: u32) -> Clip { Clip { id: fresh_id(), name: "Black".into(), duration: frames, source_out: frames, source_duration: frames, source_rate: rate, source_width: width, source_height: height, media_kind: ClipMediaKind::Generated, media_path: GENERATED_BLACK.into(), ..Clip::empty() } }
     pub fn end(&self) -> i64 { self.start + self.duration }
     /// Half-open containment: at the exact end of A which starts B, the next clip wins.
     pub fn contains(&self, frame: i64) -> bool { frame >= self.start && frame < self.end() }

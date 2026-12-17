@@ -30,7 +30,7 @@ struct Opts { /// `--dual <B>`: the launch file is A, this is B (canon row 211; 
     files: Vec<String>, sw: bool, out: Output, white: f32, seconds: f32, stats: bool, snap_out: Option<(String, u32)>, verify_pq: bool, identity_chain: bool, refresh_ms: f32, screen: Option<usize>, threads: i32, autoplay: bool }
 
 mod ui_sketch;
-mod transport_bar;
+use qcv_bars::transport_bar;
 mod status_strip;
 mod hover_thumbs;
 mod settings;
@@ -52,7 +52,7 @@ mod project_panel;
 mod playlist;
 mod remote;
 mod known_providers;
-mod clip_bar;
+use qcv_bars::clip_bar;
 mod clip_popover;
 mod i18n;
 mod color;
@@ -2411,7 +2411,7 @@ enum DropTarget { Bin, Viewport, /// dual view: a chip, or the picture by mode (
 fn clip_to_qcview(c: &qcv_timeline::Clip, master: qcv_timeline::Rate) -> serde_json::Value {
     let sf = c.source_rate.as_f64().max(1e-9); let mf = master.as_f64().max(1e-9);
     serde_json::json!({ "id": c.id, "name": c.name, "startTime": c.start as f64 / mf, "duration": c.duration as f64 / mf, "sourceIn": c.source_in as f64 / sf, "sourceOut": c.source_out as f64 / sf, "isGap": c.is_gap,
-        "mediaKind": match c.media_kind { qcv_timeline::ClipMediaKind::Video => 0, qcv_timeline::ClipMediaKind::ImageSequence => 1, qcv_timeline::ClipMediaKind::Audio => 2, qcv_timeline::ClipMediaKind::RemoteSequence => 3 },
+        "mediaKind": match c.media_kind { qcv_timeline::ClipMediaKind::Video => 0, qcv_timeline::ClipMediaKind::ImageSequence => 1, qcv_timeline::ClipMediaKind::Audio => 2, qcv_timeline::ClipMediaKind::RemoteSequence => 3, /* never in QCView */ qcv_timeline::ClipMediaKind::Generated => 0 },
         "mediaPath": c.media_path, "mediaItemId": c.media_item_id, "sourceFps": c.source_rate.as_f64(), "sourceDuration": c.source_duration as f64 / sf, "hasAudio": c.has_audio })
 }
 /// QCView's `clipFromMap`: back to frames (the master rate for positions, the clip's fps for its source window).

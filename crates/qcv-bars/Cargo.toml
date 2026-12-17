@@ -1,0 +1,20 @@
+[package]
+name = "qcv-bars"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+license = "GPL-3.0-or-later"
+description = "QCView's bars under the picture - the playlist's clip bar and the transport bar - for every application of the family that plays a timeline"
+
+[dependencies]
+min-i18n = { path = "../min-i18n" }
+min-theme = { path = "../min-theme" }
+min-ui = { path = "../min-ui" }
+qcv-player = { path = "../qcv-player" }
+qcv-timeline = { path = "../qcv-timeline" }
+kurbo = { workspace = true }
+peniko = { workspace = true }
+vello = { workspace = true }

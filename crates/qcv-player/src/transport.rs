@@ -152,8 +152,17 @@ impl Slot {
         let index = Arc::new(FrameIndex::new(rate.den as i32, rate.num as i32, rate.num as i32, rate.den as i32, frames, true));
         Ok(Slot { clip: clip_index, decoder: SlotDecoder::Audio(Default::default()), scrub: None, info, index, path: clip.media_path.clone(), src_rate: rate, src_in: clip.source_in, src_out: clip.source_out, positioned_at_in: false })
     }
+    /// A clip that is made, not read (canon row 673). It is there at once.
+    fn open_made(clip_index: usize, clip: &Clip) -> Result<Slot, Error> {
+        let d = crate::made::Made::open(clip)?; let rate = clip.source_rate; let frames = clip.source_duration.max(1) as i32;
+        let info = SessionInfo { width: clip.source_width, height: clip.source_height, frame_count: frames, codec_name: String::new(), codec_short: "made".into(), pix_fmt: String::new(), hw_accel: String::new(), source_timecode: None, drop_frame: false,
+            time_base: (rate.den as i32, rate.num as i32), frame_rate: (rate.num as i32, rate.den as i32), intra_only: true, meta: Default::default(), duration_secs: frames as f64 / rate.as_f64(), tags: Default::default() };
+        let index = Arc::new(FrameIndex::new(rate.den as i32, rate.num as i32, rate.num as i32, rate.den as i32, frames, true));
+        Ok(Slot { clip: clip_index, decoder: SlotDecoder::Made(d), scrub: None, info, index, path: clip.media_path.clone(), src_rate: rate, src_in: clip.source_in, src_out: clip.source_out, positioned_at_in: false })
+    }
     fn open(clip_index: usize, clip: &Clip, opts: &TransportOptions) -> Result<Slot, Error> {
         if clip.media_kind == ClipMediaKind::Audio { return Slot::open_audio(clip_index, clip) }
+        if clip.media_kind == ClipMediaKind::Generated { return Slot::open_made(clip_index, clip) }
         // A remote sequence (canon row 624): a provider reads the file, frames come by number as from the sequence cache.
         if clip.media_kind == ClipMediaKind::RemoteSequence || (clip.media_kind == ClipMediaKind::Video && crate::remote_decoder::reads(&clip.media_path)) {
             let d = crate::remote_decoder::RemoteDecoder::open(&clip.media_path, opts.seq.read_ahead, opts.seq.read_behind, opts.uploader.clone())?;
@@ -488,7 +497,7 @@ impl Transport {
         let p = self.pending.take().unwrap();
         let s = match r { Ok(s) => s, Err(e) => { log::warn!("Transport: open of clip {}: {e}", p.clip); return } };
         self.slots[self.active].decoder.pause();
-        if self.slots.len() >= 2 { let spare = 1 - self.active; let old = std::mem::replace(&mut self.slots[spare], s); drop_off_thread(old); self.active = spare; } else { self.slots.push(s); self.active = self.slots.len() - 1; }
+        self.active = self.place(s);
         self.stats.swaps_opened += 1;
         self.last_shown = None; self.seek_gate = None;
         match p.after {
@@ -500,6 +509,15 @@ impl Transport {
         self.audio_follows_clip();
         log::info!("Transport: clip {} opened off the UI thread", p.clip);
         self.ensure_prewarm();
+    }
+    /// A slot that has opened takes its place: the spare one's, of the pair. Clips that are MADE have a pair of their own
+    /// beside it, so that a frame of black between two passes of a video does not close the video (canon row 673).
+    fn place(&mut self, s: Slot) -> usize {
+        let made = s.decoder.is_made();
+        if self.slots.iter().filter(|o| o.decoder.is_made() == made).count() >= 2 && let Some(i) = (0..self.slots.len()).find(|i| *i != self.active && self.slots[*i].decoder.is_made() == made) {
+            let old = std::mem::replace(&mut self.slots[i], s); drop_off_thread(old); return i
+        }
+        self.slots.push(s); self.slots.len() - 1
     }
     /// The next non-gap clip after the active one (the first one when looping at the end) opens on the spare slot, on a
     /// thread, positioned at its in-point — ready before the cut.
@@ -525,7 +543,7 @@ impl Transport {
         let Some((clip, rx)) = &self.prewarm else { return };
         let clip = *clip;
         match rx.try_recv() {
-            Ok(Ok(s)) => { self.prewarm = None; if self.slots.len() >= 2 { let spare = 1 - self.active; let old = std::mem::replace(&mut self.slots[spare], s); drop_off_thread(old); } else { self.slots.push(s); } log::info!("Transport: prewarmed clip {clip}"); }
+            Ok(Ok(s)) => { self.prewarm = None; self.place(s); log::info!("Transport: prewarmed clip {clip}"); }
             Ok(Err(e)) => { self.prewarm = None; log::warn!("Transport: prewarm of clip {clip}: {e}"); }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => { self.prewarm = None; }
@@ -620,7 +638,7 @@ impl Transport {
     pub fn set_audio(&mut self, mut audio: Box<dyn AudioHooks>) {
         let path = self.path().to_string();
         if !self.clip_routing.is_empty() { audio.set_routing_mode(self.clip_routing.get(&path).copied().unwrap_or(crate::audio::RoutingMode::Auto)); }
-        if !path.is_empty() { audio.open(&path); }
+        if !path.is_empty() && !self.slots[self.active].decoder.is_made() { audio.open(&path); }
         self.audio = audio; self.audio_path = path;
     }
     /// The active clip changed (a playlist's cut, a seek or a drag into another clip): the audio player opens THAT clip's
@@ -631,6 +649,7 @@ impl Transport {
         let path = self.slots[self.active].path.clone();
         if path == self.audio_path { return }
         self.audio_path = path.clone();
+        if self.slots[self.active].decoder.is_made() { self.audio.close(); self.audio_hold_pending = false; return }   // black is silent
         self.route_for(&path);
         self.audio.open(&path);
         self.audio_hold_pending = false;
@@ -861,7 +880,7 @@ impl Transport {
     pub fn hover_thumbnail(&mut self, cache: &mut crate::thumbnail_cache::TimelineThumbnailCache, tl_frame: i32, max_size: u32) -> (crate::thumbnail_cache::ThumbEntry, bool) {
         let Some((clip, src)) = self.resolve(tl_frame as i64) else { return (Default::default(), false) };
         let Some(c) = self.clip(clip) else { return (Default::default(), false) };
-        if c.media_kind == ClipMediaKind::Audio { return (Default::default(), false) }   // QCView `resolveHoverKey`: audio has no thumbnail
+        if matches!(c.media_kind, ClipMediaKind::Audio | ClipMediaKind::Generated) { return (Default::default(), false) }   // QCView `resolveHoverKey`: audio has no thumbnail
         if c.media_kind == ClipMediaKind::ImageSequence {
             // QCView `resolveHoverKey`'s encodeImageSeq: the key is the frame's own file at frame 0 (`?layer=` for an EXR part)
             let pattern = if c.sequence_pattern.is_empty() { c.media_path.clone() } else { c.sequence_pattern.clone() };
@@ -1004,6 +1023,36 @@ mod scrub_tests {
         let c = calls(&log);
         assert!(c.iter().any(|(k, _)| k == "begin") && c.iter().any(|(k, _)| k == "end") && c.last() == Some(&("seek".to_string(), 0.5)), "{c:?}");
         let _ = std::fs::remove_file(p);
+    }
+    /// Black is a clip (canon row 673): two frames before a video and one after it, looped. Every frame of the timeline is
+    /// shown as what it is, black stays black under a seek and a drag, the video is not opened a second time, and the sound
+    /// is silent in black and the video's own in the video.
+    #[test]
+    fn black_before_and_after_a_video_plays_as_clips() {
+        struct Ears(Arc<Mutex<Vec<String>>>, bool);
+        impl AudioHooks for Ears { fn has_audio(&self) -> bool { self.1 } fn open(&mut self, p: &str) -> bool { self.0.lock().unwrap().push(p.into()); self.1 = true; true } fn close(&mut self) { self.0.lock().unwrap().push("closed".into()); self.1 = false; } }
+        let v = std::env::temp_dir().join(format!("qcv-black-{}.mov", std::process::id()));
+        // white frames: nothing of them may be seen as black, nor black as them
+        let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=white:s=160x90:r=24", "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "0.5", "-c:v", "mjpeg", "-c:a", "pcm_s16le"]).arg(&v).status().map(|s| s.success()).unwrap_or(false);
+        if !ok { eprintln!("ffmpeg missing: skipped"); return }
+        let path = v.to_string_lossy().into_owned(); let r = Rate::new(24, 1); let mut tl = playlist_from_specs(&[(path.clone(), None)]).unwrap();
+        tl.tracks[0].clips.insert(0, Clip::black(2, r, 160, 90)); tl.tracks[0].clips.push(Clip::black(1, r, 160, 90)); let id = tl.tracks[0].id.clone(); tl.recompute_contiguous_start_times(&id); assert_eq!(tl.duration, 15);
+        let is_black = |h: &FrameHandle| match &h.frame.pixels { min_present::Pixels::Planar { planes, .. } => planes[0].bytes()[0] < 30, _ => false };
+        let mut t = Transport::open_playlist(tl, TransportOptions { scrub: None, loop_enabled: true, ..Default::default() }).unwrap();
+        let heard = Arc::new(Mutex::new(vec![])); t.set_audio(Box::new(Ears(heard.clone(), false))); assert!(heard.lock().unwrap().is_empty(), "black opens no sound");
+        let run = |t: &mut Transport, mut done: Box<dyn FnMut(&Transport, i32, bool) -> bool>| { let t0 = Instant::now(); while t0.elapsed() < Duration::from_secs(8) { let got = t.tick(Instant::now()).map(|h| (h.frame_no, is_black(h))); if let Some((n, b)) = got { let n = t.tl_frame_of(&t.slots[t.active], n as i64) as i32; if done(t, n, b) { return true } } else { std::thread::sleep(Duration::from_millis(1)); } } false };
+        assert!(run(&mut t, Box::new(|_, n, b| { assert!(n == 0 && b); true })), "the first picture is black");
+        // seeks, each landing on its own picture
+        for f in [1, 2, 13, 14, 0, 14, 7] { t.seek_to_frame(f); assert!(run(&mut t, Box::new(move |t, n, b| { if t.seek_in_flight() || n != f { return false } assert_eq!(b, !(2..14).contains(&f), "frame {f}"); true })), "a seek to {f} lands"); }
+        // a drag over all of it
+        t.begin_scrub(); for f in [0, 5, 14, 1] { t.scrub_to_frame(f); assert!(run(&mut t, Box::new(move |_, n, b| n == f && b == !(2..14).contains(&f))), "a drag to {f}"); } t.end_scrub();
+        t.seek_to_frame(0); assert!(run(&mut t, Box::new(|t, n, _| n == 0 && !t.seek_in_flight())));
+        let opened = t.stats.swaps_opened; let seen = Arc::new(Mutex::new(std::collections::BTreeSet::new())); let s2 = seen.clone(); heard.lock().unwrap().clear();
+        t.play(); assert!(run(&mut t, Box::new(move |t, n, b| { assert_eq!(b, !(2..14).contains(&n), "frame {n}"); s2.lock().unwrap().insert(n); t.stats.loops >= 3 })), "three passes: {} loops", t.stats.loops);
+        assert_eq!(seen.lock().unwrap().iter().copied().collect::<Vec<_>>(), (0..15).collect::<Vec<_>>(), "every frame was shown");
+        assert_eq!(t.stats.swaps_opened, opened, "the video stays open through the black"); assert_eq!(t.slots.iter().filter(|s| !s.decoder.is_made()).count(), 1);
+        let h = heard.lock().unwrap(); assert!(h.len() >= 4 && h.iter().all(|p| *p == path || p == "closed") && h.windows(2).all(|w| w[0] != w[1] || w[0] == "closed"), "{h:?}");
+        let _ = std::fs::remove_file(v);
     }
     /// The audio follows the ACTIVE clip (QCView reopens it at every `playlistAdvanceToClip`); the port had opened the first
     /// clip's file once and played it under every clip. An audio file is a clip like any other (canon row 278).

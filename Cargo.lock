@@ -4797,6 +4797,7 @@ dependencies = [
  "peniko",
  "png 0.17.16",
  "qcv-annotate",
+ "qcv-bars",
  "qcv-color",
  "qcv-meta",
  "qcv-notes",
@@ -4824,6 +4825,20 @@ dependencies = [
  "peniko",
  "qcv-notes",
  "serde_json",
+ "vello",
+]
+
+[[package]]
+name = "qcv-bars"
+version = "0.1.0"
+dependencies = [
+ "kurbo 0.13.1",
+ "min-i18n",
+ "min-theme",
+ "min-ui",
+ "peniko",
+ "qcv-player",
+ "qcv-timeline",
  "vello",
 ]
 

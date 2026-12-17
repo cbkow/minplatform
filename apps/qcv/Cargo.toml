@@ -28,6 +28,7 @@ peniko = { workspace = true }
 parley = { workspace = true }
 kurbo = { workspace = true }
 qcv-player = { path = "../../crates/qcv-player" }
+qcv-bars = { path = "../../crates/qcv-bars" }
 qcv-ring = { path = "../../crates/qcv-ring" }
 qcv-meta = { path = "../../crates/qcv-meta" }
 qcv-notes = { path = "../../crates/qcv-notes" }

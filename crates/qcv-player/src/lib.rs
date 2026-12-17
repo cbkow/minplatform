@@ -7,6 +7,7 @@
 //! Step 2 adds the scrub decoder + cache, the Transport, the timecode formatter and audio.
 // the FFmpeg substrate lives in `min-ffmpeg` (canon row 188); re-exported here so the player's paths and the apps' imports stay
 pub use min_ffmpeg::{ffmpeg, frame_handle, frame_index, hw, hw_routing, read_ahead, rgb_range, seek_compat, source, thread_policy, yuv_planar, decoder_cleanup, Error};
+pub mod made;
 pub mod playback_timer;
 pub mod key_map;
 pub mod transport;

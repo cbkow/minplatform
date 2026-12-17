@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """List the interface strings apps/qcv looks up that a catalog lacks (canon row 197's extraction).
 
-Reads every `apps/qcv/src/*.rs`, learns each file's helpers (`fn tr(s) -> … trc("Ctx", s)`), and collects the
+Reads every `apps/qcv/src/*.rs` and `crates/qcv-bars/src/*.rs`, learns each file's helpers (`fn tr(s) -> … trc("Ctx", s)`), and collects the
 literal lookups: `helper("…")`, `min_i18n::trc("Ctx", "…")`, `trc_hint`, `trn`/`trnc`. A helper called on a
 non-literal is reported as INDIRECT (the strings reach it from a table: check them by hand, or run the app with
 `QCV_I18N_MISSES=<file>` under a language and read what it recorded).
@@ -30,7 +30,7 @@ def catalog(code):
 
 def lookups():
     found, indirect = {}, []
-    for f in sorted(glob.glob(os.path.join(ROOT, 'apps/qcv/src/*.rs'))):
+    for f in sorted(glob.glob(os.path.join(ROOT, 'apps/qcv/src/*.rs')) + glob.glob(os.path.join(ROOT, 'crates/qcv-bars/src/*.rs'))):
         src = open(f, encoding='utf-8').read(); name = os.path.basename(f)
         helpers = {m.group(1): m.group(3) for m in re.finditer(r'fn (\w+)\s*\(\s*s\s*:[^)]*\)[^{]*\{\s*min_i18n::(trc|trc_hint)\("([^"]+)",\s*s\)', src)}
         for h, ctx in helpers.items():
