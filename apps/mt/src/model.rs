@@ -53,6 +53,7 @@ impl Files {
                 let black = o.lengths.head + o.lengths.tail > 0;
                 if o.picked.way == Way::Copy { v.push((Tone::Plain, if black { "The program's frames are copied untouched; only the black is made.".into() } else { "The frames are copied untouched.".into() })); }
                 if o.picked.way == Way::Copy && black && matches!(facts.source.scan, way::Scan::TopFirst | way::Scan::BottomFirst) { v.push((Tone::Wrong, "This file is interlaced; black cannot be added to it for now.".into())); }
+                if facts.source.alpha && d.is_hevc_alpha() && !cfg!(target_os = "macos") { v.push((Tone::Wrong, "HEVC with alpha can only be made on a Mac for now. ProRes 4444 keeps alpha here.".into())); }
                 if !o.picked.not_copied.is_empty() { v.push((Tone::Plain, format!("The frames are encoded again. {}", o.picked.not_copied.join(" ")))); }
             }
         }

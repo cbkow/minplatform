@@ -41,7 +41,7 @@ pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
     // a size kept, with an odd edge made even: not enlarged, the pixel stays black
     let place = if d.size == Size::Source || d.is_whole_command() { Place { x: 0, y: 0, width, height } } else { shape::fit(&s.picture, width, height) };
     let colored = d.color != Color::AsIs;
-    let to_8_bits = s.bits > 8 && d.bits() == 8 && !d.is_command();
+    let flat = s.alpha && !d.keeps_alpha(); let to_8_bits = s.bits > 8 && (d.bits() == 8 || s.alpha && d.is_hevc_alpha()) && !d.is_command();
     let interlaced = matches!(s.scan, Scan::TopFirst | Scan::BottomFirst);
 
     let mut no = vec![];
@@ -49,7 +49,7 @@ pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
         if s.fourcc.starts_with("ap") {
             if s.fourcc != profile.fourcc() { no.push("The file is another kind of ProRes.".to_string()); }
             if !untouched { no.push("The size or shape changes.".into()); }
-            if colored { no.push("The color changes.".into()); }
+            if colored { no.push("The color changes.".into()); } if flat { no.push("The alpha is flattened.".into()); }
             if !s.steady { no.push("The file's frame rate is not steady.".into()); }
             if no.is_empty() && s.all_key_frames { return Ok(Picked { way: Way::Copy, width, height, place, to_8_bits: false, not_copied: no }) }
         }
@@ -59,7 +59,7 @@ pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
     if interlaced { return Err("This file is interlaced. It can only be copied to the same kind of ProRes for now.".into()) }
     if !s.steady { return Err("This file's frame rate is not steady, so its frames cannot be kept as they are.".into()) }
     // FFmpeg's own step from more bits to 8 differs between the systems (S30), so that one is ours
-    let straight = untouched && !colored && !to_8_bits && !s.rgb && !s.full_range && (!s.alpha || (matches!(&d.encode, Codec::Prores { profile } if profile.fourcc().starts_with("ap4")) || d.pixels().is_some_and(|p| p.contains("yuva"))));
+    let straight = untouched && !colored && !to_8_bits && !s.rgb && !s.full_range && (!s.alpha || d.keeps_alpha() && !d.is_hevc_alpha());
     Ok(Picked { way: if straight { Way::Straight } else { Way::Card }, width, height, place, to_8_bits, not_copied: no })
 }
 
@@ -87,6 +87,11 @@ mod tests {
         assert_eq!(way(Source { rgb: true, ..src() }), Way::Card); assert_eq!(way(Source { alpha: true, ..src() }), Way::Card); assert_eq!(way(Source { full_range: true, ..src() }), Way::Card);
         let turned = Picture { turns: 1, ..src().picture }; let p = pick(&Source { picture: turned, ..src() }, &hq()).unwrap(); assert_eq!((p.way, p.width, p.height), (Way::Card, 1080, 1920));
         assert_eq!(way(Source { picture: Picture { pixel_aspect: 2.0, ..src().picture }, ..src() }), Way::Card);
+    }
+    #[test] fn alpha_is_kept_or_flattened() {
+        use crate::delivery::Alpha; let a = Source { fourcc: "ap4h".into(), alpha: true, ..src() }; let p4 = Delivery::new("4", Codec::Prores { profile: ProRes::P4444 }); assert_eq!(pick(&a, &p4).unwrap().way, Way::Copy);
+        let p = pick(&a, &Delivery { alpha: Some(Alpha::Flatten), ..p4.clone() }).unwrap(); assert_eq!(p.way, Way::Card); assert!(p.not_copied[0].contains("alpha")); assert_eq!(pick(&src(), &Delivery { alpha: Some(Alpha::Flatten), ..hq() }).unwrap().way, Way::Copy);
+        let h = Delivery::new("H", Codec::Hevc { aim: crate::delivery::Aim::Quality(20), speed: Speed::Medium }); assert!(!h.keeps_alpha()); let k = Delivery { alpha: Some(Alpha::Keep), ..h }; let p = pick(&a, &k).unwrap(); assert_eq!((p.way, p.to_8_bits), (Way::Card, true)); assert_eq!(pick(&src(), &k).unwrap().way, Way::Straight); assert!(Delivery { holder: Some(crate::delivery::Container::Mkv), ..k }.check().is_err());
     }
     #[test] fn what_a_command_reads() {
         let c = |t: &str| Delivery::new("C", Codec::Command { lines: t.into(), extension: "mp4".into() }); let l = |head| Lengths { head, program: 5, tail: 0 }; let i = Source { scan: Scan::TopFirst, ..src() };

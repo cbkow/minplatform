@@ -56,6 +56,11 @@ impl Container {
     pub fn of(extension: &str) -> Option<Container> { [Container::Mov, Container::Mp4, Container::Mkv, Container::Mxf].into_iter().find(|c| c.extension() == extension).or((extension == "m4v").then_some(Container::Mp4)) }
 }
 
+/// What becomes of a picture's alpha, in the formats that can hold it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Alpha { Keep, /// over black
+    Flatten }
 /// The output's size: the source's own, or a fixed one the picture is fitted into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +90,8 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub holder: Option<Container>,
     /// the encoder's options, as FFmpeg writes them
     #[serde(default, skip_serializing_if = "String::is_empty")] pub options: String,
+    /// not said: ProRes 4444 keeps it, HEVC does not
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub alpha: Option<Alpha>,
     /// where the sound is compressed: kilobits a second, all channels; not said = 160 for each channel
     #[serde(default, skip_serializing_if = "Option::is_none")] pub sound_kbps: Option<u32>,
     #[serde(default = "default_pattern")] pub file_name: String,
@@ -97,7 +104,7 @@ fn default_pattern() -> String { name::DEFAULT_PATTERN.into() }
 
 impl Delivery {
     pub fn new(name: &str, encode: Codec) -> Delivery {
-        Delivery { format: FORMAT, id: uuid::Uuid::new_v4().to_string(), name: name.into(), encode, size: Size::Source, sound: SoundChoice::AsIs, color: Color::AsIs, head: Pad::NONE, tail: None, dither: true, holder: None, options: String::new(), sound_kbps: None, file_name: default_pattern(), other: Map::new() }
+        Delivery { format: FORMAT, id: uuid::Uuid::new_v4().to_string(), name: name.into(), encode, size: Size::Source, sound: SoundChoice::AsIs, color: Color::AsIs, head: Pad::NONE, tail: None, dither: true, holder: None, options: String::new(), alpha: None, sound_kbps: None, file_name: default_pattern(), other: Map::new() }
     }
     /// What comes with the application. Their identities never change.
     pub fn built_in() -> Vec<Delivery> {
@@ -134,6 +141,12 @@ impl Delivery {
     pub fn is_whole_command(&self) -> bool { matches!(&self.encode, Codec::Command { lines, .. } if crate::options::is_whole(lines)) }
     /// What FFmpeg is given to read when the file alone will not do: the same program, its pictures and its sound as they are.
     pub fn prepared(&self, pixels: &str) -> Delivery { Delivery { encode: Codec::Other { encoder: "rawvideo".into(), container: Container::Mov }, options: format!("-pix_fmt {pixels}"), holder: None, sound_kbps: None, ..self.clone() } }
+    /// Alpha comes through, where a file has it.
+    pub fn keeps_alpha(&self) -> bool {
+        match &self.encode { Codec::Prores { profile } => matches!(profile, ProRes::P4444 | ProRes::P4444Xq) && self.alpha != Some(Alpha::Flatten), Codec::Hevc { .. } if self.alpha == Some(Alpha::Keep) => true, Codec::Command { .. } => true, _ => self.pixels().is_some_and(|p| p.contains("yuva")) }
+    }
+    /// HEVC with alpha is another encoder's work (Apple's), in 8 bits.
+    pub fn is_hevc_alpha(&self) -> bool { matches!(self.encode, Codec::Hevc { .. }) && self.alpha == Some(Alpha::Keep) }
     /// The pixels the options name, by FFmpeg's word.
     pub fn pixels(&self) -> Option<String> { crate::options::parse(&self.options).ok()?.into_iter().rev().find(|o| o.0 == "pix_fmt").map(|o| o.1) }
     pub fn bits(&self) -> u32 {
@@ -147,6 +160,7 @@ impl Delivery {
             if !(16..=16384).contains(&width) || !(16..=16384).contains(&height) { return Err(format!("{width} x {height} is not a size that can be made.")) }
             if width % 2 == 1 || height % 2 == 1 { return Err(format!("{width} x {height}: width and height have to be even.")) }
         }
+        if self.is_hevc_alpha() && self.container() == Container::Mkv { return Err("HEVC with alpha goes into an MP4 or a QuickTime file.".into()) }
         match &self.encode {
             Codec::H264 { aim: Aim::Quality(q), .. } | Codec::Hevc { aim: Aim::Quality(q), .. } if !(1..=51).contains(q) => return Err(format!("{q} is not a quality between 1 and 51.")),
             Codec::H264 { aim: Aim::Bitrate { average, max }, .. } | Codec::Hevc { aim: Aim::Bitrate { average, max }, .. } if *average < 50 || *max < *average || *max > 2_000_000 => return Err("The bitrate is at least 50 kbps, and its maximum not below it.".into()),

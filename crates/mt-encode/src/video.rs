@@ -14,6 +14,7 @@ pub fn encoder(d: &Delivery, (width, height): (u32, u32), rate: Rate, tags: Tags
     let mut last = String::new(); let named = match d.pixels() { Some(p) => { let f = unsafe { ff::av_get_pix_fmt(c(&p).as_ptr()) }; if f == P::AV_PIX_FMT_NONE { return Err(format!("\u{201c}{p}\u{201d} is not a pixel format.")) } Some(f) } None => None };
     let tries: Vec<(&str, P)> = match &d.encode {
         Kind::H264 { .. } => vec![("libx264", named.unwrap_or(P::AV_PIX_FMT_YUV420P))],
+        Kind::Hevc { .. } if alpha && d.is_hevc_alpha() => { if !cfg!(target_os = "macos") { return Err("HEVC with alpha can only be made on a Mac for now. ProRes 4444 keeps alpha here.".into()) } vec![("hevc_videotoolbox", P::AV_PIX_FMT_AYUV)] }
         Kind::Hevc { .. } => vec![("libx265", named.unwrap_or(P::AV_PIX_FMT_YUV420P10LE))],
         Kind::Other { encoder, .. } => vec![(encoder.as_str(), named.unwrap_or(P::AV_PIX_FMT_YUV420P))],
         Kind::Command { .. } => return Err("A command has no encoder of ours.".into()),
@@ -42,6 +43,9 @@ fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: 
     let aimed = |e: &mut Codec, aim: &Aim, s: Speed| -> Res<()> { e.set("preset", speed(s))?; match aim { Aim::Quality(q) => e.set("crf", &q.to_string()), Aim::Bitrate { average, max } => { let r = e.raw(); r.bit_rate = *average as i64 * 1000; r.rc_max_rate = *max as i64 * 1000; r.rc_buffer_size = (*max as i64 * 2000).min(i32::MAX as i64) as i32; Ok(()) } } };
     match &d.encode {
         Kind::H264 { aim, speed: s } => aimed(&mut e, aim, *s)?,
+        // x265 writes alpha too, but Apple's decoders read it wrong; Apple's own encoder is right, with the colours multiplied
+        // by the alpha (`premultiply`), which is how it labels the file
+        Kind::Hevc { aim, .. } if name == "hevc_videotoolbox" => { e.set("alpha_quality", "1")?; e.set("allow_sw", "1")?; e.raw().codec_tag = u32::from_le_bytes(*b"hvc1"); match aim { Aim::Quality(q) => { let r = e.raw(); r.flags |= ff::AV_CODEC_FLAG_QSCALE as i32; r.global_quality = (apple_quality(*q) * ff::FF_QP2LAMBDA as f64) as i32; } Aim::Bitrate { average, max } => { let r = e.raw(); r.bit_rate = *average as i64 * 1000; r.rc_max_rate = *max as i64 * 1000; } } }
         Kind::Hevc { aim, speed: s } => { aimed(&mut e, aim, *s)?; if !d.options.contains("x265-params") { e.set("x265-params", "log-level=error")?; } if matches!(d.container(), Container::Mov | Container::Mp4) { e.raw().codec_tag = u32::from_le_bytes(*b"hvc1"); } }
         Kind::Prores { profile } => {
             let n = match profile { ProRes::Proxy => "proxy", ProRes::Lt => "lt", ProRes::Standard => "standard", ProRes::Hq => "hq", ProRes::P4444 => "4444", ProRes::P4444Xq => if name == "prores_ks" { "4444xq" } else { "xq" } };
@@ -53,6 +57,11 @@ fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: 
     for (k, v) in mt_task::options::parse(&d.options)? { if k == "pix_fmt" { continue } if k == "tag" || k == "vtag" { let b: [u8; 4] = v.as_bytes().try_into().map_err(|_| "A tag has four letters.".to_string())?; e.raw().codec_tag = u32::from_le_bytes(b); continue } e.option(&k, &v)?; }
     e.open().map_err(|w| if d.options.is_empty() { w } else { format!("{w} Look at the encoder's options.") })?; Ok(e)
 }
+
+/// x265's numbers on Apple's scale, where more is better: about the same look on drawn and on noisy pictures (measured 2026-12-17).
+fn apple_quality(crf: u8) -> f64 { (118.0 - 2.15 * crf as f64).clamp(5.0, 100.0).round() }
+/// Colours times alpha, in an 8-bit 4:4:4 picture of legal range.
+fn premultiply(f: &mut Frame) { let r = f.raw(); let (w, h) = (r.width as usize, r.height as usize); unsafe { for y in 0..h { let row = |i: usize| std::slice::from_raw_parts_mut(r.data[i].add(y * r.linesize[i] as usize), w); let (l, u, v, a) = (row(0), row(1), row(2), row(3)); for x in 0..w { let k = a[x] as i32; if k == 255 { continue } let m = |c: u8, zero: i32| { let d = (c as i32 - zero) * k; (zero + (d + if d < 0 { -127 } else { 127 }) / 255) as u8 }; l[x] = m(l[x], 16); u[x] = m(u[x], 128); v[x] = m(v[x], 128); } } } }
 
 /// Black as the format has it: luma at its lowest legal value, colour in the middle, alpha solid.
 pub fn black(format: P, w: i32, h: i32, t: Tags) -> Res<Frame> { unsafe {
@@ -167,11 +176,11 @@ impl Work<'_> {
             want += 1;
             let f = if self.picked.way == Way::Card {
                 if card.is_none() { let format = unsafe { std::mem::transmute::<i32, P>(f.raw().format) }; card = Some(Card::new(format, &Setup { picture: seen, tags: self.facts.tags, picked: self.picked, encoder: e.format, dither: self.dither && self.picked.to_8_bits, color: self.color })?); }
-                match card.as_mut().unwrap().push(&mut f)? { Some(f) => f, None => continue }
+                match card.as_mut().unwrap().push(&mut f)? { Some(mut f) => { if e.format == P::AV_PIX_FMT_AYUV { premultiply(&mut f); } f } None => continue }
             } else { paint_tags(&mut f, self.tags); f };
             put(&mut e, &mut conv.run(f, self.tags)?)?;
         }
-        if let Some(mut c) = card { while let Some(f) = c.pull()? { put(&mut e, &mut conv.run(f, self.tags)?)?; } }
+        if let Some(mut c) = card { while let Some(mut f) = c.pull()? { if e.format == P::AV_PIX_FMT_AYUV { premultiply(&mut f); } put(&mut e, &mut conv.run(f, self.tags)?)?; } }
         for _ in 0..l.tail { put(&mut e, dark.as_mut().unwrap())?; }
         e.codec.send(None)?; Self::drain(&mut e, out)
     }

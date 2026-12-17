@@ -57,7 +57,7 @@ pub fn make(job: &Job, d: &Delivery, facts: &Facts, to: To, stop: &AtomicBool, p
     let container = d.container(); let plan = sound::plan(&facts.tracks, d.sound, job.item.stereo, container);
     let mut outs = audio::outputs(&plan, facts, d.sound_kbps)?;
     let needs = picked.way != Way::Copy || lengths.head + lengths.tail > 0;
-    let enc = if needs { Some(video::encoder(d, (picked.width, picked.height), rate, tags, facts.source.alpha)?) } else { None };
+    let enc = if needs { Some(video::encoder(d, (picked.width, picked.height), rate, tags, facts.source.alpha && d.keeps_alpha())?) } else { None };
     let encoder = enc.as_ref().map_or("none".into(), |e| e.codec.name());
 
     let piped = matches!(to, To::Pipe(..)); let mut w = match to { To::File(p) => Writer::create(&p.to_string_lossy(), container.format())?, To::Pipe(w, gone) => Writer::into(w, gone, "nut")? };
