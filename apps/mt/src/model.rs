@@ -2,7 +2,7 @@
 use mt_encode::Facts;
 use mt_task::{options, delivery::{Codec, Delivery, Pad, ProRes, Size}, sound::{self, Plan, SoundChoice}, task::{self, Item, Lengths, State, Task, Trim, Uses}, way::{self, Picked, Way}, Rate};
 use qcv_timeline::{Clip, ClipMediaKind, MediaInfo, SourceMode, Timeline, Track, TRACK_A};
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
 pub enum Look { Looking, Ready(Box<Facts>), Failed(String) }
 
@@ -80,13 +80,25 @@ impl Files {
         t.again_for(|o| changed.contains(&o.item)); short
     }
 }
-/// The video files among these, folders opened one level, in order; and the folder's name when it was one folder.
-pub fn videos(paths: &[String]) -> (Vec<String>, String) {
-    let is = |p: &std::path::Path| p.extension().is_some_and(|e| VIDEO.contains(&e.to_string_lossy().to_lowercase().as_str())) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')); let mut v = vec![];
-    for p in paths { let p = std::path::Path::new(p); if p.is_dir() { let mut f: Vec<_> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && is(p)).collect(); f.sort(); v.extend(f); } else if is(p) { v.push(p.into()); } }
-    let name = match paths { [one] if std::path::Path::new(one).is_dir() => std::path::Path::new(one).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), _ => String::new() };
-    (v.iter().map(|p| p.to_string_lossy().into_owned()).collect(), name)
+/// A video file that was found, and where it was below the folder that was dropped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found { pub path: String, pub sub: String }
+/// The video files among these and in these folders, however deep, in order; and the folder's name when it was one folder.
+/// `not`: where files are made. Inside a dropped folder it is passed over, or what was made would be made again.
+pub fn videos(paths: &[String], not: &str) -> (Vec<Found>, String) {
+    let hidden = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')); let is = |p: &Path| p.extension().is_some_and(|e| VIDEO.contains(&e.to_string_lossy().to_lowercase().as_str())) && !hidden(p); let mut v = vec![];
+    fn walk(d: &Path, sub: &str, not: &Path, is: &dyn Fn(&Path) -> bool, hidden: &dyn Fn(&Path) -> bool, v: &mut Vec<Found>) {
+        // a link to a folder is not followed: it could lead back here
+        let mut all: Vec<_> = std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| { let t = e.file_type().ok()?; Some((e.path(), t.is_dir(), t.is_symlink())) }).filter(|e| !hidden(&e.0)).collect(); all.sort();
+        for (p, dir, link) in &all { if !dir && is(p) && (!link || p.is_file()) { v.push(Found { path: p.to_string_lossy().into_owned(), sub: sub.into() }); } }
+        for (p, dir, _) in all { if dir && p != not { let n = p.file_name().unwrap_or_default().to_string_lossy().into_owned(); walk(&p, &if sub.is_empty() { n } else { format!("{sub}/{n}") }, not, is, hidden, v); } }
+    }
+    let many = paths.iter().filter(|p| Path::new(p).is_dir()).count() > 1; let name = |p: &str| Path::new(p).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+    for p in paths { let d = Path::new(p); if d.is_dir() { walk(d, &if many { name(p) } else { String::new() }, Path::new(not), &is, &hidden, &mut v); } else if is(d) { v.push(Found { path: p.clone(), sub: String::new() }); } }
+    (v, match paths { [one] if Path::new(one).is_dir() => name(one), _ => String::new() })
 }
+/// `24.6 MB`, counted as specifications do: a million bytes.
+pub fn bytes(n: u64) -> String { let m = n as f64 / 1e6; if m >= 1000.0 { format!("{:.2} GB", m / 1000.0) } else if m >= 0.1 { format!("{m:.1} MB") } else { format!("{:.0} KB", n as f64 / 1000.0) } }
 pub const VIDEO: [&str; 13] = ["mov", "mp4", "m4v", "mxf", "mkv", "avi", "mts", "m2ts", "ts", "webm", "mpg", "mpeg", "dv"];
 
 /// A delivery in a few words.
@@ -94,6 +106,7 @@ pub fn summary(d: &Delivery) -> String {
     let codec = match &d.encode { Codec::Prores { profile } => format!("ProRes {}", match profile { ProRes::Proxy => "Proxy", ProRes::Lt => "LT", ProRes::Standard => "422", ProRes::Hq => "422 HQ", ProRes::P4444 => "4444", ProRes::P4444Xq => "4444 XQ" }), Codec::H264 { .. } => "H.264".into(), Codec::Hevc { .. } => "HEVC 10-bit".into(), Codec::Other { encoder, .. } => encoder.clone(), Codec::Command { lines, extension } => format!("FFmpeg{}  \u{b7}  .{extension}", if options::is_whole(lines) { " command" } else { "" }) }; if d.is_whole_command() { return codec }
     let size = match d.size { Size::Source => "Size as it is".to_string(), Size::Fixed { width, height } => format!("{width} x {height}") };
     let sound = match d.sound { SoundChoice::AsIs => "", SoundChoice::Stereo => "  \u{b7}  Stereo", SoundChoice::MixDown51 => "  \u{b7}  5.1 mixed down", SoundChoice::Silent => "  \u{b7}  No sound" };
+    let size = match d.at_most() { Some(b) => format!("under {}  \u{b7}  {size}", { let k = bytes(b); k.replace(".0 ", " ") }), None => size };
     // what the name says already is not said twice
     if d.name.contains(&codec) { format!("{size}{sound}") } else { format!("{codec}  \u{b7}  {size}{sound}") }
 }
@@ -119,7 +132,7 @@ mod tests {
         let x = f.facts(&p).unwrap(); assert_eq!(points(i, x), (10, 59)); assert_eq!(cut(Trim { first: 0, end: 100 }, x), None); assert_eq!(points(&Item::new(&p), x), (-1, -1)); let _ = std::fs::remove_file(p);
     }
     #[test] fn one_trim_for_the_batch() {
-        let Some(p) = clip("a.mov", 4, &HQ) else { return }; let Some(q) = clip("b.mov", 1, &HQ) else { return }; let Some(r) = clip("c.mov", 3, &HQ) else { return }; let (f, mut t) = with(&[&p, &q, &r]); t.items[0].trim = Some(Trim { first: 30, end: 90 }); let from = t.items[0].id.clone(); for o in &mut t.outputs { o.state = State::Done { file: "x".into() }; }
+        let Some(p) = clip("a.mov", 4, &HQ) else { return }; let Some(q) = clip("b.mov", 1, &HQ) else { return }; let Some(r) = clip("c.mov", 3, &HQ) else { return }; let (f, mut t) = with(&[&p, &q, &r]); t.items[0].trim = Some(Trim { first: 30, end: 90 }); let from = t.items[0].id.clone(); for o in &mut t.outputs { o.state = State::Done { file: "x".into(), bytes: 0 }; }
         assert_eq!(f.trim_like(&mut t, &from).len(), 1); assert_eq!((t.items[1].trim, t.items[2].trim), (None, Some(Trim { first: 30, end: 65 }))); assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).count(), 2, "only what changed is made again"); for f in [p, q, r] { let _ = std::fs::remove_file(f); }
     }
     #[test] fn what_is_said_and_what_is_kept_busy() {
@@ -127,9 +140,13 @@ mod tests {
         assert!(f.notes(i, &Delivery { sound: SoundChoice::MixDown51, ..d("h264") }, Pad::NONE).iter().any(|n| n.0 == Tone::Wrong && n.1.contains("No 5.1"))); assert!(f.notes(&t.items[1], &d("h264"), Pad::NONE)[0].1.contains("could not be opened"));
         f.plan(&mut t); assert_eq!(t.outputs.iter().map(|o| o.uses).collect::<Vec<_>>()[..2], [Uses::Disk, Uses::Processor]); let _ = std::fs::remove_file(p);
     }
-    #[test] fn folders_are_opened_one_level() {
-        let d = std::env::temp_dir().join(format!("mt-folder-{}", std::process::id())); std::fs::create_dir_all(d.join("sub")).unwrap(); for n in ["b.MOV", "a.mp4", "notes.txt", ".hidden.mov", "sub/c.mov"] { std::fs::write(d.join(n), "").unwrap(); }
-        let (v, name) = videos(&[d.to_string_lossy().into_owned()]); assert_eq!((v.iter().map(|p| p.rsplit(['/', '\\']).next().unwrap()).collect::<Vec<_>>(), name.starts_with("mt-folder")), (vec!["a.mp4", "b.MOV"], true)); assert_eq!(videos(&["/x/a.mov".into(), "/x/b.txt".into()]), (vec!["/x/a.mov".to_string()], String::new())); let _ = std::fs::remove_dir_all(&d);
+    #[test] fn folders_are_opened_to_the_bottom() {
+        let d = std::env::temp_dir().join(format!("mt-folder-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); for s in ["sub/deep", ".secret", "out"] { std::fs::create_dir_all(d.join(s)).unwrap(); } for n in ["b.MOV", "a.mp4", "notes.txt", ".hidden.mov", "sub/a.mp4", "sub/deep/c.mov", ".secret/x.mov", "out/a_H.264.mp4"] { std::fs::write(d.join(n), "").unwrap(); }
+        #[cfg(unix)] std::os::unix::fs::symlink(&d, d.join("sub/round")).unwrap();
+        let all = |p: &[String], not: &str| videos(p, not).0.iter().map(|f| format!("{}|{}", f.sub, Path::new(&f.path).file_name().unwrap().to_string_lossy())).collect::<Vec<_>>(); let me = d.to_string_lossy().into_owned(); let out = d.join("out").to_string_lossy().into_owned();
+        assert_eq!(all(&[me.clone()], &out), ["|a.mp4", "|b.MOV", "sub|a.mp4", "sub/deep|c.mov"]); assert_eq!(all(&[me.clone()], "").len(), 5); assert!(videos(&[me.clone()], "").1.starts_with("mt-folder"));
+        assert_eq!(all(&[d.join("sub").to_string_lossy().into_owned(), out.clone()], ""), ["sub|a.mp4", "sub/deep|c.mov", "out|a_H.264.mp4"]); assert_eq!(all(&["/x/a.mov".into(), "/x/b.txt".into()], ""), ["|a.mov"]); let _ = std::fs::remove_dir_all(&d);
+        assert_eq!([bytes(24_612_000), bytes(2_000_000_000), bytes(4_000)], ["24.6 MB", "2.00 GB", "4 KB"]);
     }
     #[test] fn texts() { let r = Rate::new(24000, 1001); assert_eq!((length(24 * 61 + 5, r).as_str(), short(719, r).as_str(), rate_text(r).as_str(), rate_text(Rate::new(25, 1)).as_str()), ("00:01:01:05", "0:30", "23.976", "25")); }
 }

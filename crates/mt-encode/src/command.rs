@@ -13,7 +13,7 @@ pub fn program() -> Option<PathBuf> {
 }
 /// `{temp}`: a folder for the command's own files, named after the output, so that whoever ends the work can clear it.
 pub fn temp_of(output: &Path) -> PathBuf { std::env::temp_dir().join(format!("minTranscode-{}", output.file_stem().map_or(String::new(), |s| s.to_string_lossy().trim_matches('.').to_string()))) }
-struct Temp(PathBuf); impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+pub struct Temp(pub PathBuf); impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
 pub fn run(lines: &str, path: &str, output: &Path, facts: &Facts, trim: Trim, stop: &AtomicBool, progress: &mut dyn FnMut(i64, i64)) -> Result<(), String> {
     let ff = program().ok_or("FFmpeg's program was not found beside the application.")?;
     let temp = Temp(temp_of(output)); std::fs::create_dir_all(&temp.0).map_err(|e| format!("No room for the command's own files: {e}."))?;
@@ -66,7 +66,7 @@ pub fn around(job: &Job, lines: &str, output: &Path, facts: &Facts, trim: Trim, 
     if !made { min_transcode::run_said(c, stop, &mut |f| progress((f as i64).min(total), total)).map_err(|e| if e == "Stopped" { STOPPED.to_string() } else { format!("FFmpeg: {}", reason(&e)) })?; }
     else {
         use min_transcode::Fed; let gone = std::cell::Cell::new(false);
-        let r = min_transcode::run_fed_said(c, stop, &mut |mut to| match job::make(job, &ready, facts, To::Pipe(&mut to, &gone), stop, progress) { Ok(_) => Ok(false), Err(_) if gone.get() => Ok(false), Err(e) => Err(e) });
+        let r = min_transcode::run_fed_said(c, stop, &mut |mut to| match job::make(job, &ready, facts, To::Pipe(&mut to, &gone), None, stop, progress) { Ok(_) => Ok(false), Err(_) if gone.get() => Ok(false), Err(e) => Err(e) });
         r.map_err(|e| match e { Fed::Stopped => STOPPED.to_string(), Fed::Said(s) => format!("FFmpeg: {}", reason(&s)), Fed::Feed(e) | Fed::Start(e) => e })?;
     }
     opens(output)

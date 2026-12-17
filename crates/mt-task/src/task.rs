@@ -12,6 +12,8 @@ impl Trim { pub fn frames(&self) -> i64 { self.end - self.first } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: String, pub path: String,
+    /// where it was below the folder that was dropped, `a/b`; its outputs go to the same place below theirs
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub sub: String,
     /// `None` = all of it
     #[serde(default)] pub trim: Option<Trim>,
     /// black for this file alone, over the delivery's
@@ -21,7 +23,7 @@ pub struct Item {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum State { Waiting, Running { frames: i64 }, Done { file: String }, Failed { why: String } }
+pub enum State { Waiting, Running { frames: i64 }, Done { file: String, #[serde(default)] bytes: u64 }, Failed { why: String } }
 /// What an output keeps busy, which says how many of its kind run side by side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,7 +48,7 @@ pub struct Task {
 pub struct Lengths { pub head: i64, pub program: i64, pub tail: i64 }
 impl Lengths { pub fn total(&self) -> i64 { self.head + self.program + self.tail } }
 
-impl Item { pub fn new(path: &str) -> Item { Item { id: new_id(), path: path.into(), trim: None, head: None, tail: None, stereo: None } } }
+impl Item { pub fn new(path: &str) -> Item { Item { id: new_id(), path: path.into(), sub: String::new(), trim: None, head: None, tail: None, stereo: None } } }
 fn new_id() -> String { uuid::Uuid::new_v4().simple().to_string() }
 
 /// The file's own black wins, then the delivery's, then (the tail only) the person's.
@@ -80,7 +82,12 @@ impl Task {
     /// A file's trim changed, or a delivery's settings: what was made of it is made again, as a new version.
     pub fn again_for(&mut self, of: impl Fn(&Output) -> bool) { for o in &mut self.outputs { if of(o) { o.state = State::Waiting; } } }
     /// A file is in a batch once. False: it was there.
-    pub fn add(&mut self, path: &str) -> bool { if self.items.iter().any(|i| i.path == path) { return false } self.items.push(Item::new(path)); self.settle(); true }
+    pub fn add(&mut self, path: &str) -> bool { self.add_below(path, "") }
+    pub fn add_below(&mut self, path: &str, sub: &str) -> bool { if self.items.iter().any(|i| i.path == path) { return false } self.items.push(Item { sub: sub.into(), ..Item::new(path) }); self.settle(); true }
+    /// The same files, trims and deliveries as a batch of its own, which waits.
+    pub fn another(&self) -> Task { let mut t = Task { id: new_id(), started: false, outputs: vec![], ..self.clone() }; for i in &mut t.items { i.id = new_id(); } t.settle(); t }
+    /// Where a file's outputs go.
+    pub fn place_of(&self, i: &Item) -> String { if i.sub.is_empty() { self.folder.clone() } else { i.sub.split('/').fold(std::path::PathBuf::from(&self.folder), |p, s| p.join(s)).to_string_lossy().into_owned() } }
     /// Change a delivery's settings, here and nowhere else.
     pub fn set_delivery(&mut self, d: Delivery) { if let Some(x) = self.deliveries.iter_mut().find(|x| x.id == d.id) && *x != d { let id = d.id.clone(); *x = d; self.again_for(|o| o.delivery == id); } }
     /// After a restart or a crash: what was running begins again.
@@ -105,20 +112,24 @@ mod tests {
     fn task() -> Task { Task::new("Spring", "/out", vec![Item::new("/a.mov"), Item::new("/b.mov")], Delivery::built_in()[..3].to_vec(), Pad::Frames(2)) }
     #[test] fn every_file_gets_every_delivery_and_json_keeps_it_all() {
         let mut t = task(); assert_eq!(t.outputs.len(), 6);
-        t.outputs[0].state = State::Done { file: "a.mov".into() }; t.outputs[1].state = State::Failed { why: "disk full".into() }; t.items[0].trim = Some(Trim { first: 3, end: 9 });
+        t.outputs[0].state = State::Done { file: "a.mov".into(), bytes: 0 }; t.outputs[1].state = State::Failed { why: "disk full".into() }; t.items[0].trim = Some(Trim { first: 3, end: 9 });
         assert_eq!(serde_json::from_str::<Task>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
     }
     #[test] fn start_stop_and_start_again() {
-        let mut t = task(); assert!(!t.started && t.next_for(|_| true).is_none(), "nothing runs before Start"); t.start(); t.outputs[0].state = State::Done { file: "a".into() }; t.outputs[1].state = State::Running { frames: 40 }; t.outputs[2].state = State::Failed { why: "x".into() };
+        let mut t = task(); assert!(!t.started && t.next_for(|_| true).is_none(), "nothing runs before Start"); t.start(); t.outputs[0].state = State::Done { file: "a".into(), bytes: 0 }; t.outputs[1].state = State::Running { frames: 40 }; t.outputs[2].state = State::Failed { why: "x".into() };
         t.resume(); assert_eq!(t.next_for(|_| true).unwrap().id, t.outputs[1].id); t.stop(); assert!(!t.started && !t.is_over()); t.start(); assert!(t.started && matches!(t.outputs[0].state, State::Done { .. })); assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).count(), 5);
-        for o in &mut t.outputs { o.state = State::Done { file: "a".into() }; } t.start(); assert!(!t.started && t.all_done(), "nothing to start");
+        for o in &mut t.outputs { o.state = State::Done { file: "a".into(), bytes: 0 }; } t.start(); assert!(!t.started && t.all_done(), "nothing to start");
     }
     #[test] fn a_batch_changes_and_keeps_what_is_made() {
-        let mut t = task(); assert_eq!(t.title(), "Spring"); t.name.clear(); assert_eq!(t.title(), "a and 1 more"); for o in &mut t.outputs { o.state = State::Done { file: "x".into() }; } let kept: Vec<String> = t.outputs.iter().map(|o| o.id.clone()).collect();
+        let mut t = task(); assert_eq!(t.title(), "Spring"); t.name.clear(); assert_eq!(t.title(), "a and 1 more"); for o in &mut t.outputs { o.state = State::Done { file: "x".into(), bytes: 0 }; } let kept: Vec<String> = t.outputs.iter().map(|o| o.id.clone()).collect();
         assert!(!t.add("/a.mov") && t.add("/c.mov")); assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).count(), 3); assert!(kept.iter().all(|k| t.outputs.iter().any(|o| o.id == *k)));
         // a delivery less, one changed: the others stay made
         t.deliveries.remove(0); t.settle(); assert_eq!(t.outputs.len(), 6); let d = Delivery { head: Pad::Frames(5), ..t.deliveries[0].clone() }; let id = d.id.clone(); t.set_delivery(d.clone()); assert!(t.outputs.iter().filter(|o| o.delivery == id).all(|o| o.state == State::Waiting)); assert_eq!(t.outputs.iter().filter(|o| matches!(o.state, State::Done { .. })).count(), 2);
-        for o in &mut t.outputs { o.state = State::Done { file: "x".into() }; } t.set_delivery(d); assert!(t.all_done(), "the same settings change nothing"); let first = t.items[0].id.clone(); t.again_for(|o| o.item == first); assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).count(), 2);
+        for o in &mut t.outputs { o.state = State::Done { file: "x".into(), bytes: 0 }; } t.set_delivery(d); assert!(t.all_done(), "the same settings change nothing"); let first = t.items[0].id.clone(); t.again_for(|o| o.item == first); assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).count(), 2);
+    }
+    #[test] fn another_batch_of_the_same() {
+        let mut t = task(); t.add_below("/d/x/y/c.mov", "x/y"); t.items[0].trim = Some(Trim { first: 1, end: 5 }); for o in &mut t.outputs { o.state = State::Done { file: "x".into(), bytes: 5 }; } t.started = true; let n = t.another(); assert!(n.id != t.id && !n.started && n.items[0].id != t.items[0].id && n.items[0].trim == t.items[0].trim && n.outputs.iter().all(|o| o.state == State::Waiting)); assert_eq!(n.outputs.len(), 9);
+        assert_eq!(std::path::Path::new(&t.place_of(&t.items[2])), std::path::Path::new("/out/x/y")); assert_eq!(t.place_of(&t.items[0]), "/out");
     }
     #[test] fn whose_black_wins() {
         let r = Rate::new(25, 1); let mut i = Item::new("a"); let mut d = Delivery::built_in().remove(0); let l = |i: &Item, d: &Delivery| lengths(i, d, Pad::Frames(2), r, 100).unwrap();

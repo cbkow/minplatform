@@ -31,7 +31,8 @@ pub enum Speed { Faster, Fast, Medium, Slow, Slower }
 /// What an encoder aims at: how good it looks (lower is better, as x264 and x265 count), or how much a second takes, in kilobits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Aim { Quality(u8), Bitrate { average: u32, max: u32 } }
+pub enum Aim { Quality(u8), Bitrate { average: u32, max: u32 }, /// the finished file is never larger than this many times 1000 bytes
+    Size(u32) }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "codec", rename_all = "snake_case")]
 pub enum Codec {
@@ -141,6 +142,10 @@ impl Delivery {
     pub fn is_whole_command(&self) -> bool { matches!(&self.encode, Codec::Command { lines, .. } if crate::options::is_whole(lines)) }
     /// What FFmpeg is given to read when the file alone will not do: the same program, its pictures and its sound as they are.
     pub fn prepared(&self, pixels: &str) -> Delivery { Delivery { encode: Codec::Other { encoder: "rawvideo".into(), container: Container::Mov }, options: format!("-pix_fmt {pixels}"), holder: None, sound_kbps: None, ..self.clone() } }
+    /// The most the finished file may take, in bytes.
+    pub fn at_most(&self) -> Option<u64> { match &self.encode { Codec::H264 { aim: Aim::Size(k), .. } | Codec::Hevc { aim: Aim::Size(k), .. } => Some(*k as u64 * 1000), _ => None } }
+    /// The same with another aim.
+    pub fn aimed(&self, new: Aim) -> Delivery { let mut d = self.clone(); if let Codec::H264 { aim, .. } | Codec::Hevc { aim, .. } = &mut d.encode { *aim = new; } d }
     /// Alpha comes through, where a file has it.
     pub fn keeps_alpha(&self) -> bool {
         match &self.encode { Codec::Prores { profile } => matches!(profile, ProRes::P4444 | ProRes::P4444Xq) && self.alpha != Some(Alpha::Flatten), Codec::Hevc { .. } if self.alpha == Some(Alpha::Keep) => true, Codec::Command { .. } => true, _ => self.pixels().is_some_and(|p| p.contains("yuva")) }
@@ -164,6 +169,7 @@ impl Delivery {
         match &self.encode {
             Codec::H264 { aim: Aim::Quality(q), .. } | Codec::Hevc { aim: Aim::Quality(q), .. } if !(1..=51).contains(q) => return Err(format!("{q} is not a quality between 1 and 51.")),
             Codec::H264 { aim: Aim::Bitrate { average, max }, .. } | Codec::Hevc { aim: Aim::Bitrate { average, max }, .. } if *average < 50 || *max < *average || *max > 2_000_000 => return Err("The bitrate is at least 50 kbps, and its maximum not below it.".into()),
+            Codec::H264 { aim: Aim::Size(k), .. } | Codec::Hevc { aim: Aim::Size(k), .. } if !(100..=1_000_000_000).contains(k) => return Err("The file size is at least 0.1 MB.".into()),
             Codec::Other { encoder, .. } if encoder.is_empty() || !encoder.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => return Err(format!("\u{201c}{encoder}\u{201d} is not an encoder's name.")),
             Codec::Command { lines, extension } => crate::options::check_command(lines, extension)?, _ => {}
         }

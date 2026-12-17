@@ -21,16 +21,16 @@ const CARD: f64 = 70.0; const FILE: f64 = 34.0; const OUT: f64 = 28.0;
 enum Hit { Tick(usize), Show(usize), /// a batch by its place: itself, its triangle, its buttons
     Card(usize), Fold(usize), Start(usize), Stop(usize), Remove(usize), Folder(usize), /// a file of a batch
     File(usize, usize), Unfold(usize, usize), Trim(usize, usize), /// an output of a batch
-    Reveal(usize, usize), Clear, /// the presets: their menu, the editor
+    Reveal(usize, usize), Out(usize, usize), Again(usize), Clear, /// the presets: their menu, the editor
     More, Edit(usize) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Act { New, Import, ShowAll, Edit, Duplicate, Export, Hide, Delete, Nothing }
+enum Act { BatchAgain, BatchCopy, BatchRemove, FileAgain, FileTrim, FileRemove, OutAgain(usize), OutReveal(usize), New, Import, ShowAll, Edit, Duplicate, Export, Hide, Delete, Nothing }
 /// A question the window waits for.
 #[derive(Clone, Debug)]
 enum Modal { Import(String), Allow { batch: String, preset: String }, Delete(String) }
 /// What the window wants from the shell: things that stop the loop for a moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Ask { AddFiles, /// for a batch, which starts when it has one
+pub enum Ask { AddFiles, AddFolder, /// for a batch, which starts when it has one
     ChooseFolder { batch: String, start: bool }, Fullscreen, ImportPreset, /// its file's name, and what goes into it
     ExportPreset { name: String, text: String } }
 fn reveal(file: &str) {
@@ -38,6 +38,7 @@ fn reveal(file: &str) {
 }
 fn name_of(path: &str) -> &str { path.rsplit(['/', '\\']).next().unwrap_or(path) }
 
+type Walked = (Vec<model::Found>, String, Option<String>);
 pub struct Ui {
     pub window: Arc<Box<dyn Window>>, pub presenter: Presenter, layer: UiLayer, fonts: Fonts, hw: Option<HwDevice>, pub line: Queue, files: Files, pub settings: min_settings::Settings,
     /// every delivery there is, as it is when it is not in a batch
@@ -47,7 +48,8 @@ pub struct Ui {
     find: bool, rows: ScrollBar, rows_at: Rect, wake: Arc<dyn Fn() + Send + Sync>, /// the chosen batch, its chosen files, and the one whose player is open
     batch: Option<String>, chosen: Vec<String>, open: Option<String>, view: View, shown: usize, play: Option<Play>, trouble: Option<String>,
     read: mpsc::Sender<String>, looked: mpsc::Receiver<(String, Result<Facts, String>)>,
-    add: TextButton, back: ActionButton, prev: ActionButton, next: ActionButton, views: [ActionButton; 2], same: TextButton, choose: TextButton, bar: TransportBar, clips: ClipBar, scrub: Scrubber,
+    /// folders that are being looked through, and what was in them
+    walking: usize, walked: mpsc::Receiver<Walked>, walk: mpsc::Sender<Walked>, add_folder: TextButton, add: TextButton, back: ActionButton, prev: ActionButton, next: ActionButton, views: [ActionButton; 2], same: TextButton, choose: TextButton, bar: TransportBar, clips: ClipBar, scrub: Scrubber,
     sound: Picker, head: NumberField, tail: NumberField, dither: Switch, toast: Toast, hits: Vec<(Rect, Hit)>, hover: Option<Hit>, list: ScrollBar, folded: HashSet<String>, unfolded: HashSet<String>, last_click: Option<(String, Instant)>,
     area: Rect, viewport: Rect, pub mods: Mods, pub alt: bool, pub pointer: (f64, f64), cursor: CursorIcon, pub fullscreen: bool, drop: Option<(f64, f64)>, /// where a drop would go: a batch, or a new one
     aim: Option<Option<String>>, pub dirty: bool, drawn: (i32, bool), pub asks: Vec<Ask>,
@@ -67,7 +69,7 @@ impl Ui {
         // four files are read at a time, however many are dropped
         let (read, ask) = mpsc::channel::<String>(); let (tell, looked) = mpsc::channel(); let ask = Arc::new(Mutex::new(ask));
         for _ in 0..4 { let (ask, tell, wake) = (ask.clone(), tell.clone(), wake.clone()); std::thread::spawn(move || loop { let p = ask.lock().unwrap().recv(); let Ok(p) = p else { return }; let r = mt_encode::probe(&p); if tell.send((p, r)).is_err() { return } wake(); }); }
-        let mut me = Ui { window, presenter, layer, fonts: Fonts::new(), hw: HwDevice::platform(dev), line, files: Files::default(), settings: set::open(), shelf: Shelf::open(set::folder().map(|d| d.join("presets"))), aside: HashMap::new(), editor: None, menu: Menu::new(), acts: vec![], modal: None, arriving: vec![], find: false, rows: ScrollBar::default(), rows_at: Rect::ZERO, wake, batch: None, chosen: vec![], open: None, view: View::Source, shown: 0, play: None, trouble: None, read, looked,
+        let (walk, walked) = mpsc::channel(); let mut me = Ui { walking: 0, walk, walked, add_folder: TextButton::new("Add Folder\u{2026}", Variant::Secondary).size_s(), window, presenter, layer, fonts: Fonts::new(), hw: HwDevice::platform(dev), line, files: Files::default(), settings: set::open(), shelf: Shelf::open(set::folder().map(|d| d.join("presets"))), aside: HashMap::new(), editor: None, menu: Menu::new(), acts: vec![], modal: None, arriving: vec![], find: false, rows: ScrollBar::default(), rows_at: Rect::ZERO, wake, batch: None, chosen: vec![], open: None, view: View::Source, shown: 0, play: None, trouble: None, read, looked,
             add: TextButton::new("Add Files\u{2026}", Variant::Secondary).size_s(), back: label("arrow-left", "Back", "Back to the list (Esc)"), prev: ActionButton::new("caret-left", "The file before").size_s(), next: ActionButton::new("caret-right", "The file after").size_s(),
             views: [label("", "Source", "The whole file, with its in and out points (Tab)"), label("", "Result", "What will be made, black included (Tab)")], same: TextButton::new("", Variant::Secondary).size_s(), choose: TextButton::new("Choose\u{2026}", Variant::Secondary).size_s(), bar: TransportBar::for_trimming(), clips: ClipBar::new(), scrub: Scrubber::new(),
             sound: Picker::new(SOUNDS.iter().map(|s| s.1.to_string()).collect(), 0), head: NumberField::new(0, 0, 14_400, 1), tail: NumberField::new(0, 0, 14_400, 1), dither: Switch::new(true), toast: Toast::new(), hits: vec![], hover: None, list: ScrollBar::default(), folded: HashSet::new(), unfolded: HashSet::new(), last_click: None,
@@ -87,12 +89,18 @@ impl Ui {
     /// Files for a batch, or a new one, which takes the deliveries and the folder used last.
     pub fn add_files(&mut self, paths: Vec<String>, into: Option<String>) {
         let (presets, paths): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| p.to_lowercase().ends_with(&format!(".{}", shelf::ENDING))); if !presets.is_empty() { self.import_files(&presets); if paths.is_empty() { return } }
-        let (v, name) = model::videos(&paths); if v.is_empty() { return self.say("There are no video files in that.", ToastKind::Notice) } for p in &v { self.look_at(p); }
+        let not = into.as_ref().and_then(|b| self.line.place(b)).map(|i| self.line.tasks[i].folder.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| self.settings.string(set::FOLDER));
+        // a folder can be deep, and on a slow disk: it is looked through beside the window
+        if paths.iter().any(|p| Path::new(p).is_dir()) { self.walking += 1; self.dirty = true; let (tell, wake) = (self.walk.clone(), self.wake.clone()); std::thread::spawn(move || { let (v, n) = model::videos(&paths, &not); let _ = tell.send((v, n, into)); wake(); }); return }
+        let (v, name) = model::videos(&paths, &not); self.take_files(v, name, into);
+    }
+    fn take_files(&mut self, v: Vec<model::Found>, name: String, into: Option<String>) {
+        if v.is_empty() { return self.say("There are no video files in that.", ToastKind::Notice) } for p in &v { self.look_at(&p.path); }
         match into.and_then(|b| self.line.place(&b)) {
-            Some(i) => { let files = &self.files; self.line.edit(i, |t| { for p in &v { t.add(p); } files.plan(t); }); self.batch = Some(self.line.tasks[i].id.clone()); }
+            Some(i) => { let files = &self.files; let before = self.line.tasks[i].items.len(); self.line.edit(i, |t| { for p in &v { t.add_below(&p.path, &p.sub); } files.plan(t); }); if self.line.tasks[i].items.len() == before { self.say("These files are in the batch already.", ToastKind::Notice); } self.batch = Some(self.line.tasks[i].id.clone()); }
             None => {
                 let last: Vec<Delivery> = serde_json::from_str(&self.settings.string(set::LAST)).ok().filter(|v: &Vec<Delivery>| !v.is_empty()).unwrap_or_else(|| self.shelf.list.iter().filter(|d| ["builtin-prores-422hq", "builtin-h264"].contains(&d.id.as_str())).cloned().collect());
-                let mut t = Task::new(&name, &self.settings.string(set::FOLDER), vec![], last, Pad::Frames(self.settings.int(set::OWN_TAIL).max(0) as u32)); for p in &v { t.add(p); } self.files.plan(&mut t); self.batch = Some(t.id.clone()); self.chosen.clear(); self.line.add(t); self.close(); self.list.offset = f64::MAX;
+                let mut t = Task::new(&name, &self.settings.string(set::FOLDER), vec![], last, Pad::Frames(self.settings.int(set::OWN_TAIL).max(0) as u32)); for p in &v { t.add_below(&p.path, &p.sub); } self.files.plan(&mut t); self.batch = Some(t.id.clone()); self.chosen.clear(); self.line.add(t); self.close(); self.list.offset = f64::MAX;
             }
         }
         self.dirty = true;
@@ -110,6 +118,31 @@ impl Ui {
         if t.folder.is_empty() { self.asks.push(Ask::ChooseFolder { batch: t.id.clone(), start: true }); return }
         self.settings.set_str(set::LAST, &serde_json::to_string(&t.deliveries).expect("plain data")); self.settings.set_str(set::FOLDER, &t.folder.clone()); let _ = self.settings.save_if_dirty();
         let files = &self.files; self.line.edit(i, |t| files.plan(t)); self.line.start_batch(i); self.dirty = true;
+    }
+    /// Outputs that were made are made once more, as new versions. The files are read afresh: they may have been made anew.
+    fn again(&mut self, i: usize, which: impl Fn(&mt_task::task::Output) -> bool) {
+        if self.line.tasks[i].started { return } let t = &self.line.tasks[i]; let files: HashSet<String> = t.outputs.iter().filter(|o| which(o)).filter_map(|o| t.item(&o.item)).map(|x| x.path.clone()).collect(); if files.is_empty() { return } self.close();
+        for p in &files { self.files.looks.remove(p); self.look_at(p); } self.line.edit(i, |t| t.again_for(which)); self.start(i);
+    }
+    fn item_act(&mut self, a: Act) {
+        let Some(i) = self.at() else { return };
+        match a {
+            Act::BatchAgain => self.again(i, |_| true), Act::BatchRemove => self.remove_batch(i), Act::FileAgain => { let c = self.chosen.clone(); self.again(i, move |o| c.contains(&o.item)); } Act::OutAgain(j) => { let id = self.line.tasks[i].outputs[j].id.clone(); self.again(i, move |o| o.id == id); }
+            Act::BatchCopy => { let t = self.line.tasks[i].another(); let id = t.id.clone(); self.line.add_after(i, t); self.close(); self.chosen.clear(); self.batch = Some(id); }
+            Act::FileTrim => if let Some(k) = self.chosen.last().and_then(|c| self.line.tasks[i].items.iter().position(|x| x.id == *c)) { self.open_file(i, k); }, Act::FileRemove => self.remove_files(), Act::OutReveal(j) => self.pressed(Hit::Reveal(i, j), Instant::now()), _ => {}
+        }
+        self.dirty = true;
+    }
+    /// The menu of what is under the pointer in the list.
+    fn list_menu(&mut self, x: f64, y: f64) {
+        let Some(h) = self.hits.iter().find(|(r, h)| matches!(h, Hit::Card(_) | Hit::File(..) | Hit::Out(..)) && r.contains(kurbo::Point::new(x, y))).map(|h| h.1) else { return }; let made = |o: &mt_task::task::Output| matches!(o.state, State::Done { .. } | State::Failed { .. }); let mut v = vec![];
+        match h {
+            Hit::Card(i) => { self.choose_batch(i); self.chosen.clear(); let t = &self.line.tasks[i]; if !t.started && t.outputs.iter().any(made) { v.push((Act::BatchAgain, "Run Again")); } v.extend([(Act::BatchCopy, "Duplicate"), (Act::BatchRemove, "Remove")]); }
+            Hit::File(i, k) => { let id = self.line.tasks[i].items[k].id.clone(); if self.batch.as_ref() != Some(&self.line.tasks[i].id) || !self.chosen.contains(&id) { self.choose_batch(i); self.chosen = vec![id]; } let t = &self.line.tasks[i]; if !t.started { if t.outputs.iter().any(|o| made(o) && self.chosen.contains(&o.item)) { v.push((Act::FileAgain, "Run Again")); } if self.chosen.len() == 1 { v.push((Act::FileTrim, "Trim\u{2026}")); } } v.push((Act::FileRemove, "Remove from Batch")); }
+            Hit::Out(i, j) => { self.choose_batch(i); let t = &self.line.tasks[i]; let o = &t.outputs[j]; if !t.started && made(o) { v.push((Act::OutAgain(j), "Run Again")); } if matches!(o.state, State::Done { .. }) { v.push((Act::OutReveal(j), if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in Explorer" })); } }
+            _ => {}
+        }
+        if !v.is_empty() { self.open_menu(v, x, y); }
     }
     pub fn set_folder(&mut self, p: PathBuf, batch: &str, start: bool) { self.settings.set_str(set::FOLDER, &p.to_string_lossy()); let _ = self.settings.save_if_dirty(); if let Some(i) = self.line.place(batch) { self.line.edit(i, |t| t.folder = p.to_string_lossy().into_owned()); if start { self.start(i); } } self.dirty = true; }
     fn remove_batch(&mut self, i: usize) { let id = self.line.tasks[i].id.clone(); self.line.remove(i); if self.batch.as_ref() == Some(&id) { self.close(); self.chosen.clear(); self.batch = self.line.tasks.get(i.min(self.line.tasks.len().saturating_sub(1))).map(|t| t.id.clone()); } self.dirty = true; }
@@ -202,12 +235,13 @@ impl Ui {
     }
     fn open_menu(&mut self, items: Vec<(Act, &str)>, x: f64, y: f64) { let z = self.window.surface_size(); let s = self.scale(); self.acts = items.iter().map(|i| i.0).collect(); self.menu.open_at(items.iter().map(|i| MenuItem::action(i.1, true)).collect(), &mut self.fonts, x, y, Rect::new(0.0, 0.0, z.width as f64, z.height as f64), s); self.dirty = true; }
     fn preset_act(&mut self, a: Act) {
+        if matches!(a, Act::BatchAgain | Act::BatchCopy | Act::BatchRemove | Act::FileAgain | Act::FileTrim | Act::FileRemove | Act::OutAgain(_) | Act::OutReveal(_)) { return self.item_act(a) }
         let k = self.shown; let Some(d) = self.shelf.list.get(k).map(|_| self.delivery(k)) else { return };
         match a {
             Act::New => { let d = Delivery { id: "builtin-new".into(), name: self.shelf.free_name("New Preset"), ..self.shelf.list.iter().find(|d| d.id == "builtin-h264").cloned().expect("it comes with the application") }; self.blur(); let own = self.task().map_or(Pad::NONE, |t| t.own_tail); self.editor = Some(Editor::new(&d, false, false, self.rate().unwrap_or(Rate::new(24, 1)), own, self.wake.clone())); }
             Act::Import => self.asks.push(Ask::ImportPreset), Act::ShowAll => { let r = self.shelf.show_all(); self.told(r); } Act::Edit => self.edit(k), Act::Duplicate => match self.shelf.another(&d, &d.name) { Ok(n) => { if let Some(k) = self.shelf.place(&n.id) { self.edit(k); } } Err(e) => self.say(&e, ToastKind::Negative) },
             Act::Export => self.asks.push(Ask::ExportPreset { name: format!("{}.{}", mt_task::name::clean(&d.name), shelf::ENDING), text: d.to_json() }), Act::Hide => { let r = self.shelf.hide(&d.id); self.told(r); self.settle_shelf(); }
-            Act::Delete => { let mut q = Dialog::new(&format!("Delete \u{201c}{}\u{201d}?", d.name), "Batches that use it keep their copy of it.", vec![("Cancel", Variant::Secondary), ("Delete", Variant::Negative)]); q.show(); self.modal = Some((Modal::Delete(d.id), q)); } Act::Nothing => {}
+            Act::Delete => { let mut q = Dialog::new(&format!("Delete \u{201c}{}\u{201d}?", d.name), "Batches that use it keep their copy of it.", vec![("Cancel", Variant::Secondary), ("Delete", Variant::Negative)]); q.show(); self.modal = Some((Modal::Delete(d.id), q)); } _ => {}
         }
         self.dirty = true;
     }
@@ -232,11 +266,12 @@ impl Ui {
         match h {
             Hit::More => { let r = self.hits.iter().find(|x| x.1 == Hit::More).map_or(Rect::ZERO, |x| x.0); let mut v = vec![(Act::New, "New Preset\u{2026}"), (Act::Import, "Import\u{2026}")]; if self.shelf.any_hidden() { v.push((Act::ShowAll, "Show Hidden Presets")); } self.open_menu(v, r.x0, r.y1 + 4.0); } Hit::Edit(k) => self.edit(k),
             Hit::Tick(k) => self.tick(k), Hit::Show(k) => self.show_delivery(k), Hit::Card(i) => { self.choose_batch(i); self.chosen.clear(); } Hit::Fold(i) => { self.choose_batch(i); let id = self.line.tasks[i].id.clone(); if !self.folded.remove(&id) { self.folded.insert(id); } }
+            Hit::Out(i, _) => self.choose_batch(i), Hit::Again(i) => { self.choose_batch(i); self.again(i, |_| true); }
             Hit::Start(i) => self.start(i), Hit::Stop(i) => { self.choose_batch(i); self.line.stop(i) } Hit::Remove(i) => self.remove_batch(i), Hit::Clear => { self.line.clear_finished(); if self.at().is_none() { self.batch = self.line.tasks.first().map(|t| t.id.clone()); } }
             Hit::Folder(i) => { let f = self.line.tasks[i].folder.clone(); if Path::new(&f).is_dir() { let _ = std::process::Command::new(if cfg!(target_os = "macos") { "/usr/bin/open" } else { "explorer" }).arg(&f).spawn(); } else { self.say("The folder is not there any more.", ToastKind::Notice); } }
             Hit::File(i, k) => { let id = self.line.tasks[i].items[k].id.clone(); if self.last_click.take().is_some_and(|(l, at)| l == id && now.duration_since(at).as_millis() < 400) { self.open_file(i, k); } else { self.choose_file(i, k); self.last_click = Some((id, now)); } }
             Hit::Unfold(i, k) => { let id = self.line.tasks[i].items[k].id.clone(); if !self.unfolded.remove(&id) { self.unfolded.insert(id); } } Hit::Trim(i, k) => self.open_file(i, k),
-            Hit::Reveal(i, j) => if let State::Done { file } = &self.line.tasks[i].outputs[j].state { if Path::new(file).exists() { reveal(file); } else { self.say("The file is not there any more.", ToastKind::Notice); } },
+            Hit::Reveal(i, j) => if let State::Done { file, .. } = &self.line.tasks[i].outputs[j].state { if Path::new(file).exists() { reveal(file); } else { self.say("The file is not there any more.", ToastKind::Notice); } },
         }
         self.hover = None; self.dirty = true;
     }
@@ -255,12 +290,12 @@ impl Ui {
         // what holds the pointer keeps it: a drag over another panel is still that drag
         let grabbed = self.scrub.is_pressed() || self.scrub.is_panning() || self.bar.is_pressed() || self.clips.is_pressed();
         if !grabbed {
-            if self.open.is_none() { if self.list.event(e, now).1 { return } }
+            if self.open.is_none() { if self.list.event(e, now).1 { return } if let Event::Down { x, y, button: min_ui::Button::Secondary } = *e && self.area.contains(kurbo::Point::new(x, y)) { return self.list_menu(x, y) } }
             if self.open.is_some() {
                 if self.back.event(e, now) == Response::Clicked { return self.close() } if self.prev.event(e, now) == Response::Clicked { return self.neighbour(-1) } if self.next.event(e, now) == Response::Clicked { return self.neighbour(1) }
                 for (i, v) in [View::Source, View::Result].into_iter().enumerate() { if self.views[i].event(e, now) == Response::Clicked { self.set_view(v); } }
                 if self.same.event(e, now).0 && let (Some(i), Some(o)) = (self.at(), self.open.clone()) { let mut short = vec![]; let files = &self.files; self.line.edit(i, |t| { short = files.trim_like(t, &o); files.plan(t); }); if short.is_empty() { self.say("Every file in the batch has this trim now.", ToastKind::Positive); } else { self.say(&format!("Too short for this trim, left as they were: {}", short.join(", ")), ToastKind::Notice); } }
-            } else if self.add.event(e, now).0 { self.asks.push(Ask::AddFiles); return }
+            } else if self.add.event(e, now).0 { self.asks.push(Ask::AddFiles); return } else if self.add_folder.event(e, now).0 { self.asks.push(Ask::AddFolder); return }
             if self.batch.is_some() && self.editor.is_none() {
                 if self.rows.event(e, now).1 { return }
                 if let Event::Down { x, y, button: min_ui::Button::Secondary } = *e && let Some(k) = self.hits.iter().find_map(|(r, h)| match h { Hit::Show(k) if r.contains(kurbo::Point::new(x, y)) => Some(*k), _ => None }) { self.show_delivery(k); let id = self.shelf.list[k].id.clone(); let mut v = vec![(Act::Edit, "Edit\u{2026}"), (Act::Duplicate, "Duplicate\u{2026}"), (Act::Export, "Export\u{2026}")]; if self.shelf.is_own(&id) { v.push((Act::Delete, "Delete\u{2026}")); } else if self.shelf.is_listed(&id) { v.push((Act::Hide, "Hide")); } return self.open_menu(v, x, y) }
@@ -322,12 +357,13 @@ impl Ui {
     // ---- drawing -----------------------------------------------------------------------------------------------------------
     /// What the workers said; called whenever one speaks, whether the window shows or not.
     pub fn work(&mut self) { if self.line.poll() { self.dirty = true; } }
-    fn moving(&self, now: Instant) -> bool { self.toast.is_shown() || self.editor.as_ref().is_some_and(|e| e.animating(now)) || self.modal.as_ref().is_some_and(|m| m.1.animating(now)) || self.rows.animating(now) || self.list.animating(now) || self.sound.animating(now) || [&self.views[0], &self.views[1], &self.back, &self.prev, &self.next].iter().any(|b| b.animating(now)) || [&self.add, &self.same, &self.choose].iter().any(|b| b.animating(now)) }
+    fn moving(&self, now: Instant) -> bool { self.toast.is_shown() || self.editor.as_ref().is_some_and(|e| e.animating(now)) || self.modal.as_ref().is_some_and(|m| m.1.animating(now)) || self.rows.animating(now) || self.list.animating(now) || self.sound.animating(now) || [&self.views[0], &self.views[1], &self.back, &self.prev, &self.next].iter().any(|b| b.animating(now)) || [&self.add, &self.add_folder, &self.same, &self.choose].iter().any(|b| b.animating(now)) }
     pub fn animating(&self) -> bool { let now = Instant::now(); self.play.as_ref().is_some_and(|p| p.busy()) || self.moving(now) || self.open.is_some() && self.bar.next_change(now).is_some() }
     /// The picture of this moment, and the interface when something in it changed.
     pub fn redraw(&mut self) {
         let size = self.window.surface_size(); let (w, h) = (size.width as f64, size.height as f64); if w < 1.0 || h < 1.0 { return } let now = Instant::now(); let s = self.scale();
         while let Ok((p, r)) = self.looked.try_recv() { self.files.looks.insert(p.clone(), match r { Ok(f) => Look::Ready(Box::new(f)), Err(e) => Look::Failed(e) }); for i in 0..self.line.tasks.len() { if self.line.tasks[i].items.iter().any(|x| x.path == p) { self.files.plan(&mut self.line.tasks[i]); } } self.dirty = true; }
+        while let Ok((v, n, into)) = self.walked.try_recv() { self.walking = self.walking.saturating_sub(1); self.take_files(v, n, into); }
         self.sync_player();
         if let Some(p) = self.play.as_mut() { match p.t.tick(now) { Some(f) => { if let Err(e) = self.presenter.engine.show(&f.frame) { log::warn!("{e}"); } p.landed = true; } None => p.t.idle_refresh() } }
         self.bar.points = if self.view == View::Result { self.item().and_then(|i| Some(model::points(i, self.files.facts(&i.path)?))).map(|(a, b)| (a >= 0, b >= 0)) } else { None };
@@ -370,7 +406,7 @@ impl Ui {
             let mut x = pad; let many = self.task().is_some_and(|t| t.items.len() > 1); self.prev.enabled = many; self.next.enabled = many;
             for b in [&mut self.back, &mut self.prev, &mut self.next] { let (bw, bh) = b.measure(&mut self.fonts, s); b.rect = Rect::new(x, cy - bh / 2.0, x + bw, cy + bh / 2.0); b.paint(scene, &mut self.fonts, s, now); x += bw + 4.0 * s; }
             let about = self.task().zip(self.item()).map(|(t, i)| (name_of(&i.path).to_string(), format!("{} of {} in {}", t.items.iter().position(|x| x.id == i.id).unwrap_or(0) + 1, t.items.len(), t.title()))); if let Some((n, of)) = about { x += 8.0 * s; x += self.text(scene, &n, x, cy, t::BODY_SIZE_M, true, ink, w * 0.3) + 14.0 * s; self.text(scene, &of, x, cy, t::DETAIL_SIZE_M, false, sub, w * 0.3); }
-        } else { let (bw, bh) = self.add.measure(&mut self.fonts, s); self.add.rect = Rect::new(pad, cy - bh / 2.0, pad + bw, cy + bh / 2.0); self.add.paint(scene, &mut self.fonts, s, now); }
+        } else { let (bw, bh) = self.add.measure(&mut self.fonts, s); self.add.rect = Rect::new(pad, cy - bh / 2.0, pad + bw, cy + bh / 2.0); self.add.paint(scene, &mut self.fonts, s, now); let x = pad + bw + 8.0 * s; let (fw, fh) = self.add_folder.measure(&mut self.fonts, s); self.add_folder.rect = Rect::new(x, cy - fh / 2.0, x + fw, cy + fh / 2.0); self.add_folder.paint(scene, &mut self.fonts, s, now); if self.walking > 0 { self.text(scene, "Looking for video files\u{2026}", x + fw + 14.0 * s, cy, t::DETAIL_SIZE_M, false, sub, 240.0 * s); } }
         // how far what runs is, wherever one is
         let (done, all) = self.line.count(); let mut x1 = w - pad;
         if all > 0 { let p = self.line.tasks.iter().filter(|t| t.started).map(|t| self.line.progress(t) * t.outputs.len() as f64).sum::<f64>() / all as f64; let bh = progress::height(s) / 2.0; progress::bar(scene, Rect::new(x1 - 160.0 * s, cy - bh, x1, cy + bh), p, progress::Tone::Neutral); x1 -= 172.0 * s;
@@ -382,7 +418,7 @@ impl Ui {
     fn paint_list(&mut self, scene: &mut Scene, s: f64, now: Instant) {
         let v = self.area; let (ink, sub, bad) = (t::NEUTRAL_CONTENT_COLOR_DEFAULT, t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT, t::NEGATIVE_CONTENT_COLOR_DEFAULT); let pad = PAD * s; paint::rect(scene, v, t::BACKGROUND_LAYER_1_COLOR); let n = self.line.tasks.len();
         if n == 0 { self.middle(scene, "Drop files or folders here", v, s); if self.drop.is_some() { self.frame(scene, v.inflate(-4.0 * s, -4.0 * s), s); } return }
-        let target = self.aim.clone(); let rows = |me: &Ui, i: usize| -> f64 { let t = &me.line.tasks[i]; if me.folded.contains(&t.id) { return 0.0 } t.items.iter().map(|x| FILE * s + if me.unfolded.contains(&x.id) { t.deliveries.len() as f64 * OUT * s } else { 0.0 }).sum::<f64>() + 8.0 * s };
+        let target = self.aim.clone(); let rows = |me: &Ui, i: usize| -> f64 { let t = &me.line.tasks[i]; if me.folded.contains(&t.id) { return 0.0 } t.items.iter().map(|x| FILE * s + if t.deliveries.len() > 1 && me.unfolded.contains(&x.id) { t.deliveries.len() as f64 * OUT * s } else { 0.0 }).sum::<f64>() + 8.0 * s };
         let tall: f64 = (0..n).map(|i| (CARD + 10.0) * s + rows(self, i)).sum(); self.list.set(v, tall + pad + 40.0 * s, s); let mut y = v.y0 + pad - self.list.offset; scene.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &v);
         for i in 0..n {
             let body = rows(self, i); let card = Rect::new(pad, y, v.x1 - pad, y + CARD * s + body); y = card.y1 + 10.0 * s; if card.y1 < v.y0 || card.y0 > v.y1 { continue }
@@ -392,7 +428,7 @@ impl Ui {
             let (cy, tx) = (card.y0 + 22.0 * s, card.x0 + 34.0 * s); let mut x1 = card.x1 - 12.0 * s; let count = |f: fn(&State) -> bool| t.outputs.iter().filter(|o| f(&o.state)).count(); let (done, failed, waiting) = (count(|s| matches!(s, State::Done { .. })), count(|s| matches!(s, State::Failed { .. })), count(|s| matches!(s, State::Waiting)));
             self.hits.insert(0, (Rect::new(card.x0, card.y0, tx, card.y0 + 44.0 * s), Hit::Fold(i))); self.caret(scene, !self.folded.contains(&t.id), card.x0 + 12.0 * s, cy, s);
             x1 = self.chip(scene, "Remove", x1, cy, s, Hit::Remove(i), false);
-            if t.started { x1 = self.chip(scene, "Stop", x1, cy, s, Hit::Stop(i), false); } else if waiting > 0 || t.deliveries.is_empty() { x1 = self.chip(scene, if done + failed > 0 { "Continue" } else { "Start" }, x1, cy, s, Hit::Start(i), true); } else if failed > 0 { x1 = self.chip(scene, "Try Again", x1, cy, s, Hit::Start(i), true); }
+            if t.started { x1 = self.chip(scene, "Stop", x1, cy, s, Hit::Stop(i), false); } else if waiting > 0 || t.deliveries.is_empty() { x1 = self.chip(scene, if done + failed > 0 { "Continue" } else { "Start" }, x1, cy, s, Hit::Start(i), true); } else if failed > 0 { x1 = self.chip(scene, "Try Again", x1, cy, s, Hit::Start(i), true); } else { x1 = self.chip(scene, "Run Again", x1, cy, s, Hit::Again(i), false); }
             if done > 0 && !t.folder.is_empty() { x1 = self.chip(scene, "Open Folder", x1, cy, s, Hit::Folder(i), false); }
             let nw = self.text(scene, &t.title(), tx, cy, t::BODY_SIZE_M, true, ink, (x1 - tx) * 0.6); let mut what = if t.started || done > 0 { format!("{done} of {} done", t.outputs.len()) } else if t.items.len() == 1 { "1 file".into() } else { format!("{} files", t.items.len()) }; if failed > 0 { what += &format!("  \u{b7}  {failed} failed"); }
             self.text(scene, &what, tx + nw + 14.0 * s, cy, t::DETAIL_SIZE_M, false, if failed > 0 { bad } else { sub }, x1 - tx - nw - 28.0 * s);
@@ -413,23 +449,23 @@ impl Ui {
         for (k, x) in b.items.iter().enumerate() {
             let r = Rect::new(card.x0, y, card.x1, y + FILE * s); let many = b.deliveries.len() > 1; let open = many && self.unfolded.contains(&x.id); y = r.y1 + if open { b.deliveries.len() as f64 * OUT * s } else { 0.0 }; if y < v.y0 || r.y0 > v.y1 { continue } let cy = r.center().y;
             if self.chosen.contains(&x.id) { paint::rect(scene, r, t::NEUTRAL_SELECTED_BACKGROUND_COLOR_DEFAULT); } else if self.hover == Some(Hit::File(i, k)) { paint::rect(scene, r, t::SELECTION_BACKGROUND_COLOR); } self.hits.insert(0, (r, Hit::File(i, k)));
-            if many { self.hits.insert(0, (Rect::new(r.x0, r.y0, x0 - 2.0 * s, r.y1), Hit::Unfold(i, k))); self.caret(scene, open, r.x0 + 16.0 * s, cy, s); } self.text(scene, name_of(&x.path), x0, cy, m, false, ink, x1 - x0 - 12.0 * s);
+            if many { self.hits.insert(0, (Rect::new(r.x0, r.y0, x0 - 2.0 * s, r.y1), Hit::Unfold(i, k))); self.caret(scene, open, r.x0 + 16.0 * s, cy, s); } let nm = if x.sub.is_empty() { name_of(&x.path).to_string() } else { format!("{}/{}", x.sub, name_of(&x.path)) }; self.text(scene, &nm, x0, cy, m, false, ink, x1 - x0 - 12.0 * s);
             let len = match self.files.looks.get(&x.path) { Some(Look::Ready(f)) => { let (n, r) = (f.source.frames, f.source.rate); if x.trim.is_some() { format!("{} of {}", model::short(model::trim(x, f).frames(), r), model::short(n, r)) } else { model::short(n, r) } } Some(Look::Failed(_)) => String::new(), _ => "\u{2026}".into() }; self.text(scene, &len, x1, cy, m, false, sub, x2 - x1 - 8.0 * s);
             let outs: Vec<(usize, &mt_task::task::Output)> = b.outputs.iter().enumerate().filter(|(_, o)| o.item == x.id).collect(); let running = outs.iter().any(|(_, o)| matches!(o.state, State::Running { .. })); let mut e = end;
             if !b.started && self.files.facts(&x.path).is_some() { e = self.chip(scene, "Trim", e, cy, s, Hit::Trim(i, k), false); } if let Some((j, _)) = outs.iter().find(|(_, o)| matches!(o.state, State::Done { .. })) && outs.iter().all(|(_, o)| matches!(o.state, State::Done { .. })) { e = self.chip(scene, show, e, cy, s, Hit::Reveal(i, *j), false); }
             let named = |o: &mt_task::task::Output, why: &str| if many { format!("{}: {why}", b.delivery(&o.delivery).map_or("", |d| &d.name)) } else { why.to_string() };
             if let Some(w) = outs.iter().find_map(|(_, o)| if let State::Failed { why } = &o.state { Some(named(o, why)) } else { None }) { self.text(scene, &w, x2, cy, m, false, bad, e - x2 - 12.0 * s); }
             else if running || (b.started && outs.iter().any(|(_, o)| matches!(o.state, State::Done { .. })) && outs.iter().any(|(_, o)| o.state == State::Waiting)) { let p = outs.iter().map(|(_, o)| self.part(o)).sum::<f64>() / outs.len().max(1) as f64; let h = progress::height(s) / 2.0; let bx = (e - 60.0 * s).max(x2 + 40.0 * s); progress::bar(scene, Rect::new(x2, cy - h, bx, cy + h), p, progress::Tone::Neutral); self.text(scene, &format!("{:.0} %", p * 100.0), bx + 12.0 * s, cy, m, false, ink, 50.0 * s); }
-            else if outs.iter().all(|(_, o)| matches!(o.state, State::Done { .. })) && !outs.is_empty() { self.text(scene, "Done", x2, cy, m, false, sub, e - x2); } else if b.started { self.text(scene, "Waiting", x2, cy, m, false, sub, e - x2); }
+            else if outs.iter().all(|(_, o)| matches!(o.state, State::Done { .. })) && !outs.is_empty() { let n: u64 = outs.iter().map(|(_, o)| if let State::Done { bytes, .. } = &o.state { *bytes } else { 0 }).sum(); self.text(scene, &if n > 0 { format!("Done  \u{b7}  {}", model::bytes(n)) } else { "Done".into() }, x2, cy, m, false, sub, e - x2); } else if b.started { self.text(scene, "Waiting", x2, cy, m, false, sub, e - x2); }
             // before it is started: what could not be made
             else if let Some(w) = b.deliveries.iter().find_map(|d| self.files.notes(x, d, b.own_tail).into_iter().find(|n| n.0 == Tone::Wrong).map(|n| if matches!(self.files.looks.get(&x.path), Some(Look::Failed(_))) || !many { n.1 } else { format!("{}: {}", d.name, n.1) })) { self.text(scene, &w, x2, cy, m, false, bad, e - x2 - 12.0 * s); }
             if !open { continue }
             for (n, (j, o)) in outs.iter().enumerate() {
-                let cy = r.y1 + (n as f64 + 0.5) * OUT * s; let dx = x0 + 20.0 * s; self.text(scene, &b.delivery(&o.delivery).map_or(String::new(), |d| d.name.clone()), dx, cy, m, false, sub, x1 - dx - 12.0 * s);
+                self.hits.insert(0, (Rect::new(r.x0, r.y1 + n as f64 * OUT * s, r.x1, r.y1 + (n as f64 + 1.0) * OUT * s), Hit::Out(i, *j))); let cy = r.y1 + (n as f64 + 0.5) * OUT * s; let dx = x0 + 20.0 * s; self.text(scene, &b.delivery(&o.delivery).map_or(String::new(), |d| d.name.clone()), dx, cy, m, false, sub, x1 - dx - 12.0 * s);
                 match &o.state {
                     State::Waiting => if b.started { self.text(scene, "Waiting", x2, cy, m, false, sub, end - x2); }, State::Failed { why } => { self.text(scene, why, x2, cy, m, false, bad, end - x2); }
                     State::Running { .. } => { let p = self.part(o); let h = progress::height(s) / 2.0; let bx = end - 150.0 * s; progress::bar(scene, Rect::new(x2, cy - h, bx, cy + h), p, progress::Tone::Neutral); self.text(scene, &format!("{:.0} %{}", p * 100.0, self.line.left(o).map_or(String::new(), |l| format!("  \u{b7}  {}", model::left(l)))), bx + 12.0 * s, cy, m, false, ink, 138.0 * s); }
-                    State::Done { file } => { let x = self.chip(scene, show, end, cy, s, Hit::Reveal(i, *j), false); self.text(scene, name_of(file), x2, cy, m, false, ink, x - x2 - 12.0 * s); }
+                    State::Done { file, bytes } => { let x = self.chip(scene, show, end, cy, s, Hit::Reveal(i, *j), false); let n = if *bytes > 0 { format!("{}  \u{b7}  {}", name_of(file), model::bytes(*bytes)) } else { name_of(file).into() }; self.text(scene, &n, x2, cy, m, false, ink, x - x2 - 12.0 * s); }
                 }
             }
         }
@@ -516,6 +552,7 @@ impl Ui {
             "click" => { let (x, y) = (n(0) * s, n(1) * s); for e in [Event::Move { x, y }, Event::Down { x, y, button: min_ui::Button::Primary }, Event::Up { x, y, button: min_ui::Button::Primary }] { self.pointer_event(&e); } }
             "queue" => for t in &self.line.tasks { eprintln!("MT_DEMO: {} started {} {:?}", t.title(), t.started, t.outputs.iter().map(|o| (o.uses, &o.state)).collect::<Vec<_>>()); },
             "presets" => eprintln!("MT_DEMO: {:?}", self.seen().iter().map(|k| (*k, self.shelf.list[*k].name.clone(), self.shelf.is_held(&self.shelf.list[*k]))).collect::<Vec<_>>()), "edit" => self.edit(n(0) as usize), "new" => self.preset_act(Act::New), "save" => self.save_preset(arg == "new"), "cancel" => self.editor = None, "set" => { let (a, b) = arg.split_once(' ').unwrap_or((arg, "")); let mut f = std::mem::replace(&mut self.fonts, Fonts::new()); if let Some(e) = self.editor.as_mut() { e.demo(a, &b.replace("\\n", "\n"), &mut f); } self.fonts = f; } "import" => self.import_files(&[arg.into()]), "export" => { let d = self.delivery(self.shown); let _ = std::fs::write(arg, d.to_json()); } "answer" => self.answered(n(0) as usize), "hide" => self.preset_act(Act::Hide), "menu" => self.pointer_event(&Event::Down { x: n(0) * s, y: n(1) * s, button: min_ui::Button::Secondary }),
+            "again" => self.again(n(0) as usize, |_| true), "act" => self.item_act(match arg { "copy" => Act::BatchCopy, "file" => Act::FileAgain, _ => Act::Nothing }),
             "type" => for c in arg.chars() { let k = KeyEvent { key: min_ui::Key::Char(c.to_string()), text: Some(c.to_string()), shift: false, cmd: false }; self.key(&k, c.is_ascii().then_some(qcv_player::Key::Char(c)), true, false); self.key(&k, None, false, false); }, "key" => { use min_ui::{Key, Named as N}; let (cmd, n) = arg.strip_prefix("cmd+").map_or((false, arg), |a| (true, a)); let key = match n { "tab" => Key::Named(N::Tab), "esc" => Key::Named(N::Escape), "enter" => Key::Named(N::Enter), "back" => Key::Named(N::Backspace), c => Key::Char(c.into()) }; self.key(&KeyEvent { key, text: None, shift: false, cmd }, None, true, false); }
             "say" => { eprintln!("MT_DEMO: trim {:?}  frame {}  shown {:?}", self.item().map(|i| i.trim), self.state().current, self.play.as_ref().map(|p| (&p.shows, p.t.stats.loops, p.t.stats.dropped))); }
             "shot" => { if let Some((px, w, h)) = self.presenter.capture_window() { let o = |v: f32| { let v = v.clamp(0.0, 1.0); ((if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as u8 }; let b: Vec<u8> = px.chunks(4).flat_map(|c| [o(c[0]), o(c[1]), o(c[2])]).collect(); if let Ok(f) = std::fs::File::create(arg) { let mut e = png::Encoder::new(std::io::BufWriter::new(f), w, h); e.set_color(png::ColorType::Rgb); e.set_depth(png::BitDepth::Eight); let _ = e.write_header().and_then(|mut w| w.write_image_data(&b)); eprintln!("MT_DEMO: wrote {arg}"); } } }

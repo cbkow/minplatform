@@ -126,6 +126,14 @@ def main():
         if r == 0: d = ff('-i', p, '-vf', r'select=eq(n\,5),format=yuv420p,crop=200:200:400:80,format=gray', '-frames:v', 1, '-f', 'rawvideo', '-'); say('its colors are multiplied', max(d) <= 2, str(max(d)))
         r, o, e = mt('make', s('hq2398.mov'), OUT, 'hevc-10', 'alpha=keep', 'out=9'); say('a file without alpha is made as ever', r == 0 and 'libx265' in o, e)
     else: say('HEVC with alpha: refused in words', r != 0 and 'Mac' in e, e)
+    print('A SIZE')
+    for d, ending in (('h264', '.mp4'), ('hevc-10', '.mp4')):
+        for most, args in ((40, []), (4, ['head=12', 'tail=2']), (1.5, ['in=24', 'out=143'])):
+            r, o, e = mt('make', s('hq2398.mov'), OUT, d, f'most={most}', *args); p = o.split('\t')[0]; n = os.path.getsize(p) if r == 0 else 0; want = 254 if 'head=12' in args else 120 if args else 240
+            say(f'{d}, at most {most} MB', r == 0 and n <= most * 1e6 and len(hashes(p, True)) == want, f'{n / 1e6:.2f} MB' if r == 0 else e)
+            if r == 0 and args[:1] == ['head=12']: say('black is exact', black(p, [0, 11, 252, 253])); near(s('hq2398.mov'), p, 0, 240, 12, 24); lag(s('hq2398.mov'), p, 0, 12, '24000/1001')
+    r, o, e = mt('make', s('hq2398.mov'), OUT, 'h264', 'most=0.1'); say('a size nobody can reach: told, and nothing left', r != 0 and 'MB' in e, e)
+    if MAC: r, o, e = mt('make', s4, OUT, 'hevc-10', 'alpha=keep', 'most=0.15'); p = o.split('\t')[0]; say("with alpha, Apple's encoder", r != 0 and 'MB' in e or os.path.getsize(p) <= 150000, e or f'{os.path.getsize(p) / 1e6:.3f} MB')
     experts(s)
     print('REFUSED IN WORDS'); r, o, e = mt('make', s('mono8.mov'), OUT, 'prores-422hq', 'sound=stereo'); say('eight tracks without names: asks', r != 0 and 'Pick' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'h264', 'in=90', 'out=110'); say('a damaged frame, on the way to the card', r != 0 and 'Frame 100' in e, e)

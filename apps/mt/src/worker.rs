@@ -12,11 +12,11 @@ use std::{io::{BufRead, Write}, path::Path, sync::atomic::AtomicBool, time::{Dur
 pub struct Order { pub item: Item, pub delivery: Delivery, pub own_tail: Pad, pub folder: String, pub output: String, pub date: String }
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum Say { Progress { frames: i64, of: i64 }, Done { done: String }, Failed { failed: String } }
+pub enum Say { Progress { frames: i64, of: i64 }, Done { done: String, #[serde(default)] bytes: u64 }, Failed { failed: String } }
 
 /// What a stopped or crashed worker left half-made.
 pub fn sweep(folder: &str, output: &str, d: &Delivery) {
-    let p = Path::new(folder).join(mt_task::name::working(output, d.extension())); if d.is_command() { let _ = std::fs::remove_dir_all(mt_encode::command::temp_of(&p)); }
+    let p = Path::new(folder).join(mt_task::name::working(output, d.extension())); if d.at_most().is_some() { let _ = std::fs::remove_file(mt_encode::job::beside(&p)); } if d.is_command() || d.at_most().is_some() { let _ = std::fs::remove_dir_all(mt_encode::command::temp_of(&p)); }
     // Windows lets a file go a moment after the process that held it
     for _ in 0..20 { match std::fs::remove_file(&p) { Ok(()) => return, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return, Err(_) => std::thread::sleep(Duration::from_millis(50)) } }
     log::warn!("{} could not be removed", p.display());
@@ -39,7 +39,7 @@ pub fn run() {
         *busy.lock().unwrap() = Some((o.folder.clone(), o.output.clone(), o.delivery.clone())); let mut last = Instant::now() - Duration::from_secs(1);
         let job = mt_encode::Job { item: &o.item, delivery: &o.delivery, own_tail: o.own_tail, color: None, folder: o.folder.clone().into(), output: &o.output, date: &o.date };
         let r = mt_encode::run(&job, &AtomicBool::new(false), &mut |frames, of| if last.elapsed() > Duration::from_millis(200) { last = Instant::now(); tell(&Say::Progress { frames, of }); });
-        *busy.lock().unwrap() = None; tell(&match r { Ok(d) => Say::Done { done: d.file.to_string_lossy().into_owned() }, Err(failed) => Say::Failed { failed } });
+        *busy.lock().unwrap() = None; tell(&match r { Ok(d) => Say::Done { bytes: d.bytes, done: d.file.to_string_lossy().into_owned() }, Err(failed) => Say::Failed { failed } });
     }
 }
 fn tell(s: &Say) { let mut o = std::io::stdout().lock(); let _ = writeln!(o, "{}", serde_json::to_string(s).expect("plain data")); let _ = o.flush(); }

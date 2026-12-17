@@ -31,7 +31,7 @@ impl Queue {
         if let Some(d) = &dir { for e in std::fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.extension().is_none_or(|x| x != "json") { continue }
             match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<(u64, Task)>(&t).map_err(|e| e.to_string())) { Ok(t) => tasks.push(t), Err(e) => log::warn!("{}: {e}", p.display()) } } }
         tasks.sort_by_key(|t| t.0); let mut tasks: Vec<Task> = tasks.into_iter().map(|t| t.1).collect();
-        for t in &mut tasks { for o in t.outputs.iter().filter(|o| matches!(o.state, State::Running { .. })) { if let Some(d) = t.delivery(&o.delivery) { worker::sweep(&t.folder, &o.id, d); } } t.resume(); }
+        for t in &mut tasks { for o in t.outputs.iter().filter(|o| matches!(o.state, State::Running { .. })) { if let (Some(i), Some(d)) = (t.item(&o.item), t.delivery(&o.delivery)) { worker::sweep(&t.place_of(i), &o.id, d); } } t.resume(); }
         let (tx, rx) = mpsc::channel(); let mut q = Queue { tasks, running: HashMap::new(), workers: vec![], next: 0, dir, program, rx, tx, wake, awake: Default::default(), _lock: lock, date }; q.keep_all(); q.pump(); q
     }
     fn keep(&self, i: usize) {
@@ -40,6 +40,8 @@ impl Queue {
     }
     fn keep_all(&self) { for i in 0..self.tasks.len() { self.keep(i); } }
     pub fn add(&mut self, t: Task) { self.tasks.push(t); self.keep(self.tasks.len() - 1); self.pump(); }
+    /// A batch right below another.
+    pub fn add_after(&mut self, i: usize, t: Task) { self.tasks.insert((i + 1).min(self.tasks.len()), t); self.keep_all(); self.pump(); }
     pub fn place(&self, id: &str) -> Option<usize> { self.tasks.iter().position(|t| t.id == id) }
     fn find(&self, output: &str) -> Option<(usize, usize)> { self.tasks.iter().enumerate().find_map(|(i, t)| t.outputs.iter().position(|o| o.id == output).map(|k| (i, k))) }
 
@@ -50,7 +52,7 @@ impl Queue {
             let Some(w) = self.workers.iter().position(|w| w.id == id) else { continue }; any = true; let on = self.workers[w].on.clone();
             let end = match said {
                 Some(Say::Progress { frames, of }) => { if let Some(o) = &on && let Some((i, k)) = self.find(o) { self.tasks[i].outputs[k].state = State::Running { frames }; if let Some(r) = self.running.get_mut(o) { r.of = of; } } continue }
-                Some(Say::Done { done }) => State::Done { file: done }, Some(Say::Failed { failed }) => State::Failed { why: failed },
+                Some(Say::Done { done, bytes }) => State::Done { file: done, bytes }, Some(Say::Failed { failed }) => State::Failed { why: failed },
                 // the pipe closed: the worker is gone
                 None => { self.workers.remove(w); let Some(o) = on else { continue }; if let Some((i, _)) = self.find(&o) { self.sweep(i, &o); } self.finish(&o, State::Failed { why: "The encoder ended unexpectedly on this file.".into() }); continue }
             };
@@ -61,7 +63,7 @@ impl Queue {
         if any { self.pump(); } self.workers.retain(|w| w.on.is_some() || w.idle.elapsed() < IDLE); any
     }
     fn finish(&mut self, output: &str, s: State) { self.running.remove(output); if let Some((i, k)) = self.find(output) { let t = &mut self.tasks[i]; t.outputs[k].state = s; if t.is_over() { t.started = false; } self.keep(i); } }
-    fn sweep(&self, i: usize, output: &str) { let t = &self.tasks[i]; if let Some(d) = t.outputs.iter().find(|o| o.id == output).and_then(|o| t.delivery(&o.delivery)) { worker::sweep(&t.folder, output, d); } }
+    fn sweep(&self, i: usize, output: &str) { let t = &self.tasks[i]; if let Some((i, d)) = t.outputs.iter().find(|o| o.id == output).and_then(|o| Some((t.item(&o.item)?, t.delivery(&o.delivery)?))) { worker::sweep(&t.place_of(i), output, d); } }
 
     /// Start what there is room for, in the list's order.
     fn pump(&mut self) {
@@ -75,7 +77,7 @@ impl Queue {
     }
     fn start(&mut self, i: usize, o: &Output) -> Result<(), String> {
         let t = &self.tasks[i]; let (Some(item), Some(d)) = (t.item(&o.item), t.delivery(&o.delivery)) else { return Err("This output's settings are missing.".into()) };
-        let order = serde_json::to_string(&Order { item: item.clone(), delivery: d.clone(), own_tail: t.own_tail, folder: t.folder.clone(), output: o.id.clone(), date: (self.date)() }).expect("plain data");
+        let order = serde_json::to_string(&Order { item: item.clone(), delivery: d.clone(), own_tail: t.own_tail, folder: t.place_of(item), output: o.id.clone(), date: (self.date)() }).expect("plain data");
         for _ in 0..2 {
             let w = match self.workers.iter().position(|w| w.on.is_none()) { Some(w) => w, None => { self.hire()?; self.workers.len() - 1 } };
             if writeln!(self.workers[w].to, "{order}").and_then(|_| self.workers[w].to.flush()).is_ok() { self.workers[w].on = Some(o.id.clone()); return Ok(()) }
@@ -99,7 +101,7 @@ impl Queue {
     }
     /// Change a batch, whatever it is doing: an output that is being made and is not wanted any more, or is wanted anew, is ended.
     pub fn edit(&mut self, i: usize, change: impl FnOnce(&mut Task)) {
-        let was: Vec<(String, String, Option<mt_task::delivery::Delivery>)> = { let t = &self.tasks[i]; t.outputs.iter().filter(|o| self.running.contains_key(&o.id)).map(|o| (o.id.clone(), t.folder.clone(), t.delivery(&o.delivery).cloned())).collect() };
+        let was: Vec<(String, String, Option<mt_task::delivery::Delivery>)> = { let t = &self.tasks[i]; t.outputs.iter().filter(|o| self.running.contains_key(&o.id)).map(|o| (o.id.clone(), t.item(&o.item).map_or(t.folder.clone(), |i| t.place_of(i)), t.delivery(&o.delivery).cloned())).collect() };
         change(&mut self.tasks[i]); self.tasks[i].settle();
         for (o, folder, d) in was { if self.find(&o).is_some_and(|(i, k)| matches!(self.tasks[i].outputs[k].state, State::Running { .. })) { continue } self.workers.retain(|w| w.on.as_deref() != Some(&o)); self.running.remove(&o); if let Some(d) = d { worker::sweep(&folder, &o, &d); } }
         self.keep(i); self.pump();
