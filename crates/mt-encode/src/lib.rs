@@ -7,6 +7,7 @@
 //! The output has a working name until it is whole, has been opened again and its frames counted. Only then does it get its
 //! name, and never over a file that is there.
 pub mod av;
+pub mod command;
 pub mod input;
 pub mod job;
 pub mod publish;
@@ -16,3 +17,4 @@ mod video;
 
 pub use input::{probe, Facts};
 pub use job::{run, Done, Job};
+pub use video::try_encoder;

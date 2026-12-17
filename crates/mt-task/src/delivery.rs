@@ -28,23 +28,32 @@ impl ProRes {
 #[serde(rename_all = "snake_case")]
 pub enum Speed { Faster, Fast, Medium, Slow, Slower }
 
+/// What an encoder aims at: how good it looks (lower is better, as x264 and x265 count), or how much a second takes, in kilobits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Aim { Quality(u8), Bitrate { average: u32, max: u32 } }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "codec", rename_all = "snake_case")]
 pub enum Codec {
     Prores { profile: ProRes },
-    /// 8-bit 4:2:0
-    H264 { quality: u8, speed: Speed },
-    /// 10-bit 4:2:0
-    Hevc { quality: u8, speed: Speed },
+    /// 8-bit 4:2:0, unless the options name other pixels
+    H264 { aim: Aim, speed: Speed },
+    /// 10-bit 4:2:0, unless the options name other pixels
+    Hevc { aim: Aim, speed: Speed },
+    /// any encoder of our FFmpeg, by its name; everything about it is in the options
+    Other { encoder: String, container: Container },
+    /// FFmpeg's program, run as written (`options::expand`): a line for each run
+    Command { lines: String, extension: String },
 }
-impl Codec {
-    pub fn bits(self) -> u32 { match self { Codec::H264 { .. } => 8, Codec::Hevc { .. } => 10, Codec::Prores { profile: ProRes::P4444 | ProRes::P4444Xq } => 12, Codec::Prores { .. } => 10 } }
-    pub fn half_height_chroma(self) -> bool { !matches!(self, Codec::Prores { .. }) }
-    pub fn container(self) -> Container { match self { Codec::Prores { .. } => Container::Mov, _ => Container::Mp4 } }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Container { Mov, Mp4, Mkv, Mxf }
+impl Container {
+    pub fn extension(self) -> &'static str { match self { Container::Mov => "mov", Container::Mp4 => "mp4", Container::Mkv => "mkv", Container::Mxf => "mxf" } }
+    /// The name FFmpeg writes it by.
+    pub fn format(self) -> &'static str { match self { Container::Mkv => "matroska", c => c.extension() } }
+    pub fn of(extension: &str) -> Option<Container> { [Container::Mov, Container::Mp4, Container::Mkv, Container::Mxf].into_iter().find(|c| c.extension() == extension).or((extension == "m4v").then_some(Container::Mp4)) }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Container { Mov, Mp4 }
-impl Container { pub fn extension(self) -> &'static str { match self { Container::Mov => "mov", Container::Mp4 => "mp4" } } }
 
 /// The output's size: the source's own, or a fixed one the picture is fitted into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +80,12 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub tail: Option<Pad>,
     /// used only where more than 8 bits become 8
     #[serde(default = "yes")] pub dither: bool,
+    /// another kind of file than the format's usual one
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub holder: Option<Container>,
+    /// the encoder's options, as FFmpeg writes them
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub options: String,
+    /// where the sound is compressed: kilobits a second, all channels; not said = 160 for each channel
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub sound_kbps: Option<u32>,
     #[serde(default = "default_pattern")] pub file_name: String,
     /// what a newer version wrote and this one does not know
     #[serde(flatten)] pub other: Map<String, Value>,
@@ -81,20 +96,20 @@ fn default_pattern() -> String { name::DEFAULT_PATTERN.into() }
 
 impl Delivery {
     pub fn new(name: &str, encode: Codec) -> Delivery {
-        Delivery { format: FORMAT, id: uuid::Uuid::new_v4().to_string(), name: name.into(), encode, size: Size::Source, sound: SoundChoice::AsIs, color: Color::AsIs, head: Pad::NONE, tail: None, dither: true, file_name: default_pattern(), other: Map::new() }
+        Delivery { format: FORMAT, id: uuid::Uuid::new_v4().to_string(), name: name.into(), encode, size: Size::Source, sound: SoundChoice::AsIs, color: Color::AsIs, head: Pad::NONE, tail: None, dither: true, holder: None, options: String::new(), sound_kbps: None, file_name: default_pattern(), other: Map::new() }
     }
     /// What comes with the application. Their identities never change.
     pub fn built_in() -> Vec<Delivery> {
-        let h264 = Codec::H264 { quality: 18, speed: Speed::Medium };
+        let h264 = Codec::H264 { aim: Aim::Quality(18), speed: Speed::Medium };
         let d = |id: &str, name: &str, encode: Codec, size: Option<(u32, u32)>| Delivery { id: format!("builtin-{id}"), size: size.map_or(Size::Source, |(width, height)| Size::Fixed { width, height }), ..Delivery::new(name, encode) };
         vec![
             d("prores-422hq", "ProRes 422 HQ", Codec::Prores { profile: ProRes::Hq }, None),
             d("prores-4444", "ProRes 4444", Codec::Prores { profile: ProRes::P4444 }, None),
-            d("h264", "H.264 posting", h264, None),
-            d("hevc-10", "HEVC 10-bit", Codec::Hevc { quality: 20, speed: Speed::Medium }, None),
-            d("social-16x9", "Social 16x9", h264, Some((1920, 1080))),
-            d("social-9x16", "Social 9x16", h264, Some((1080, 1920))),
-            d("social-4x5", "Social 4x5", h264, Some((1080, 1350))),
+            d("h264", "H.264 posting", h264.clone(), None),
+            d("hevc-10", "HEVC 10-bit", Codec::Hevc { aim: Aim::Quality(20), speed: Speed::Medium }, None),
+            d("social-16x9", "Social 16x9", h264.clone(), Some((1920, 1080))),
+            d("social-9x16", "Social 9x16", h264.clone(), Some((1080, 1920))),
+            d("social-4x5", "Social 4x5", h264.clone(), Some((1080, 1350))),
             d("social-1x1", "Social 1x1", h264, Some((1080, 1080))),
         ]
     }
@@ -111,6 +126,15 @@ impl Delivery {
         Ok(d)
     }
     pub fn to_json(&self) -> String { serde_json::to_string_pretty(self).expect("a delivery is plain data") }
+    pub fn container(&self) -> Container { self.holder.unwrap_or(match &self.encode { Codec::Prores { .. } => Container::Mov, Codec::Other { container, .. } => *container, _ => Container::Mp4 }) }
+    pub fn extension(&self) -> &str { if let Codec::Command { extension, .. } = &self.encode { extension } else { self.container().extension() } }
+    pub fn is_command(&self) -> bool { matches!(self.encode, Codec::Command { .. }) }
+    /// The pixels the options name, by FFmpeg's word.
+    pub fn pixels(&self) -> Option<String> { crate::options::parse(&self.options).ok()?.into_iter().rev().find(|o| o.0 == "pix_fmt").map(|o| o.1) }
+    pub fn bits(&self) -> u32 {
+        if let Codec::Prores { profile } = self.encode { return if matches!(profile, ProRes::P4444 | ProRes::P4444Xq) { 12 } else { 10 } }
+        match self.pixels().filter(|p| !p.starts_with("nv")) { Some(p) => [16, 14, 12, 10, 9].into_iter().find(|b| p.trim_end_matches("le").ends_with(&b.to_string())).unwrap_or(8), None => if matches!(self.encode, Codec::Hevc { .. }) && !self.pixels().is_some() { 10 } else { 8 } }
+    }
     /// Is every setting one that can be used?
     pub fn check(&self) -> Result<(), String> {
         if self.id.trim().is_empty() || self.name.trim().is_empty() { return Err("The delivery has no name.".into()) }
@@ -118,7 +142,13 @@ impl Delivery {
             if !(16..=16384).contains(&width) || !(16..=16384).contains(&height) { return Err(format!("{width} x {height} is not a size that can be made.")) }
             if width % 2 == 1 || height % 2 == 1 { return Err(format!("{width} x {height}: width and height have to be even.")) }
         }
-        if let Codec::H264 { quality, .. } | Codec::Hevc { quality, .. } = self.encode { if !(1..=51).contains(&quality) { return Err(format!("{quality} is not a quality between 1 and 51.")) } }
+        match &self.encode {
+            Codec::H264 { aim: Aim::Quality(q), .. } | Codec::Hevc { aim: Aim::Quality(q), .. } if !(1..=51).contains(q) => return Err(format!("{q} is not a quality between 1 and 51.")),
+            Codec::H264 { aim: Aim::Bitrate { average, max }, .. } | Codec::Hevc { aim: Aim::Bitrate { average, max }, .. } if *average < 50 || *max < *average || *max > 2_000_000 => return Err("The bitrate is at least 50 kbps, and its maximum not below it.".into()),
+            Codec::Other { encoder, .. } if encoder.is_empty() || !encoder.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => return Err(format!("\u{201c}{encoder}\u{201d} is not an encoder's name.")),
+            Codec::Command { lines, extension } => crate::options::check_command(lines, extension)?, _ => {}
+        }
+        if !self.is_command() { crate::options::parse(&self.options)?; } if self.sound_kbps.is_some_and(|k| !(32..=3_000).contains(&k)) { return Err("The sound's bitrate is between 32 and 3000 kbps.".into()) }
         for p in [Some(self.head), self.tail].into_iter().flatten() {
             let ok = match p { Pad::Frames(n) => n <= 36_000, Pad::Seconds(s) => s.is_finite() && (0.0..=600.0).contains(&s) };
             if !ok { return Err("The black before or after is longer than ten minutes.".into()) }
@@ -154,17 +184,17 @@ mod tests {
         for d in Delivery::built_in() { d.check().unwrap(); assert_eq!(Delivery::from_json(&d.to_json()).unwrap(), d); }
     }
     #[test] fn unknown_settings_are_kept() {
-        let d = Delivery::from_json(r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","quality":18,"speed":"medium"},"look":"house-slate","timing":{"pop":true}}"#).unwrap();
+        let d = Delivery::from_json(r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","aim":{"quality":18},"speed":"medium"},"look":"house-slate","timing":{"pop":true}}"#).unwrap();
         let v: Value = serde_json::from_str(&d.to_json()).unwrap();
         assert_eq!(v["look"], "house-slate"); assert_eq!(v["timing"]["pop"], true);
         assert!(d.dither); assert_eq!(d.tail, None); assert!(v.get("tail").is_none());
     }
     #[test] fn bad_files_are_refused_in_words() {
         for (t, w) in [("no", "not a delivery"), ("{}", "not a delivery"), (r#"{"format":9}"#, "newer version"),
-            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","quality":99,"speed":"medium"}}"#, "quality"),
-            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","quality":18,"speed":"medium"},"size":{"fixed":{"width":1081,"height":1920}}}"#, "even"),
+            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","aim":{"quality":99},"speed":"medium"}}"#, "quality"),
+            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","aim":{"quality":18},"speed":"medium"},"size":{"fixed":{"width":1081,"height":1920}}}"#, "even"),
             (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"rm -rf"}}"#, "cannot be read"),
-            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","quality":18,"speed":"medium"},"file_name":"{nmae}"}"#, "{nmae}")] {
+            (r#"{"format":1,"id":"x","name":"A","encode":{"codec":"h264","aim":{"quality":18},"speed":"medium"},"file_name":"{nmae}"}"#, "{nmae}")] {
             let e = Delivery::from_json(t).unwrap_err(); assert!(e.contains(w), "{t}: {e}");
         }
     }

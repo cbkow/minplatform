@@ -10,7 +10,8 @@ const IDLE: Duration = Duration::from_secs(60);
 
 struct Worker { child: Child, to: ChildStdin, id: u64, /// the output it makes
     on: Option<String>, idle: Instant }
-impl Drop for Worker { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
+/// A worker ends with whatever it started: on Windows by the job it is in (`worker::fence`), elsewhere by its group.
+impl Drop for Worker { fn drop(&mut self) { #[cfg(unix)] unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL); } let _ = self.child.kill(); let _ = self.child.wait(); } }
 /// An output that runs: frames in all, and since when.
 #[derive(Clone, Copy)]
 pub struct Running { pub of: i64, pub since: Instant }
@@ -84,6 +85,7 @@ impl Queue {
     }
     fn hire(&mut self) -> Result<(), String> {
         let mut c = Command::new(&self.program[0]); c.args(&self.program[1..]).env_remove("MT_DEMO").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        #[cfg(unix)] { use std::os::unix::process::CommandExt; c.process_group(0); }
         #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000 | 0x0000_4000); }   // no console; below normal priority
         let mut child = c.spawn().map_err(|e| format!("The encoder could not be started: {e}."))?; let (to, out) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped")); let id = self.next; self.next += 1;
         let (tx, wake) = (self.tx.clone(), self.wake.clone());

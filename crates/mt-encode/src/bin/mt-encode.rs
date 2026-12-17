@@ -14,12 +14,15 @@ fn go() -> Result<(), String> {
             for r in rest { let (k, v) = r.split_once('=').ok_or(format!("{r}?"))?; let n = v.parse::<i64>(); match k { "in" => first = n.ok(), "out" => end = n.ok().map(|n| n + 1), "head" => item.head = n.ok().map(|n| Pad::Frames(n as u32)), "tail" => item.tail = n.ok().map(|n| Pad::Frames(n as u32)),
                 "size" => { let (w, h) = v.split_once('x').ok_or("size=WxH")?; d.size = Size::Fixed { width: w.parse().map_err(|_| "size")?, height: h.parse().map_err(|_| "size")? } }, "dither" => d.dither = v != "0",
                 "color" => { let p = qcv_color::model::builtins().into_iter().find(|p| p.name == v).ok_or("no such preset")?; if let qcv_color::model::ClipChain::MinColor(c) = p.stored.chain { color = Some(c); } d.color = Color::Preset(v.into()) }
-                "sound" => d.sound = match v { "stereo" => SoundChoice::Stereo, "mix" => SoundChoice::MixDown51, _ => SoundChoice::AsIs }, _ => return Err(format!("{r}?")) } }
+                "sound" => d.sound = match v { "stereo" => SoundChoice::Stereo, "mix" => SoundChoice::MixDown51, _ => SoundChoice::AsIs }, "options" => d.options = v.into(), _ => return Err(format!("{r}?")) } }
             if first.is_some() || end.is_some() { let n = mt_encode::probe(file)?.source.frames; item.trim = Some(Trim { first: first.unwrap_or(0), end: end.unwrap_or(n) }); }
             let t = std::time::Instant::now(); let id = item.id.clone();
             let r = mt_encode::run(&mt_encode::Job { item: &item, delivery: &d, own_tail: Pad::NONE, color: color.as_ref(), folder: folder.into(), output: &id, date: "2026-12-17" }, &std::sync::atomic::AtomicBool::new(false), &mut |_, _| {})?;
             println!("{}\t{} frames\t{:?}\t{}\t{:.2} s", r.file.display(), r.frames, r.picked.way, r.encoder, t.elapsed().as_secs_f64()); for w in r.picked.not_copied { println!("  not copied: {w}"); } Ok(())
         }
+        // a line of FFmpeg as a delivery, or as a command of its own: written to a file
+        ["paste", to, line] => { let p = mt_task::options::paste(line)?; println!("used {:?}\nours {:?}\nlost {:?}\nstarts {:?}", p.used, p.ours, p.lost, mt_encode::try_encoder(&p.delivery)); std::fs::write(to, p.delivery.to_json()).map_err(|e| e.to_string()) }
+        ["command", to, text] => { let (lines, extension) = mt_task::options::command(text)?; std::fs::write(to, Delivery::new("Command", mt_task::delivery::Codec::Command { lines, extension }).to_json()).map_err(|e| e.to_string()) }
         _ => Err("mt-encode probe FILE | make FILE FOLDER DELIVERY [in=N] [out=N] [head=N] [tail=N] [sound=as_is|stereo|mix] [size=WxH] [color=PRESET] [dither=0]".into()),
     }
 }

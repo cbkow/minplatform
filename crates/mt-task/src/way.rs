@@ -34,11 +34,11 @@ pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
     // a size kept, with an odd edge made even: not enlarged, the pixel stays black
     let place = if d.size == Size::Source { Place { x: 0, y: 0, width, height } } else { shape::fit(&s.picture, width, height) };
     let colored = d.color != Color::AsIs;
-    let to_8_bits = s.bits > 8 && d.encode.bits() == 8;
+    let to_8_bits = s.bits > 8 && d.bits() == 8;
     let interlaced = matches!(s.scan, Scan::TopFirst | Scan::BottomFirst);
 
     let mut no = vec![];
-    if let Codec::Prores { profile } = d.encode {
+    if let Codec::Prores { profile } = &d.encode {
         if s.fourcc.starts_with("ap") {
             if s.fourcc != profile.fourcc() { no.push("The file is another kind of ProRes.".to_string()); }
             if !untouched { no.push("The size or shape changes.".into()); }
@@ -50,7 +50,7 @@ pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
     if interlaced { return Err("This file is interlaced. It can only be copied to the same kind of ProRes for now.".into()) }
     if !s.steady { return Err("This file's frame rate is not steady, so its frames cannot be kept as they are.".into()) }
     // FFmpeg's own step from more bits to 8 differs between the systems (S30), so that one is ours
-    let straight = untouched && !colored && !to_8_bits && !s.rgb && !s.full_range && (!s.alpha || matches!(d.encode, Codec::Prores { profile } if profile.fourcc().starts_with("ap4")));
+    let straight = untouched && !colored && !to_8_bits && !s.rgb && !s.full_range && (!s.alpha || (matches!(&d.encode, Codec::Prores { profile } if profile.fourcc().starts_with("ap4")) || d.pixels().is_some_and(|p| p.contains("yuva"))));
     Ok(Picked { way: if straight { Way::Straight } else { Way::Card }, width, height, place, to_8_bits, not_copied: no })
 }
 
@@ -59,7 +59,7 @@ mod tests {
     use super::*; use crate::delivery::{ProRes, Speed};
     fn src() -> Source { Source { picture: Picture { width: 1920, height: 1080, pixel_aspect: 1.0, turns: 0 }, rate: Rate::new(24000, 1001), frames: 720, steady: true, fourcc: "apch".into(), bits: 10, rgb: false, alpha: false, full_range: false, all_key_frames: true, scan: Scan::Progressive } }
     fn hq() -> Delivery { Delivery::new("HQ", Codec::Prores { profile: ProRes::Hq }) }
-    fn h264() -> Delivery { Delivery::new("P", Codec::H264 { quality: 18, speed: Speed::Medium }) }
+    fn h264() -> Delivery { Delivery::new("P", Codec::H264 { aim: crate::delivery::Aim::Quality(18), speed: Speed::Medium }) }
     #[test] fn the_same_prores_is_copied() { let p = pick(&src(), &hq()).unwrap(); assert_eq!((p.way, p.width, p.not_copied.len()), (Way::Copy, 1920, 0)); }
     #[test] fn a_copy_refused_says_why() {
         let p = pick(&Source { fourcc: "apcn".into(), ..src() }, &hq()).unwrap(); assert_eq!((p.way, p.not_copied.len()), (Way::Straight, 1));
@@ -71,10 +71,10 @@ mod tests {
     #[test] fn eight_bits_are_our_own_step() {
         let p = pick(&src(), &h264()).unwrap(); assert_eq!((p.way, p.to_8_bits), (Way::Card, true));
         let p = pick(&Source { bits: 8, fourcc: "avc1".into(), ..src() }, &h264()).unwrap(); assert_eq!((p.way, p.to_8_bits), (Way::Straight, false));
-        let hevc = Delivery::new("H", Codec::Hevc { quality: 20, speed: Speed::Medium }); assert_eq!(pick(&src(), &hevc).unwrap().way, Way::Straight);
+        let hevc = Delivery::new("H", Codec::Hevc { aim: crate::delivery::Aim::Quality(20), speed: Speed::Medium }); assert_eq!(pick(&src(), &hevc).unwrap().way, Way::Straight);
     }
     #[test] fn rgb_alpha_turned_and_wide_pixels_go_through_the_card() {
-        let hevc = Delivery::new("H", Codec::Hevc { quality: 20, speed: Speed::Medium }); let way = |s: Source| pick(&s, &hevc).unwrap().way;
+        let hevc = Delivery::new("H", Codec::Hevc { aim: crate::delivery::Aim::Quality(20), speed: Speed::Medium }); let way = |s: Source| pick(&s, &hevc).unwrap().way;
         assert_eq!(way(Source { rgb: true, ..src() }), Way::Card); assert_eq!(way(Source { alpha: true, ..src() }), Way::Card); assert_eq!(way(Source { full_range: true, ..src() }), Way::Card);
         let turned = Picture { turns: 1, ..src().picture }; let p = pick(&Source { picture: turned, ..src() }, &hq()).unwrap(); assert_eq!((p.way, p.width, p.height), (Way::Card, 1080, 1920));
         assert_eq!(way(Source { picture: Picture { pixel_aspect: 2.0, ..src().picture }, ..src() }), Way::Card);

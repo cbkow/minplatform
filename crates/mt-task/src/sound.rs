@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SoundChoice { #[default] AsIs, Stereo, MixDown51 }
+pub enum SoundChoice { #[default] AsIs, Stereo, MixDown51, Silent }
 
 /// What a file says a channel is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,10 +62,10 @@ fn stereo(tracks: &[Track]) -> Option<(Channel, Channel)> {
 
 /// `picked`: the pair the person chose for this file, which wins.
 pub fn plan(tracks: &[Track], choice: SoundChoice, picked: Option<(Channel, Channel)>, container: Container) -> Plan {
-    let ch = all(tracks); if ch.is_empty() { return Plan::None }
+    let ch = all(tracks); if ch.is_empty() || choice == SoundChoice::Silent { return Plan::None }
     let aac = container == Container::Mp4;
     match choice {
-        SoundChoice::AsIs => Plan::Tracks { aac },
+        SoundChoice::Silent => Plan::None, SoundChoice::AsIs => Plan::Tracks { aac },
         SoundChoice::Stereo => {
             let there = |c: Channel| ch.iter().any(|(x, _)| *x == c);
             if let Some((left, right)) = picked.filter(|(l, r)| there(*l) && there(*r)) { return Plan::Stereo { left, right, aac } }

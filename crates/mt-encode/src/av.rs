@@ -56,6 +56,11 @@ impl Codec {
     } }
     /// An encoder's own setting; a name it does not know is our mistake and is told.
     pub fn set(&mut self, key: &str, value: &str) -> Res<()> { ok(unsafe { ff::av_opt_set((*self.0).priv_data, c(key).as_ptr(), c(value).as_ptr(), 0) }, &format!("The encoder refused {key} = {value}")).map(|_| ()) }
+    /// An option as the person wrote it: the encoder's own, or one all encoders share.
+    pub fn option(&mut self, key: &str, value: &str) -> Res<()> {
+        let r = unsafe { ff::av_opt_set(self.0.cast(), c(key).as_ptr(), c(value).as_ptr(), ff::AV_OPT_SEARCH_CHILDREN as i32) };
+        if r == ff::AVERROR_OPTION_NOT_FOUND { return Err(format!("The encoder {} does not know the option -{key}.", self.name())) } if r < 0 { return Err(format!("The encoder {} cannot take -{key} {value}.", self.name())) } Ok(())
+    }
     pub fn open(&mut self) -> Res<()> { ok(unsafe { ff::avcodec_open2(self.0, ptr::null(), ptr::null_mut()) }, "The encoder did not start").map(|_| ()) }
     pub fn send(&mut self, f: Option<&Frame>) -> Res<()> { ok(unsafe { ff::avcodec_send_frame(self.0, f.map_or(ptr::null_mut(), |f| f.0)) }, "The encoder refused a frame").map(|_| ()) }
     /// The next packet that is ready.

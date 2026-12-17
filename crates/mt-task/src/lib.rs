@@ -6,11 +6,13 @@
 //! - [`name`]: file names from a pattern, and `_v002` for a repeat. Nothing is overwritten.
 //! - [`shape`]: where the picture sits in another shape: whole, with black bars.
 //! - [`sound`]: as it is, the stereo in the file, or 5.1 mixed down.
+//! - [`options`]: the encoder's options and whole commands, as people who know FFmpeg write them.
 //! - [`way`]: copy, straight, or through the card.
 #![forbid(unsafe_code)]
 
 pub mod delivery;
 pub mod name;
+pub mod options;
 pub mod shape;
 pub mod sound;
 pub mod task;

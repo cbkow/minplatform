@@ -10,18 +10,19 @@ pub struct Out { pub codec: Codec, rate: i32, from: Vec<Vec<(Channel, f32)>>, //
     plain: bool, aac: bool, pending: Vec<Vec<f32>>, next: i64, gain: f32, /// packets that wait to be handed on
     made: Vec<Packet> }
 
-pub fn outputs(plan: &Plan, f: &Facts) -> Res<Vec<Out>> {
+/// `kbps`: the bitrate of sound that is compressed, all its channels; none = 160 for each.
+pub fn outputs(plan: &Plan, f: &Facts, kbps: Option<u32>) -> Res<Vec<Out>> {
     let whole = |c: Channel| vec![(c, 1.0)];
     Ok(match plan {
         Plan::None => vec![],
-        Plan::Tracks { aac } => (0..f.tracks.len()).map(|t| out(f, (0..f.tracks[t].channels.len()).map(|c| whole(Channel { track: t, channel: c })).collect(), Some(t), *aac)).collect::<Res<_>>()?,
-        Plan::Stereo { left, right, aac } => vec![out(f, vec![whole(*left), whole(*right)], None, *aac)?],
-        Plan::Mix { from: [l, r, c, ls, rs], aac } => vec![out(f, vec![vec![(*l, 1.0), (*c, MIX_LEVEL), (*ls, MIX_LEVEL)], vec![(*r, 1.0), (*c, MIX_LEVEL), (*rs, MIX_LEVEL)]], None, *aac)?],
+        Plan::Tracks { aac } => (0..f.tracks.len()).map(|t| out(f, (0..f.tracks[t].channels.len()).map(|c| whole(Channel { track: t, channel: c })).collect(), Some(t), *aac, kbps)).collect::<Res<_>>()?,
+        Plan::Stereo { left, right, aac } => vec![out(f, vec![whole(*left), whole(*right)], None, *aac, kbps)?],
+        Plan::Mix { from: [l, r, c, ls, rs], aac } => vec![out(f, vec![vec![(*l, 1.0), (*c, MIX_LEVEL), (*ls, MIX_LEVEL)], vec![(*r, 1.0), (*c, MIX_LEVEL), (*rs, MIX_LEVEL)]], None, *aac, kbps)?],
         Plan::Pick { .. } => return Err("This file does not say which two channels are its stereo. Pick them first.".into()),
         Plan::No(why) => return Err((*why).into()),
     })
 }
-fn out(f: &Facts, from: Vec<Vec<(Channel, f32)>>, layout_of: Option<usize>, aac: bool) -> Res<Out> {
+fn out(f: &Facts, from: Vec<Vec<(Channel, f32)>>, layout_of: Option<usize>, aac: bool, kbps: Option<u32>) -> Res<Out> {
     let used: Vec<&Sound> = from.iter().flatten().map(|(c, _)| &f.sounds[c.track]).collect(); let rate = used[0].rate;
     if used.iter().any(|s| s.rate != rate) { return Err("The channels to be joined have different sample rates.".into()) }
     let plain = from.iter().all(|c| c.len() == 1); let (bits, float) = (used.iter().map(|s| s.bits).max().unwrap(), plain && used.iter().all(|s| s.float));
@@ -32,7 +33,7 @@ fn out(f: &Facts, from: Vec<Vec<(Channel, f32)>>, layout_of: Option<usize>, aac:
         // the file's own channel names; AAC has names of its own for every count it takes
         if let (Some(t), false) = (layout_of, aac) { let p = Reader::layout(f, t)?; ok(ff::av_channel_layout_copy(&mut r.ch_layout, &p.0), "No memory for the sound")?; }
     }
-    if aac { r.bit_rate = 160_000 * from.len() as i64; r.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as i32; }
+    if aac { r.bit_rate = kbps.map_or(160_000 * from.len() as i64, |k| k as i64 * 1000); r.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as i32; }
     codec.open().map_err(|_| format!("The sound ({} channels at {rate} Hz) cannot be put into this kind of file.", from.len()))?;
     Ok(Out { pending: vec![vec![]; if aac { from.len() } else { 0 }], codec, rate, from, plain, aac, next: 0, gain: 1.0, made: vec![] })
 }

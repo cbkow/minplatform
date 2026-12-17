@@ -32,7 +32,11 @@ fn last_line(said: &str) -> String { said.lines().rev().find(|l| !l.trim().is_em
 
 /// Run it; it reads its input itself. `frame`: the number of the frame it has reached (from its `-progress` lines -
 /// the arguments must ask for them on `pipe:1`). Err("Stopped") when `stop` was set.
-pub fn run(mut c: Command, stop: &AtomicBool, frame: &mut dyn FnMut(f32)) -> Result<(), String> {
+pub fn run(c: Command, stop: &AtomicBool, frame: &mut dyn FnMut(f32)) -> Result<(), String> {
+    run_said(c, stop, frame).map_err(|said| if said == "Stopped" || said.starts_with("FFmpeg ") { said } else { format!("The video could not be made: {}", last_line(&said)) })
+}
+/// The same; a failure is everything the program said (for someone who wrote the arguments themselves).
+pub fn run_said(mut c: Command, stop: &AtomicBool, frame: &mut dyn FnMut(f32)) -> Result<(), String> {
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()); quiet(&mut c);
     let mut child = c.spawn().map_err(|e| format!("FFmpeg could not be started ({e})"))?;
     // what it says of errors is read beside its progress (a full pipe would hold it)
@@ -46,7 +50,7 @@ pub fn run(mut c: Command, stop: &AtomicBool, frame: &mut dyn FnMut(f32)) -> Res
     let status = child.wait().map_err(|e| format!("FFmpeg did not end ({e})"))?;
     let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
     if stop.load(Relaxed) { return Err("Stopped".into()) }
-    if !status.success() { return Err(format!("The video could not be made: {}", last_line(&said))) }
+    if !status.success() { return Err(if said.trim().is_empty() { "no reason given".into() } else { said }) }
     Ok(())
 }
 

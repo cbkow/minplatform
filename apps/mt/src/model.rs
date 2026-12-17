@@ -56,7 +56,7 @@ impl Files {
                 if !o.picked.not_copied.is_empty() { v.push((Tone::Plain, format!("The frames are encoded again. {}", o.picked.not_copied.join(" ")))); }
             }
         }
-        match sound::plan(&facts.tracks, d.sound, i.stereo, d.encode.container()) {
+        match sound::plan(&facts.tracks, d.sound, i.stereo, d.container()) {
             Plan::None => v.push((Tone::Plain, "This file has no sound.".into())), Plan::No(e) => v.push((Tone::Wrong, e.into())),
             Plan::Pick { channels } => v.push((Tone::Wrong, format!("This file has {channels} channels without names, so its stereo pair cannot be found. Keep the sound as it is."))),
             Plan::Tracks { aac: true } if facts.tracks.iter().any(|t| t.pcm) => v.push((Tone::Plain, "The sound is compressed to AAC: an MP4 holds no uncompressed sound.".into())),
@@ -86,9 +86,9 @@ pub const VIDEO: [&str; 13] = ["mov", "mp4", "m4v", "mxf", "mkv", "avi", "mts", 
 
 /// A delivery in a few words.
 pub fn summary(d: &Delivery) -> String {
-    let codec = match d.encode { Codec::Prores { profile } => format!("ProRes {}", match profile { ProRes::Proxy => "Proxy", ProRes::Lt => "LT", ProRes::Standard => "422", ProRes::Hq => "422 HQ", ProRes::P4444 => "4444", ProRes::P4444Xq => "4444 XQ" }), Codec::H264 { .. } => "H.264".into(), Codec::Hevc { .. } => "HEVC 10-bit".into() };
+    let codec = match &d.encode { Codec::Prores { profile } => format!("ProRes {}", match profile { ProRes::Proxy => "Proxy", ProRes::Lt => "LT", ProRes::Standard => "422", ProRes::Hq => "422 HQ", ProRes::P4444 => "4444", ProRes::P4444Xq => "4444 XQ" }), Codec::H264 { .. } => "H.264".into(), Codec::Hevc { .. } => "HEVC 10-bit".into(), Codec::Other { encoder, .. } => encoder.clone(), Codec::Command { .. } => "FFmpeg command".into() };
     let size = match d.size { Size::Source => "Size as it is".to_string(), Size::Fixed { width, height } => format!("{width} x {height}") };
-    let sound = match d.sound { SoundChoice::AsIs => "", SoundChoice::Stereo => "  \u{b7}  Stereo", SoundChoice::MixDown51 => "  \u{b7}  5.1 mixed down" };
+    let sound = match d.sound { SoundChoice::AsIs => "", SoundChoice::Stereo => "  \u{b7}  Stereo", SoundChoice::MixDown51 => "  \u{b7}  5.1 mixed down", SoundChoice::Silent => "  \u{b7}  No sound" };
     // what the name says already is not said twice
     if d.name.contains(&codec) { format!("{size}{sound}") } else { format!("{codec}  \u{b7}  {size}{sound}") }
 }

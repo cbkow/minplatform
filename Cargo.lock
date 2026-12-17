@@ -3523,6 +3523,7 @@ dependencies = [
  "log",
  "min-ffmpeg",
  "min-present",
+ "min-transcode",
  "mt-task",
  "pollster",
  "qcv-color",

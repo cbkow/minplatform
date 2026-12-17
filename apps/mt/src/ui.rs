@@ -44,7 +44,7 @@ pub struct Ui {
 }
 
 fn label(icon: &'static str, text: &str, tip: &str) -> ActionButton { let mut b = ActionButton::new(icon, tip).size_s(); b.label = Some(text.into()); b.corners = min_ui::Corners::all(t::CORNER_RADIUS_MEDIUM_SIZE_SMALL as f64); b }
-const SOUNDS: [(SoundChoice, &str); 3] = [(SoundChoice::AsIs, "As it is"), (SoundChoice::Stereo, "Stereo from the file"), (SoundChoice::MixDown51, "Mix 5.1 to stereo")];
+const SOUNDS: [(SoundChoice, &str); 4] = [(SoundChoice::AsIs, "As it is"), (SoundChoice::Stereo, "Stereo from the file"), (SoundChoice::MixDown51, "Mix 5.1 to stereo"), (SoundChoice::Silent, "None")];
 
 impl Ui {
     pub fn new(window: Arc<Box<dyn Window>>, line: Queue, wake: Arc<dyn Fn() + Send + Sync>) -> Option<Ui> {

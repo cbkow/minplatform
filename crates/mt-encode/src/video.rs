@@ -1,7 +1,7 @@
 //! The picture: black, the program's frames, black. The frames are copied as they are, or decoded and encoded.
 use crate::{card::{Card, Setup}, av::{self, c, ok, Codec, Frame, Packet, Reader, Res}, input::{Facts, Tags}, job::{Sender, Share}};
 use ffmpeg_sys_next as ff;
-use mt_task::{delivery::{Codec as Kind, ProRes, Speed}, task::{Lengths, Trim}, way::{Picked, Way}};
+use mt_task::{delivery::{Aim, Codec as Kind, Container, Delivery, ProRes, Speed}, Rate, task::{Lengths, Trim}, way::{Picked, Way}};
 use std::ptr;
 use ff::AVPixelFormat as P;
 
@@ -10,11 +10,13 @@ pub struct Encoder { pub codec: Codec, pub format: P }
 
 fn speed(s: Speed) -> &'static str { match s { Speed::Faster => "faster", Speed::Fast => "fast", Speed::Medium => "medium", Speed::Slow => "slow", Speed::Slower => "slower" } }
 
-pub fn encoder(kind: Kind, p: &Picked, f: &Facts, tags: Tags, alpha: bool) -> Res<Encoder> {
-    let mut last = String::new();
-    let tries: Vec<(&str, P)> = match kind {
-        Kind::H264 { .. } => vec![("libx264", P::AV_PIX_FMT_YUV420P)],
-        Kind::Hevc { .. } => vec![("libx265", P::AV_PIX_FMT_YUV420P10LE)],
+pub fn encoder(d: &Delivery, (width, height): (u32, u32), rate: Rate, tags: Tags, alpha: bool) -> Res<Encoder> {
+    let mut last = String::new(); let named = match d.pixels() { Some(p) => { let f = unsafe { ff::av_get_pix_fmt(c(&p).as_ptr()) }; if f == P::AV_PIX_FMT_NONE { return Err(format!("\u{201c}{p}\u{201d} is not a pixel format.")) } Some(f) } None => None };
+    let tries: Vec<(&str, P)> = match &d.encode {
+        Kind::H264 { .. } => vec![("libx264", named.unwrap_or(P::AV_PIX_FMT_YUV420P))],
+        Kind::Hevc { .. } => vec![("libx265", named.unwrap_or(P::AV_PIX_FMT_YUV420P10LE))],
+        Kind::Other { encoder, .. } => vec![(encoder.as_str(), named.unwrap_or(P::AV_PIX_FMT_YUV420P))],
+        Kind::Command { .. } => return Err("A command has no encoder of ours.".into()),
         Kind::Prores { profile } => {
             let four = matches!(profile, ProRes::P4444 | ProRes::P4444Xq);
             let ks = ("prores_ks", if !four { P::AV_PIX_FMT_YUV422P10LE } else if alpha { P::AV_PIX_FMT_YUVA444P10LE } else { P::AV_PIX_FMT_YUV444P10LE });
@@ -22,24 +24,34 @@ pub fn encoder(kind: Kind, p: &Picked, f: &Facts, tags: Tags, alpha: bool) -> Re
             if cfg!(target_os = "macos") { vec![("prores_videotoolbox", if !four { P::AV_PIX_FMT_P210LE } else if alpha { P::AV_PIX_FMT_AYUV64LE } else { P::AV_PIX_FMT_P416LE }), ks] } else { vec![ks] }
         }
     };
-    for (name, format) in tries { match open(name, format, kind, p, f, tags) { Ok(codec) => return Ok(Encoder { codec, format }), Err(e) => { log::info!("{name}: {e}"); last = e; } } }
+    for (name, format) in tries { match open(name, format, d, (width, height), rate, tags) { Ok(codec) => return Ok(Encoder { codec, format }), Err(e) => { log::info!("{name}: {e}"); last = e; } } }
     Err(last)
 }
-fn open(name: &str, format: P, kind: Kind, p: &Picked, f: &Facts, t: Tags) -> Res<Codec> {
-    let mut e = Codec::encoder(name)?; let r = e.raw(); let rate = f.source.rate;
-    r.width = p.width as i32; r.height = p.height as i32; r.pix_fmt = format; r.sample_aspect_ratio = ff::AVRational { num: 1, den: 1 };
+/// Would these settings start an encoder? Asked while they are typed: nothing is encoded. Its name, or why not.
+pub fn try_encoder(d: &Delivery) -> Res<String> {
+    d.check()?; if let Kind::Command { .. } = d.encode { return crate::command::program().map(|_| "FFmpeg".into()).ok_or("FFmpeg's program was not found beside the application.".into()) }
+    let size = match d.size { mt_task::delivery::Size::Fixed { width, height } => (width, height), _ => (1920, 1080) }; let t = Tags { primaries: ff::AVColorPrimaries::AVCOL_PRI_BT709, transfer: ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709, matrix: ff::AVColorSpace::AVCOL_SPC_BT709, range: ff::AVColorRange::AVCOL_RANGE_MPEG, chroma: ff::AVChromaLocation::AVCHROMA_LOC_LEFT };
+    encoder(d, size, Rate::new(25, 1), t, false).map(|e| e.codec.name())
+}
+fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: Rate, t: Tags) -> Res<Codec> {
+    let mut e = Codec::encoder(name)?; if unsafe { (*(*e.0).codec).type_ } != ff::AVMediaType::AVMEDIA_TYPE_VIDEO { return Err(format!("{name} does not encode pictures.")) } let r = e.raw();
+    r.width = width as i32; r.height = height as i32; r.pix_fmt = format; r.sample_aspect_ratio = ff::AVRational { num: 1, den: 1 };
     r.time_base = ff::AVRational { num: rate.den as i32, den: rate.num as i32 }; r.framerate = ff::AVRational { num: rate.num as i32, den: rate.den as i32 };
     r.color_primaries = t.primaries; r.color_trc = t.transfer; r.colorspace = t.matrix; r.color_range = t.range; r.chroma_sample_location = t.chroma;
     r.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as i32; r.thread_count = 0;
-    match kind {
-        Kind::H264 { quality, speed: s } => { e.set("preset", speed(s))?; e.set("crf", &quality.to_string())?; }
-        Kind::Hevc { quality, speed: s } => { e.set("preset", speed(s))?; e.set("crf", &quality.to_string())?; e.set("x265-params", "log-level=error")?; e.raw().codec_tag = u32::from_le_bytes(*b"hvc1"); }
+    let aimed = |e: &mut Codec, aim: &Aim, s: Speed| -> Res<()> { e.set("preset", speed(s))?; match aim { Aim::Quality(q) => e.set("crf", &q.to_string()), Aim::Bitrate { average, max } => { let r = e.raw(); r.bit_rate = *average as i64 * 1000; r.rc_max_rate = *max as i64 * 1000; r.rc_buffer_size = (*max as i64 * 2000).min(i32::MAX as i64) as i32; Ok(()) } } };
+    match &d.encode {
+        Kind::H264 { aim, speed: s } => aimed(&mut e, aim, *s)?,
+        Kind::Hevc { aim, speed: s } => { aimed(&mut e, aim, *s)?; if !d.options.contains("x265-params") { e.set("x265-params", "log-level=error")?; } if matches!(d.container(), Container::Mov | Container::Mp4) { e.raw().codec_tag = u32::from_le_bytes(*b"hvc1"); } }
         Kind::Prores { profile } => {
             let n = match profile { ProRes::Proxy => "proxy", ProRes::Lt => "lt", ProRes::Standard => "standard", ProRes::Hq => "hq", ProRes::P4444 => "4444", ProRes::P4444Xq => if name == "prores_ks" { "4444xq" } else { "xq" } };
             e.set("profile", n)?; if name == "prores_ks" { e.set("vendor", "apl0")?; } else { e.set("allow_sw", "1")?; }
         }
+        _ => {}
     }
-    e.open()?; Ok(e)
+    // the person's own come last: they win
+    for (k, v) in mt_task::options::parse(&d.options)? { if k == "pix_fmt" { continue } if k == "tag" || k == "vtag" { let b: [u8; 4] = v.as_bytes().try_into().map_err(|_| "A tag has four letters.".to_string())?; e.raw().codec_tag = u32::from_le_bytes(b); continue } e.option(&k, &v)?; }
+    e.open().map_err(|w| if d.options.is_empty() { w } else { format!("{w} Look at the encoder's options.") })?; Ok(e)
 }
 
 /// Black as the format has it: luma at its lowest legal value, colour in the middle, alpha solid.

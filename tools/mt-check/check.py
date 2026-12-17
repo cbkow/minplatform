@@ -56,6 +56,7 @@ def black(p, at):
         if not n or set(v[:n]) != {4096} or set(v[n:]) != {32768}: return False
     return True
 def sound(src, out, a, n, head, tail, rate, track=0, otrack=0):
+    if not out: return
     x, y = pcm(src, track), pcm(out, otrack); st = [s for s in probe(out)['streams'] if s['codec_type'] == 'audio'][otrack]; k = 4 * st['channels']
     H, P0, T = first(head, rate), first(a, rate), first(head + n + tail, rate); E = first(head + n, rate); want = x[P0 * k:(P0 + E - H) * k]
     # the same samples one frame off must not pass, or the test is worth nothing
@@ -115,6 +116,7 @@ def main():
         if src in ('hq2398.mov',) and d.startswith('prores'): sound(s(src), p, a, n, h, t, '24000/1001')
     p = make('CARD: alpha over black', 'alpha.mov', 'h264', 'Card', 0, 20, 0, 0)
     if p: d = ff('-i', p, '-frames:v', 1, '-vf', 'crop=300:360:340:0,format=gray', '-f', 'rawvideo', '-'); say('the clear half is black', set(d) <= {0, 1}, str(sorted(set(d))))
+    experts(s)
     print('REFUSED IN WORDS'); r, o, e = mt('make', s('mono8.mov'), OUT, 'prores-422hq', 'sound=stereo'); say('eight tracks without names: asks', r != 0 and 'Pick' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'h264', 'in=90', 'out=110'); say('a damaged frame, on the way to the card', r != 0 and 'Frame 100' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'prores-422hq'); say('a damaged frame, in a copy', r != 0 and 'Frame 100' in e, e)
@@ -124,10 +126,35 @@ def main():
     left = [f for f in os.listdir(OUT) if f.startswith('.mt-')]; say('no working files left', not left, str(left or ''))
     print(f'\n{fails} wrong' if fails else '\nall good'); sys.exit(bool(fails))
 def near(src, out, a, n, head, least, ref='null'):
+    if not out: return
     # `least` is for the place, not for the quality: 4:2:2 to 4:4:4 and back alone is 45.2 dB here, and prores_ks is below Apple's
     "right frames, in the right place: each is close to its source, and less so to the source's next one"
     def psnr(shift): return ff_psnr(src, out, a + shift, n - 1, head, ref)
     x, y = psnr(0), psnr(1); say('frames in their places, close to the source', x >= least and x > y + 3, f'worst frame {x:.1f} dB; one frame off it would be {y:.1f}')
+def experts(s):
+    "what people who know FFmpeg write: options, pasted lines, commands of their own"
+    D = os.path.join(W, 'deliveries'); os.makedirs(D, exist_ok=True); ENV['MT_FFMPEG'] = os.path.join(FF, 'bin', 'ffmpeg' + EXE); src = s('hq2398.mov')
+    def own(kind, name, text, *args):
+        f = os.path.join(D, name + '.json'); r, o, e = mt(kind, f, text)
+        if r: return None, e, o
+        r, o2, e = mt('make', src, OUT, f, *args); return (o2.split('\t')[0] if r == 0 else None), e, o
+    rate = lambda p: sum(int(x['size']) for x in json.loads(subprocess.run([os.path.join(FF, 'bin', 'ffprobe' + EXE), '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=size', '-of', 'json', p], capture_output=True).stdout)['packets']) * 8 / 1e6 / float(video(p)['duration'] if 'duration' in video(p) else 10.01)
+    print('EXPERTS')
+    p, e, _ = own('paste', 'bitrate', 'ffmpeg -i x.mov -c:v libx264 -b:v 8M -maxrate 12M -preset fast -b:a 256k out.mp4'); say('a bitrate is kept to', p and 6.5 < rate(p) < 9.5, f'{rate(p):.1f} Mb/s' if p else e); a = p and [x for x in probe(p)['streams'] if x['codec_type'] == 'audio'][0]; say("the sound's bitrate", a and 200e3 < int(a['bit_rate']) < 290e3, a and a['bit_rate'])
+    p, e, _ = own('paste', 'x264', 'ffmpeg -i x.mov -c:v libx264 -crf 22 -tune grain -x264-params keyint=12:bframes=0 -pix_fmt yuv422p10le out.mov', 'out=59'); t = open(p, 'rb').read() if p else b''; v = video(p) if p else {}
+    say('its options reach the encoder', b'keyint=12' in t and b'bframes=0' in t and b'crf=22' in t, e); say('the pixels asked for, in the file asked for', v.get('pix_fmt') == 'yuv422p10le' and p.endswith('.mov'), v.get('pix_fmt')); near(src, p, 0, 60, 0, 34)
+    p, e, _ = own('paste', 'x265', 'ffmpeg -i x.mov -c:v libx265 -crf 24 -preset fast -x265-params keyint=24:no-sao=1:log-level=error out.mkv', 'in=10', 'out=49', 'head=5', 'tail=2'); say('HEVC in a Matroska file, with black', p and p.endswith('.mkv') and len(hashes(p, True)) == 47 and black(p, [0, 4, 46]) , e); near(src, p, 10, 40, 5, 32); sound(src, p, 10, 40, 5, 2, '24000/1001')
+    for name, line, codec in (('dnx', 'ffmpeg -i x.mov -c:v dnxhd -profile:v dnxhr_hqx -pix_fmt yuv422p10le out.mov', 'dnxhd'), ('dnxmxf', 'ffmpeg -i x.mov -c:v dnxhd -profile:v dnxhr_hq -pix_fmt yuv422p out.mxf', 'dnxhd'), ('ffv1', 'ffmpeg -i x.mov -c:v ffv1 -pix_fmt yuv422p10le out.mkv', 'ffv1')):
+        p, e, _ = own('paste', name, line, 'in=5', 'out=44', 'head=2', 'tail=1'); say(f'another encoder: {name}', p and video(p)['codec_name'] == codec and len(hashes(p, True)) == 43, e)
+        if p: near(src, p, 5, 40, 2, 40); sound(src, p, 5, 40, 2, 1, '24000/1001')
+        if p and name == 'ffv1': say('lossless is lossless', hashes(src, fmt='yuv422p10le')[5:45] == hashes(p, fmt='yuv422p10le')[2:42])
+    p, e, _ = own('command', 'filters', 'ffmpeg -ss {start} -i {input} -t {duration} -vf "hue=s=0,scale=960:-2" -c:v libx264 -crf 18 -c:a aac out.mp4', 'in=48', 'out=95'); say('a command with filters, and the trim in its places', p and len(hashes(p, True)) == 48 and video(p)['width'] == 960, e)
+    p, e, _ = own('command', 'twopass', 'ffmpeg -i {input} -an -c:v libx264 -b:v 4M -pass 1 -passlogfile {temp}/p -f null ' + ('NUL' if EXE else '/dev/null') + '\nffmpeg -i {input} -c:v libx264 -b:v 4M -pass 2 -passlogfile {temp}/p -c:a aac out.mp4'); say('two passes, two lines', p and 3.4 < rate(p) < 4.6, f'{rate(p):.2f} Mb/s' if p else e)
+    p, e, _ = own('command', 'gif', 'ffmpeg -i {input} -t 1 -vf "fps=12,scale=320:-2" out.gif'); say('a kind of file the application does not make', p and p.endswith('.gif'), e)
+    for name, kind, text, word in (('tune', 'paste', 'ffmpeg -i a.mov -c:v libx264 -tune flim out.mp4', 'option'), ('unknown', 'paste', 'ffmpeg -i a.mov -c:v libx264 -nonsense 4 out.mp4', '-nonsense'), ('noenc', 'paste', 'ffmpeg -i a.mov -c:v nosuch out.mkv', 'nosuch'), ('badcmd', 'command', 'ffmpeg -i {input} -vf nosuchfilter=1 out.mp4', 'nosuchfilter'), ('empty', 'command', 'ffmpeg -i {input} -ss 500 -c copy out.mov', 'empty')):
+        p, e, o = own(kind, name, text); say(f'refused in words: {name}', p is None and word in e and len(e) > 10, e)
+    say('no files of its own left behind', not [f for f in os.listdir(__import__('tempfile').gettempdir()) if f.startswith('minTranscode-')])
+
 def stain(p, w, h, y):
     "how far the bars are from black: more than eight rows from the picture, and next to it (H.264 codes those rows together with the picture)"
     d = ff('-i', p, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'); size = w * h * 3 // 2; far = close = 0
