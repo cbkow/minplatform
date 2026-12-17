@@ -1,6 +1,6 @@
 //! The three ways an output is made, the cheapest that does the job: the program's frames copied, decoded straight into the
 //! encoder, or through the graphics card. When a copy is not possible, the reasons are told.
-use crate::{delivery::{Codec, Color, Delivery, Size}, shape::{self, Picture, Place}, Rate};
+use crate::{delivery::{Codec, Color, Delivery, Size}, options, shape::{self, Picture, Place}, sound::SoundChoice, task::Lengths, Rate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scan { Progressive, TopFirst, BottomFirst, Unknown }
@@ -25,6 +25,13 @@ pub struct Picked {
     pub not_copied: Vec<String>,
 }
 
+/// Does a command's file have to be made ready for it - black, a size, a colour, a choice of sound? The error is a sentence.
+pub fn prepares(s: &Source, d: &Delivery, l: &Lengths) -> Result<bool, String> {
+    let Codec::Command { lines, .. } = &d.encode else { return Ok(false) }; if options::is_whole(lines) { return Ok(false) }
+    if l.head + l.tail == 0 && d.size == Size::Source && d.color == Color::AsIs && matches!(d.sound, SoundChoice::AsIs | SoundChoice::Silent) { return Ok(false) }
+    if options::copies_picture(&options::settings(lines)?) { return Err("These settings copy the picture, so black, a size or a color cannot be added to it.".into()) }
+    pick(s, &d.prepared("yuv422p10le")).map(|_| true)
+}
 /// The error is a sentence for the user.
 pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
     if s.picture.width == 0 || s.picture.height == 0 || s.frames <= 0 { return Err("This file has no picture that can be read.".into()) }
@@ -47,6 +54,8 @@ pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
             if no.is_empty() && s.all_key_frames { return Ok(Picked { way: Way::Copy, width, height, place, to_8_bits: false, not_copied: no }) }
         }
     }
+    // what FFmpeg reads itself is its own affair
+    if d.is_command() && (d.is_whole_command() || d.size == Size::Source && !colored) { return Ok(Picked { way: Way::Straight, width, height, place, to_8_bits: false, not_copied: vec![] }) }
     if interlaced { return Err("This file is interlaced. It can only be copied to the same kind of ProRes for now.".into()) }
     if !s.steady { return Err("This file's frame rate is not steady, so its frames cannot be kept as they are.".into()) }
     // FFmpeg's own step from more bits to 8 differs between the systems (S30), so that one is ours
@@ -78,6 +87,12 @@ mod tests {
         assert_eq!(way(Source { rgb: true, ..src() }), Way::Card); assert_eq!(way(Source { alpha: true, ..src() }), Way::Card); assert_eq!(way(Source { full_range: true, ..src() }), Way::Card);
         let turned = Picture { turns: 1, ..src().picture }; let p = pick(&Source { picture: turned, ..src() }, &hq()).unwrap(); assert_eq!((p.way, p.width, p.height), (Way::Card, 1080, 1920));
         assert_eq!(way(Source { picture: Picture { pixel_aspect: 2.0, ..src().picture }, ..src() }), Way::Card);
+    }
+    #[test] fn what_a_command_reads() {
+        let c = |t: &str| Delivery::new("C", Codec::Command { lines: t.into(), extension: "mp4".into() }); let l = |head| Lengths { head, program: 5, tail: 0 }; let i = Source { scan: Scan::TopFirst, ..src() };
+        assert_eq!(prepares(&src(), &c("-crf 2"), &l(0)), Ok(false)); assert_eq!(prepares(&src(), &c("-crf 2"), &l(3)), Ok(true)); assert_eq!(prepares(&i, &c("-vf yadif"), &l(0)), Ok(false)); assert!(pick(&i, &c("-vf yadif")).is_ok());
+        assert!(prepares(&i, &c("-vf yadif"), &l(3)).unwrap_err().contains("interlaced")); assert!(prepares(&src(), &c("-c copy"), &l(3)).unwrap_err().contains("copy")); assert_eq!(prepares(&src(), &c("-c copy"), &l(0)), Ok(false));
+        assert_eq!(prepares(&src(), &Delivery { size: Size::Fixed { width: 100, height: 100 }, ..c("-crf 2") }, &l(0)), Ok(true)); assert_eq!(prepares(&src(), &c("-i {input} {output}"), &l(0)), Ok(false));
     }
     #[test] fn interlaced_and_unsteady_files() {
         let i = Source { scan: Scan::TopFirst, ..src() }; assert_eq!(pick(&i, &hq()).unwrap().way, Way::Copy); assert!(pick(&i, &h264()).unwrap_err().contains("interlaced"));

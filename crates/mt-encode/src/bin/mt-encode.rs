@@ -22,6 +22,8 @@ fn go() -> Result<(), String> {
         }
         // a line of FFmpeg as a delivery, or as a command of its own: written to a file
         ["paste", to, line] => { let p = mt_task::options::paste(line)?; println!("used {:?}\nours {:?}\nlost {:?}\nstarts {:?}", p.used, p.ours, p.lost, mt_encode::try_encoder(&p.delivery)); std::fs::write(to, p.delivery.to_json()).map_err(|e| e.to_string()) }
+        ["settings", to, ending, text] => { let t = mt_task::options::typed(text)?; if !t.left_out.is_empty() { println!("left out {:?}", t.left_out); } let extension = t.extension.unwrap_or(ending.into());
+            match mt_encode::command::try_settings(&t.text, &extension, &std::sync::atomic::AtomicBool::new(false)) { Ok(()) => println!("starts"), Err(e) => println!("does not start: {e}") } std::fs::write(to, Delivery::new("Settings", mt_task::delivery::Codec::Command { lines: t.text, extension }).to_json()).map_err(|e| e.to_string()) }
         ["command", to, text] => { let (lines, extension) = mt_task::options::command(text)?; std::fs::write(to, Delivery::new("Command", mt_task::delivery::Codec::Command { lines, extension }).to_json()).map_err(|e| e.to_string()) }
         _ => Err("mt-encode probe FILE | make FILE FOLDER DELIVERY [in=N] [out=N] [head=N] [tail=N] [sound=as_is|stereo|mix] [size=WxH] [color=PRESET] [dither=0]".into()),
     }

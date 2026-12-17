@@ -89,11 +89,21 @@ impl Reader {
 impl Drop for Reader { fn drop(&mut self) { unsafe { ff::avformat_close_input(&mut self.0) } } }
 
 /// A file being written.
-pub struct Writer { pub f: *mut ff::AVFormatContext, open: bool }
-impl Writer {
-    pub fn create(path: &str, format: &str) -> Res<Writer> { unsafe {
+pub struct Writer<'a> { pub f: *mut ff::AVFormatContext, open: bool, into: Option<Box<Into_<'a>>> }
+/// Where a writer without a file puts its bytes. `gone`: nobody reads them any more.
+struct Into_<'a> { to: &'a mut dyn std::io::Write, gone: &'a std::cell::Cell<bool> }
+unsafe extern "C" fn pass_on(o: *mut std::ffi::c_void, b: *const u8, n: i32) -> i32 { let i = unsafe { &mut *(o as *mut Into_) }; if i.gone.get() { return ff::AVERROR_EOF } match i.to.write_all(unsafe { std::slice::from_raw_parts(b, n as usize) }) { Ok(()) => n, Err(_) => { i.gone.set(true); ff::AVERROR_EOF } } }
+impl<'a> Writer<'a> {
+    /// Into something that takes bytes and never goes back.
+    pub fn into(to: &'a mut dyn std::io::Write, gone: &'a std::cell::Cell<bool>, format: &str) -> Res<Writer<'a>> { unsafe {
+        let mut f = ptr::null_mut(); ok(ff::avformat_alloc_output_context2(&mut f, ptr::null(), c(format).as_ptr(), ptr::null()), "The output could not be set up")?;
+        let mut w = Writer { f, open: false, into: Some(Box::new(Into_ { to, gone })) }; const N: usize = 1 << 20;
+        let o = w.into.as_mut().expect("just made").as_mut() as *mut Into_ as *mut std::ffi::c_void;
+        (*f).pb = ff::avio_alloc_context(ff::av_malloc(N) as *mut u8, N as i32, 1, o, None, Some(pass_on), None); if (*f).pb.is_null() { return Err("No memory for the output.".into()) } (*f).flags |= ff::AVFMT_FLAG_CUSTOM_IO as i32; Ok(w)
+    } }
+    pub fn create(path: &str, format: &str) -> Res<Writer<'a>> { unsafe {
         let mut f = ptr::null_mut(); ok(ff::avformat_alloc_output_context2(&mut f, ptr::null(), c(format).as_ptr(), c(path).as_ptr()), "The output could not be set up")?;
-        let mut w = Writer { f, open: false };
+        let mut w = Writer { f, open: false, into: None };
         ok(ff::avio_open(&mut (*f).pb, c(path).as_ptr(), ff::AVIO_FLAG_WRITE), "The output folder could not be written to")?; w.open = true; Ok(w)
     } }
     pub fn stream(&mut self) -> Res<*mut ff::AVStream> { let s = unsafe { ff::avformat_new_stream(self.f, ptr::null()) }; if s.is_null() { Err("No memory for the output.".into()) } else { Ok(s) } }
@@ -106,6 +116,6 @@ impl Writer {
         ok(ff::av_interleaved_write_frame(self.f, p.0), "Writing the output failed").map(|_| ())
     } }
     /// The end of the file, then the close: on a share that is where a full disk shows itself.
-    pub fn finish(mut self) -> Res<()> { unsafe { let t = ff::av_write_trailer(self.f); self.open = false; let x = ff::avio_closep(&mut (*self.f).pb); ok(t, "The output could not be finished")?; ok(x, "The output could not be finished").map(|_| ()) } }
+    pub fn finish(mut self) -> Res<()> { unsafe { let t = ff::av_write_trailer(self.f); if self.into.is_some() { ff::avio_flush((*self.f).pb); return ok(t, "The program could not be handed on").map(|_| ()) } self.open = false; let x = ff::avio_closep(&mut (*self.f).pb); ok(t, "The output could not be finished")?; ok(x, "The output could not be finished").map(|_| ()) } }
 }
-impl Drop for Writer { fn drop(&mut self) { unsafe { if self.open { ff::avio_closep(&mut (*self.f).pb); } ff::avformat_free_context(self.f); } } }
+impl Drop for Writer<'_> { fn drop(&mut self) { unsafe { if self.into.is_some() && !(*self.f).pb.is_null() { ff::av_freep(&mut (*(*self.f).pb).buffer as *mut _ as *mut std::ffi::c_void); ff::avio_context_free(&mut (*self.f).pb); } if self.open { ff::avio_closep(&mut (*self.f).pb); } ff::avformat_free_context(self.f); } } }

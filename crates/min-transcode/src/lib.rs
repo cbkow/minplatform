@@ -57,9 +57,16 @@ pub fn run_said(mut c: Command, stop: &AtomicBool, frame: &mut dyn FnMut(f32)) -
 /// Run it and feed it: `feed` writes the next frame into the program's input and says whether more follow (false:
 /// that was all - or the program has ended, and what it said is the reason), or why no frame can be made (the video
 /// is then not made). Err("Stopped") when `stop` was set.
-pub fn run_fed(mut c: Command, stop: &AtomicBool, feed: &mut dyn FnMut(&mut dyn Write) -> Result<bool, &'static str>) -> Result<(), String> {
+pub fn run_fed(c: Command, stop: &AtomicBool, feed: &mut dyn FnMut(&mut dyn Write) -> Result<bool, &'static str>) -> Result<(), String> {
+    run_fed_said(c, stop, &mut |w| feed(w).map_err(Into::into)).map_err(|e| match e { Fed::Stopped => "Stopped".into(), Fed::Feed(w) | Fed::Start(w) => w, Fed::Said(s) => format!("The video could not be made: {}", last_line(&s)) })
+}
+/// Why a fed run made nothing: it was stopped, nothing could be fed, it did not start, or all that the program said.
+#[derive(Debug)]
+pub enum Fed { Stopped, Feed(String), Start(String), Said(String) }
+/// The same, with the reasons kept apart (for someone who wrote the arguments themselves).
+pub fn run_fed_said(mut c: Command, stop: &AtomicBool, feed: &mut dyn FnMut(&mut dyn Write) -> Result<bool, String>) -> Result<(), Fed> {
     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()); quiet(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("FFmpeg could not be started ({e})"))?;
+    let mut child = c.spawn().map_err(|e| Fed::Start(format!("FFmpeg could not be started ({e})")))?;
     let said = child.stderr.take().map(|mut e| std::thread::spawn(move || { let mut s = String::new(); let _ = e.read_to_string(&mut s); s }));
     let mut pipe = child.stdin.take(); let mut failed = None;
     while let Some(w) = pipe.as_mut() {
@@ -68,10 +75,10 @@ pub fn run_fed(mut c: Command, stop: &AtomicBool, feed: &mut dyn FnMut(&mut dyn 
     }
     drop(pipe);
     if stop.load(Relaxed) || failed.is_some() { let _ = child.kill(); }
-    let status = child.wait().map_err(|e| format!("FFmpeg did not end ({e})"))?; let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
-    if stop.load(Relaxed) { return Err("Stopped".into()) }
-    if let Some(f) = failed { return Err(f.into()) }
-    if !status.success() { return Err(format!("The video could not be made: {}", last_line(&said))) }
+    let status = child.wait().map_err(|e| Fed::Start(format!("FFmpeg did not end ({e})")))?; let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
+    if stop.load(Relaxed) { return Err(Fed::Stopped) }
+    if let Some(f) = failed { return Err(Fed::Feed(f)) }
+    if !status.success() { return Err(Fed::Said(if said.trim().is_empty() { "no reason given".into() } else { said })) }
     Ok(())
 }
 

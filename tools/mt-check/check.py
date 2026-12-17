@@ -131,6 +131,8 @@ def near(src, out, a, n, head, least, ref='null'):
     "right frames, in the right place: each is close to its source, and less so to the source's next one"
     def psnr(shift): return ff_psnr(src, out, a + shift, n - 1, head, ref)
     x, y = psnr(0), psnr(1); say('frames in their places, close to the source', x >= least and x > y + 3, f'worst frame {x:.1f} dB; one frame off it would be {y:.1f}')
+def own_settings(D, src, name, ending, text, *args, source=None):
+    f = os.path.join(D, name + '.json'); r, o, e = mt('settings', f, ending, text); r, o, e = mt('make', source or src, OUT, f, *args); return (o.split('\t')[0] if r == 0 else None), e
 def experts(s):
     "what people who know FFmpeg write: options, pasted lines, commands of their own"
     D = os.path.join(W, 'deliveries'); os.makedirs(D, exist_ok=True); ENV['MT_FFMPEG'] = os.path.join(FF, 'bin', 'ffmpeg' + EXE); src = s('hq2398.mov')
@@ -151,6 +153,22 @@ def experts(s):
     p, e, _ = own('command', 'filters', 'ffmpeg -ss {start} -i {input} -t {duration} -vf "hue=s=0,scale=960:-2" -c:v libx264 -crf 18 -c:a aac out.mp4', 'in=48', 'out=95'); say('a command with filters, and the trim in its places', p and len(hashes(p, True)) == 48 and video(p)['width'] == 960, e)
     p, e, _ = own('command', 'twopass', 'ffmpeg -i {input} -an -c:v libx264 -b:v 4M -pass 1 -passlogfile {temp}/p -f null ' + ('NUL' if EXE else '/dev/null') + '\nffmpeg -i {input} -c:v libx264 -b:v 4M -pass 2 -passlogfile {temp}/p -c:a aac out.mp4'); say('two passes, two lines', p and 3.4 < rate(p) < 4.6, f'{rate(p):.2f} Mb/s' if p else e)
     p, e, _ = own('command', 'gif', 'ffmpeg -i {input} -t 1 -vf "fps=12,scale=320:-2" out.gif'); say('a kind of file the application does not make', p and p.endswith('.gif'), e)
+    nuts = lambda name, ending, text, *args, **k: own_settings(D, src, name, ending, text, *args, **k); fv = ('-c:v ffv1 -pix_fmt yuv422p10le', 'mkv')
+    for title, args, n, h, t in (('SETTINGS: FFmpeg reads the file', ['in=48', 'out=95'], 48, 0, 0), ('SETTINGS: the program is handed on, with black', ['in=48', 'out=95', 'head=10', 'tail=3'], 48, 10, 3)):
+        print(title); p, e = nuts('lossless', fv[1], fv[0], *args); say('the same frames', p and hashes(src, fmt='yuv422p10le')[48:96] == hashes(p, fmt='yuv422p10le')[h:h + 48] and len(hashes(p, True)) == h + n + t, e)
+        if p: sound(src, p, 48, n, h, t, '24000/1001'); v = video(p); say('rate and tags', v['r_frame_rate'] == '24000/1001' and (v.get('color_space'), v.get('color_primaries'), v.get('color_transfer'), v.get('color_range')) == ('bt709', 'bt709', 'bt709', 'tv'), f"{v['r_frame_rate']} {v.get('color_space')}")
+        if p and h: say('black is exact', black(p, [0, 9, 58, 60]))
+    p, e = nuts('tc', 'mov', '-c:v libx264 -crf 12 -pix_fmt yuv422p10le', 'in=37', 'out=60', 'head=48', 'tail=1'); say('timecode', p and tc(p) == '00:59:59:13', str(p and tc(p)) + e)
+    p, e = nuts('bars', 'mp4', '-c:v libx264 -crf 14 -pix_fmt yuv420p', 'in=5', 'out=34', 'head=2', 'size=1080x1920'); say('a size, with bars', p and (video(p)['width'], video(p)['height']) == (1080, 1920), e)
+    if p: near(src, p, 5, 30, 2, 34, 'scale=1080:608:flags=lanczos+accurate_rnd+full_chroma_int,pad=1080:1920:0:656')
+    p, e = nuts('tracks', 'mov', '-c:v prores_ks -profile:v 3', 'in=30', 'out=209', 'head=2', source=s('std2997.mov')); say('every sound track', p and [x['channels'] for x in probe(p)['streams'] if x['codec_type'] == 'audio'] == [6, 2], e)
+    if p: sound(s('std2997.mov'), p, 30, 180, 2, 0, '30000/1001', 0, 0); sound(s('std2997.mov'), p, 30, 180, 2, 0, '30000/1001', 1, 1)
+    p, e = nuts('tracks2', 'mov', '-c:v prores_ks -profile:v 3', 'in=30', 'out=209', source=s('std2997.mov'))
+    if p: sound(s('std2997.mov'), p, 30, 180, 0, 0, '30000/1001', 0, 0); sound(s('std2997.mov'), p, 30, 180, 0, 0, '30000/1001', 1, 1)
+    for f in ('alpha.mov', 'rgb.mov', 'h264_25.mp4', 'dnx.mxf', 'phone.mp4', 'wide_pixels.mov', 'mono8.mov', 'float.mov', 'short_sound.mov'): p, e = nuts('any', 'mov', '-c:v libx264 -crf 14', 'in=2', 'out=20', 'head=2', source=s(f)); say(f'handed on: {f}', p and len(hashes(p, True)) == 21, e)
+    p, e = nuts('early', 'mp4', '-c:v libx264 -t 1', 'head=4'); say('settings that end before the program does', p and len(hashes(p, True)) == 24, e)
+    p, e = nuts('copy', 'mov', '-c copy', 'in=48', 'out=95'); say('a copy, cut', p and hashes(src, True)[48:96] == hashes(p, True), e)
+    for name, text, word, args in (('copyblack', '-c copy', 'copy the picture', ['head=3']), ('filter', '-vf nosuchfilter=1', 'nosuchfilter', ['head=3']), ('alone', '-crf 3 out.mp4', 'stands alone', [])): p, e = nuts(name, 'mp4', text, *args); say(f'refused in words: {name}', p is None and word in e, e)
     for name, kind, text, word in (('tune', 'paste', 'ffmpeg -i a.mov -c:v libx264 -tune flim out.mp4', 'option'), ('unknown', 'paste', 'ffmpeg -i a.mov -c:v libx264 -nonsense 4 out.mp4', '-nonsense'), ('noenc', 'paste', 'ffmpeg -i a.mov -c:v nosuch out.mkv', 'nosuch'), ('badcmd', 'command', 'ffmpeg -i {input} -vf nosuchfilter=1 out.mp4', 'nosuchfilter'), ('empty', 'command', 'ffmpeg -i {input} -ss 500 -c copy out.mov', 'empty')):
         p, e, o = own(kind, name, text); say(f'refused in words: {name}', p is None and word in e and len(e) > 10, e)
     say('no files of its own left behind', not [f for f in os.listdir(__import__('tempfile').gettempdir()) if f.startswith('minTranscode-')])

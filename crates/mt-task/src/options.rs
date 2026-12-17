@@ -3,7 +3,9 @@
 //!   encoder and to nothing else. What would read or write files, and what the application does itself, is refused in words.
 //! - a **pasted command** ([`paste`]), taken apart into a delivery: what was used, what the application does itself, what
 //!   finds no place.
-//! - a **command** of its own ([`Command lines`](expand)): FFmpeg's program run as written, with places for the file and the output.
+//! - **settings** for FFmpeg's program ([`settings`]): everything it knows, filters too; the application puts the file, the trim
+//!   and the output around them.
+//! - a **command** of its own ([`Command lines`](expand)): the program run as written, with places for the file and the output.
 use crate::{delivery::{Aim, Codec, Container, Delivery, ProRes, Size, Speed}, sound::SoundChoice};
 
 /// Words as a shell splits them: quotes keep spaces, a backslash keeps the next sign - except before a letter or a digit, where
@@ -108,15 +110,63 @@ pub fn command(text: &str) -> Result<(String, String), String> {
 /// Lines, those joined that end in a backslash or a `^`.
 fn logical(text: &str) -> Vec<String> { let mut v: Vec<String> = vec![]; let mut open = false; for l in text.lines() { let t = l.trim_end(); let more = t.ends_with('\\') || t.ends_with('^'); let part = if more { &t[..t.len() - 1] } else { t }; if open { let last = v.last_mut().expect("one is open"); last.push(' '); last.push_str(part); } else if !part.trim().is_empty() { v.push(part.trim().to_string()); } else { continue } open = more; } v }
 pub fn check_command(text: &str, extension: &str) -> Result<(), String> {
-    let l = logical(text); if l.is_empty() { return Err("The command is empty.".into()) } let mut outs = 0;
+    let l = logical(text); if l.is_empty() { return Err("The command is empty.".into()) } let mut outs = 0; let whole = is_whole(text);
     for x in &l { for w in words(x)? { let mut r = w.as_str(); while let Some(a) = r.find('{') { let Some(n) = r[a..].find('}') else { break }; let p = &r[a + 1..a + n]; if !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase()) && !PLACES.contains(&p) { return Err(format!("{{{p}}} is not a place a command can name.")) } if p == "output" { outs += 1; } r = &r[a + n + 1..]; } } }
-    if !l.iter().any(|x| x.contains("{input}")) { return Err("The command has to read {input}.".into()) } if outs != 1 { return Err("The command has to write {output}, once.".into()) }
+    if !whole { settings(text)?; } else if !l.iter().any(|x| x.contains("{input}")) { return Err("The command has to read {input}.".into()) } if whole && outs != 1 { return Err("The command has to write {output}, once.".into()) }
     if extension.is_empty() || extension.len() > 5 || !extension.chars().all(|c| c.is_ascii_alphanumeric()) { return Err(format!("\u{201c}{extension}\u{201d} is not a file's ending.")) } Ok(())
 }
 /// The runs of a command, with its places filled in. A value is put into a word that was split before, so a space or a quote in
 /// a path is only that.
 pub fn expand(text: &str, value: impl Fn(&str) -> String) -> Result<Vec<Vec<String>>, String> {
     logical(text).iter().map(|l| Ok(words(l)?.into_iter().map(|w| { let mut out = String::new(); let mut r = w.as_str(); while let Some(a) = r.find('{') { let Some(n) = r[a..].find('}') else { break }; let p = &r[a + 1..a + n]; out += &r[..a]; if PLACES.contains(&p) { out += &value(p); } else { out += &r[a..=a + n]; } r = &r[a + n + 1..]; } out + r }).collect())).collect()
+}
+
+/// A command that names its file and its output itself; anything else is settings, which the application puts them around.
+pub fn is_whole(text: &str) -> bool { text.contains("{input}") || text.contains("{output}") }
+/// Does a whole command look at the trim?
+pub fn knows_trim(text: &str) -> bool { ["{start}", "{duration}", "{first}", "{last}", "{frames}"].iter().any(|p| text.contains(p)) }
+/// Options of FFmpeg's program that stand without a value.
+const ALONE: [&str; 20] = ["y", "n", "an", "vn", "sn", "dn", "hide_banner", "nostats", "stats", "nostdin", "shortest", "copyts", "re", "bitexact", "accurate_seek", "noaccurate_seek", "autorotate", "noautorotate", "ignore_unknown", "start_at_zero"];
+/// Settings as words. Lines only break them up to read.
+pub fn settings(text: &str) -> Result<Vec<String>, String> {
+    let w = words(&logical(text).join(" "))?; let mut i = 0;
+    while i < w.len() {
+        let Some(k) = w[i].strip_prefix('-').filter(|k| !k.is_empty()) else { return Err(format!("\u{201c}{}\u{201d} stands alone. Settings are written -name value; the application names the files.", w[i])) };
+        if ALONE.contains(&k) { i += 1; continue } if i + 1 >= w.len() { return Err(format!("-{k} has no value.")) } i += 2;
+    }
+    Ok(w)
+}
+/// The value last given for one of these names.
+fn given<'a>(w: &'a [String], names: &[&str]) -> Option<&'a str> { w.iter().enumerate().rev().find(|(_, x)| x.strip_prefix('-').is_some_and(|k| names.contains(&k))).and_then(|(i, _)| w.get(i + 1)).map(String::as_str) }
+pub fn names_any(w: &[String], names: &[&str]) -> bool { w.iter().any(|x| x.strip_prefix('-').is_some_and(|k| names.contains(&k))) }
+/// The picture is copied, so nothing can be added to it.
+pub fn copies_picture(w: &[String]) -> bool { given(w, &["c", "codec", "c:v", "codec:v", "vcodec", "c:v:0", "c:0"]) == Some("copy") }
+/// As many frames come out as went in: no filter, no rate, no length of its own, nothing read or left out.
+pub fn keeps_frames(w: &[String]) -> bool { !w.iter().any(|x| x.strip_prefix('-').is_some_and(|k| k.starts_with("filter") || k.starts_with("r:") || k.starts_with("frames") || ["vf", "lavfi", "r", "fpsmax", "ss", "t", "to", "sseof", "vframes", "fps_mode", "vsync", "shortest", "map", "vn", "i", "f", "fs"].contains(&k))) }
+
+/// What was typed or pasted into the one field. A line of FFmpeg loses its program, its file, its trim and its output, which are
+/// the application's; a command with places, or with several runs, stays whole.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typed { pub text: String, /// the output's ending, where a line named one
+    pub extension: Option<String>, /// what was said of the file that is read, and is not kept
+    pub left_out: Vec<String> }
+pub fn typed(text: &str) -> Result<Typed, String> {
+    let program = |w: &[String]| w.first().is_some_and(|f| { let n = f.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase(); n == "ffmpeg" || n == "ffmpeg.exe" });
+    let lines: Vec<Vec<String>> = logical(text).iter().map(|l| words(l)).collect::<Result<_, _>>()?;
+    if is_whole(text) || lines.iter().filter(|l| program(l)).count() > 1 { let (text, e) = command(text)?; return Ok(Typed { text, extension: Some(e), left_out: vec![] }) }
+    if !lines.first().is_some_and(|l| program(l)) { return Ok(Typed { text: text.trim().into(), extension: None, left_out: vec![] }) }
+    let mut w: Vec<String> = lines.concat(); w.remove(0); let mut left_out = vec![];
+    if let Some(at) = w.iter().position(|x| x == "-i") {
+        let before: Vec<String> = w.drain(..(at + 2).min(w.len())).take(at).collect(); let mut i = 0;
+        while i < before.len() { let k = before[i].trim_start_matches('-').to_string(); let alone = ALONE.contains(&k.as_str()); if !alone && !["ss", "t", "to", "loglevel", "v", "threads"].contains(&k.as_str()) { left_out.push(before[i..(i + 2).min(before.len())].join(" ")); } i += if alone { 1 } else { 2 }; }
+    }
+    // a word after an option's value is the output
+    let (mut keep, mut extension, mut i) = (vec![], None, 0);
+    while i < w.len() {
+        let Some(k) = w[i].strip_prefix('-').filter(|k| !k.is_empty()) else { if let Some((_, e)) = w[i].rsplit(['/', '\\']).next().unwrap_or("").rsplit_once('.') { extension = Some(e.to_lowercase()); } i += 1; continue };
+        if ["y", "n", "hide_banner", "nostdin", "stats", "nostats"].contains(&k) { i += 1; } else if ["ss", "t", "to"].contains(&k) { i += 2; } else if ALONE.contains(&k) { keep.push(w[i].clone()); i += 1; } else { keep.extend(w[i..(i + 2).min(w.len())].iter().cloned()); i += 2; }
+    }
+    Ok(Typed { text: keep.iter().map(|x| quoted(x)).collect::<Vec<_>>().join(" "), extension, left_out })
 }
 
 #[cfg(test)]
@@ -134,6 +184,14 @@ mod tests {
         let p = paste("ffmpeg -i a.mov -c:v prores_ks -profile:v 3 -vendor apl0 -pix_fmt yuv422p10le out.mov").unwrap(); assert_eq!((p.delivery.encode.clone(), p.delivery.options.as_str()), (Codec::Prores { profile: ProRes::Hq }, ""));
         let p = paste("ffmpeg -i a.mov -c:v dnxhd -profile:v dnxhr_hq -pix_fmt yuv422p out.mxf").unwrap(); assert_eq!(p.delivery.encode, Codec::Other { encoder: "dnxhd".into(), container: Container::Mxf }); assert!(p.delivery.options.contains("-profile dnxhr_hq"));
         let p = paste("ffmpeg -i a.mov -vf 'yadif,scale=1280:-2' -preset veryfast -crf 20.5 out.mp4").unwrap(); assert_eq!(p.lost.len(), 2, "{p:?}"); assert!(p.delivery.options.contains("-preset veryfast") && p.delivery.options.contains("-crf 20.5")); assert!(paste("hello there").is_err());
+    }
+    #[test] fn settings_are_put_around_by_the_application() {
+        let t = typed("ffmpeg -y -hwaccel auto -ss 5 -i 'my file.mov' -t 3 -c:v libx264 -vf \"scale=1280:-2, hue=s=0\" -an 'out dir/x.MKV'").unwrap(); assert_eq!((t.text.as_str(), t.extension.as_deref(), t.left_out), ("-c:v libx264 -vf \"scale=1280:-2, hue=s=0\" -an", Some("mkv"), vec!["-hwaccel auto".to_string()]));
+        let t = typed(" -crf 18\n -preset slow ").unwrap(); assert_eq!((t.text.as_str(), t.extension), ("-crf 18\n -preset slow", None)); check_command(&t.text, "mp4").unwrap(); assert_eq!(settings(&t.text).unwrap().len(), 4);
+        assert!(is_whole(&typed("ffmpeg -i a -pass 1 -f null -\nffmpeg -i a -pass 2 b.mp4").unwrap().text)); assert!(typed("ffmpeg -i {input} -crf 2 {output}").unwrap().text.contains("{input}"));
+        for (t, w) in [("-crf 18 out.mp4", "stands alone"), ("libx264", "stands alone"), ("-crf", "no value"), ("", "empty"), ("-vf drawtext=text={nmae}", "{nmae}")] { assert!(check_command(t, "mp4").unwrap_err().contains(w), "{t}"); }
+        let s = |t| settings(t).unwrap(); assert!(copies_picture(&s("-c copy")) && copies_picture(&s("-c:v copy -c:a aac")) && !copies_picture(&s("-c copy -c:v libx264")) && !copies_picture(&s("-c:a copy"))); assert!(keeps_frames(&s("-c:v libx264 -crf 3 -an")) && !keeps_frames(&s("-filter:v fps=12")) && !keeps_frames(&s("-r 12")));
+        assert!(knows_trim("-ss {start} -i {input}") && !knows_trim("-i {input}"));
     }
     #[test] fn a_command_of_its_own() {
         let (t, e) = command("ffmpeg -i \"my file.mov\" -vf \"yadif, hue=s=0\" \\\n  -c:v libx264 'out dir/x.mkv'").unwrap(); assert_eq!((t.as_str(), e.as_str()), ("-i {input} -vf \"yadif, hue=s=0\" -c:v libx264 {output}", "mkv"));

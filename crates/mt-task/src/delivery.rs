@@ -42,7 +42,8 @@ pub enum Codec {
     Hevc { aim: Aim, speed: Speed },
     /// any encoder of our FFmpeg, by its name; everything about it is in the options
     Other { encoder: String, container: Container },
-    /// FFmpeg's program, run as written (`options::expand`): a line for each run
+    /// FFmpeg's program: settings the application puts the files around (`options::settings`), or whole lines run as written
+    /// (`options::expand`), one for each run
     Command { lines: String, extension: String },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +130,10 @@ impl Delivery {
     pub fn container(&self) -> Container { self.holder.unwrap_or(match &self.encode { Codec::Prores { .. } => Container::Mov, Codec::Other { container, .. } => *container, _ => Container::Mp4 }) }
     pub fn extension(&self) -> &str { if let Codec::Command { extension, .. } = &self.encode { extension } else { self.container().extension() } }
     pub fn is_command(&self) -> bool { matches!(self.encode, Codec::Command { .. }) }
+    /// A command that deals with the files itself: no black, no sizes, no colours of ours.
+    pub fn is_whole_command(&self) -> bool { matches!(&self.encode, Codec::Command { lines, .. } if crate::options::is_whole(lines)) }
+    /// What FFmpeg is given to read when the file alone will not do: the same program, its pictures and its sound as they are.
+    pub fn prepared(&self, pixels: &str) -> Delivery { Delivery { encode: Codec::Other { encoder: "rawvideo".into(), container: Container::Mov }, options: format!("-pix_fmt {pixels}"), holder: None, sound_kbps: None, ..self.clone() } }
     /// The pixels the options name, by FFmpeg's word.
     pub fn pixels(&self) -> Option<String> { crate::options::parse(&self.options).ok()?.into_iter().rev().find(|o| o.0 == "pix_fmt").map(|o| o.1) }
     pub fn bits(&self) -> u32 {

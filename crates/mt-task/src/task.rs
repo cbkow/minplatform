@@ -53,6 +53,7 @@ fn new_id() -> String { uuid::Uuid::new_v4().simple().to_string() }
 pub fn lengths(item: &Item, d: &Delivery, own_tail: Pad, rate: Rate, source_frames: i64) -> Result<Lengths, String> {
     let t = item.trim.unwrap_or(Trim { first: 0, end: source_frames });
     if t.first < 0 || t.frames() <= 0 || t.end > source_frames { return Err("The in and out points are not inside this file.".into()) }
+    if let crate::delivery::Codec::Command { lines, .. } = &d.encode && crate::options::is_whole(lines) { return Ok(Lengths { head: 0, program: if crate::options::knows_trim(lines) { t.frames() } else { source_frames }, tail: 0 }) }
     Ok(Lengths { head: item.head.unwrap_or(d.head).frames(rate), program: t.frames(), tail: item.tail.or(d.tail).unwrap_or(own_tail).frames(rate) })
 }
 /// One trim for many files, by frames from the start and from the end of each. A file too short for it is told, not changed.

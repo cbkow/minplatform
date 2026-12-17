@@ -26,7 +26,7 @@ impl Sender {
 }
 
 /// The source's timecode, moved to the output's first frame.
-fn timecode(f: &Facts, first: i64, head: i64) -> Option<String> {
+pub fn timecode(f: &Facts, first: i64, head: i64) -> Option<String> {
     let t = f.timecode.as_deref()?; let r = f.source.rate; let m = qcv_meta::timecode::TimecodeFormatter::new(r.num as i32, r.den as i32, t.contains(';'));
     let at = m.parse(t); if at < 0 { return None }
     let day = if m.is_drop_frame() { m.display_fps() as i64 * 86_400 - (m.display_fps() as i64 / 30 * 2) * 1296 } else { m.display_fps() as i64 * 86_400 };
@@ -35,31 +35,41 @@ fn timecode(f: &Facts, first: i64, head: i64) -> Option<String> {
 
 /// Make it. `progress` is told the frames done and the frames in all. The error is a sentence for the user.
 pub fn run(job: &Job, stop: &AtomicBool, progress: &mut dyn FnMut(i64, i64)) -> Res<Done> {
-    let d = job.delivery; d.check()?; let path = job.item.path.as_str();
-    let facts = input::probe(path)?; if let Codec::Command { lines, .. } = &d.encode { return by_command(job, lines, &facts, stop, progress) } let picked = way::pick(&facts.source, d)?; let rate = facts.source.rate;
+    let d = job.delivery; d.check()?;
+    let facts = input::probe(&job.item.path)?; if let Codec::Command { lines, .. } = &d.encode { return by_command(job, lines, &facts, stop, progress) }
+    std::fs::create_dir_all(&job.folder).map_err(|e| format!("The output folder cannot be made: {e}."))?; let working = Working(job.folder.join(name::working(job.output, d.container().extension())));
+    let m = make(job, d, &facts, To::File(&working.0), stop, progress)?; let rate = facts.source.rate;
+    check(&working.0.to_string_lossy(), &m.picked, m.total, m.tracks, m.total as f64 * rate.frame_seconds())?;
+    let file = named(job, &working.0, (m.picked.width, m.picked.height), rate)?; progress(m.total, m.total);
+    Ok(Done { file, frames: m.total, picked: m.picked, encoder: m.encoder })
+}
+/// Where the program goes: into a file, or on to FFmpeg's program as it is made.
+pub enum To<'a> { File(&'a std::path::Path), Pipe(&'a mut dyn std::io::Write, &'a std::cell::Cell<bool>) }
+pub struct Made { picked: Picked, total: i64, tracks: usize, encoder: String }
+/// Black, the program, black, with the sound: as the delivery `d` has it.
+pub fn make(job: &Job, d: &Delivery, facts: &Facts, to: To, stop: &AtomicBool, progress: &mut dyn FnMut(i64, i64)) -> Res<Made> {
+    let path = job.item.path.as_str(); let picked = way::pick(&facts.source, d)?; let rate = facts.source.rate;
     let lengths = task::lengths(job.item, d, job.own_tail, rate, facts.source.frames)?; let total = lengths.total();
     let trim = job.item.trim.unwrap_or(Trim { first: 0, end: facts.source.frames });
     if matches!(d.color, Color::Preset(_)) && job.color.is_none() { return Err("This delivery's color preset is not here.".into()) }
-    let tags = if picked.way == Way::Card { crate::card::tags(facts.tags, facts.source.rgb, job.color.is_some()) } else { facts.tags };
+    let tags = tags_of(facts, &picked, job.color.is_some());
     if picked.way == Way::Copy && lengths.head + lengths.tail > 0 && matches!(facts.source.scan, way::Scan::TopFirst | way::Scan::BottomFirst) { return Err("This file is interlaced; black cannot be added to it for now.".into()) }
     let container = d.container(); let plan = sound::plan(&facts.tracks, d.sound, job.item.stereo, container);
-    let mut outs = audio::outputs(&plan, &facts, d.sound_kbps)?;
+    let mut outs = audio::outputs(&plan, facts, d.sound_kbps)?;
     let needs = picked.way != Way::Copy || lengths.head + lengths.tail > 0;
     let enc = if needs { Some(video::encoder(d, (picked.width, picked.height), rate, tags, facts.source.alpha)?) } else { None };
     let encoder = enc.as_ref().map_or("none".into(), |e| e.codec.name());
 
-    std::fs::create_dir_all(&job.folder).map_err(|e| format!("The output folder cannot be made: {e}."))?;
-    let ext = container.extension(); let working = Working(job.folder.join(name::working(job.output, ext)));
-    let mut w = Writer::create(&working.0.to_string_lossy(), container.format())?;
-    video::describe(w.stream()?, &facts, path, picked.way, enc.as_ref(), timecode(&facts, trim.first, lengths.head).as_deref())?;
+    let piped = matches!(to, To::Pipe(..)); let mut w = match to { To::File(p) => Writer::create(&p.to_string_lossy(), container.format())?, To::Pipe(w, gone) => Writer::into(w, gone, "nut")? };
+    video::describe(w.stream()?, facts, path, picked.way, enc.as_ref(), timecode(facts, trim.first, lengths.head).as_deref())?;
     for o in &outs { o.describe(w.stream()?)?; }
-    let scale = rate.num.to_string(); let mut options = if matches!(container, Container::Mov | Container::Mp4) { vec![("video_track_timescale", scale.as_str())] } else { vec![] }; if container == Container::Mp4 { options.push(("movflags", "+faststart")); }
+    let scale = rate.num.to_string(); let mut options = if piped { vec![("write_index", "0")] } else if matches!(container, Container::Mov | Container::Mp4) { vec![("video_track_timescale", scale.as_str())] } else { vec![] }; if container == Container::Mp4 && !piped { options.push(("movflags", "+faststart")); }
     w.start(&options)?;
 
     let share = Share { stop, frames: AtomicI64::new(0) }; let hz: Vec<i32> = outs.iter().map(|o| o.rate()).collect(); let frame_base = ff::AVRational { num: rate.den as i32, den: rate.num as i32 };
     let (vt, vr) = crossbeam_channel::bounded(16); let (at, ar) = crossbeam_channel::bounded(16); let sec = rate.frame_seconds();
     std::thread::scope(|s| -> Res<()> {
-        let (facts, picked, share) = (&facts, &picked, &share);
+        let (picked, share) = (&picked, &share);
         let picture = s.spawn(move || video::Work { path, facts, trim, lengths, picked, tags, dither: d.dither, color: job.color }.run(enc, &Sender { to: vt, frame: sec }, share));
         let outs = &mut outs; let sound = s.spawn(move || audio::Work { path, facts, trim, lengths }.run(outs, &Sender { to: at, frame: sec }));
         // the packet that is due next, of the picture or of the sound; each thread fills a queue of its own, so neither waits for the other
@@ -78,22 +88,23 @@ pub fn run(job: &Job, stop: &AtomicBool, progress: &mut dyn FnMut(i64, i64)) -> 
         // the writer's own trouble comes first: the threads only saw it go away
         written?; p?; s
     })?;
-    w.finish()?;
-    check(&working.0.to_string_lossy(), &picked, total, hz.len(), total as f64 * sec)?;
-    let file = named(job, &working.0, (picked.width, picked.height), rate)?; progress(total, total);
-    Ok(Done { file, frames: total, picked, encoder })
+    w.finish()?; Ok(Made { picked, total, tracks: hz.len(), encoder })
 }
+/// The colours of what [`make`] hands on.
+pub fn tags_of(f: &Facts, picked: &Picked, colored: bool) -> input::Tags { if picked.way == Way::Card { crate::card::tags(f.tags, f.source.rgb, colored) } else { f.tags } }
 
 /// The working file gets its name.
 fn named(job: &Job, working: &std::path::Path, (width, height): (u32, u32), rate: mt_task::Rate) -> Res<PathBuf> {
     let stem = std::path::Path::new(&job.item.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     publish::publish(working, &job.folder, &name::fill(&job.delivery.file_name, &name::Values { name: &stem, delivery: &job.delivery.name, width, height, rate, date: job.date }), job.delivery.extension())
 }
-/// The person's own command makes it; its size and its frames are whatever the command says.
+/// FFmpeg's program makes it. Its size is whatever it was told; its frames are counted where nothing it was told changes them.
 fn by_command(job: &Job, lines: &str, facts: &Facts, stop: &AtomicBool, progress: &mut dyn FnMut(i64, i64)) -> Res<Done> {
     let trim = job.item.trim.unwrap_or(Trim { first: 0, end: facts.source.frames }); std::fs::create_dir_all(&job.folder).map_err(|e| format!("The output folder cannot be made: {e}."))?; let working = Working(job.folder.join(name::working(job.output, job.delivery.extension())));
-    crate::command::run(lines, &job.item.path, &working.0, facts, trim, stop, progress)?;
-    let made = input::probe(&working.0.to_string_lossy()).ok(); let size = made.as_ref().map_or((0, 0), |f| (f.source.picture.width, f.source.picture.height)); let frames = made.as_ref().map_or(0, |f| f.source.frames);
+    if mt_task::options::is_whole(lines) { crate::command::run(lines, &job.item.path, &working.0, facts, trim, stop, progress)?; } else { crate::command::around(job, lines, &working.0, facts, trim, stop, progress)?; }
+    let made = input::probe(&working.0.to_string_lossy()).ok();
+    if !mt_task::options::is_whole(lines) && let Some(m) = &made { let w = mt_task::options::settings(lines)?; let want = task::lengths(job.item, job.delivery, job.own_tail, facts.source.rate, facts.source.frames)?.total();
+        if mt_task::options::keeps_frames(&w) && Container::of(job.delivery.extension()).is_some() && m.source.frames != want { return Err(format!("The finished file has {} frames instead of {want}.{}", m.source.frames, if mt_task::options::copies_picture(&w) { " A copy can only be cut where the file has a whole picture." } else { "" })) } } let size = made.as_ref().map_or((0, 0), |f| (f.source.picture.width, f.source.picture.height)); let frames = made.as_ref().map_or(0, |f| f.source.frames);
     let picked = Picked { way: Way::Straight, width: size.0, height: size.1, place: mt_task::shape::Place { x: 0, y: 0, width: size.0, height: size.1 }, to_8_bits: false, not_copied: vec![] }; let file = named(job, &working.0, size, made.as_ref().map_or(facts.source.rate, |f| f.source.rate))?; progress(trim.frames(), trim.frames()); Ok(Done { file, frames, picked, encoder: "ffmpeg".into() })
 }
 
