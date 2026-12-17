@@ -23,6 +23,7 @@ unsafe extern "C" {
     fn oc_config_family(c: *const RawConfig, cs: *const c_char) -> *const c_char;
     fn oc_config_encoding(c: *const RawConfig, cs: *const c_char) -> *const c_char;
     fn oc_chain_build(c: *const RawConfig, input: *const c_char, look: *const c_char, view: *const c_char, scene_lut: *const c_char, ccc_id: *const c_char, lang: c_int, fn_name: *const c_char, err: *mut c_char, n: usize) -> *mut RawChain;
+    fn oc_chain_build_file(path: *const c_char, lang: c_int, err: *mut c_char, n: usize) -> *mut RawChain;
     fn oc_chain_free(c: *mut RawChain);
     fn oc_chain_build_scope(c: *const RawConfig, input: *const c_char, lang: c_int, side: *mut c_int, err: *mut c_char, n: usize) -> *mut RawChain;
     fn oc_chain_build_split(c: *const RawConfig, input: *const c_char, look: *const c_char, view: *const c_char, scene_lut: *const c_char, ccc_id: *const c_char, lang: c_int, pre: *mut *mut RawChain, post: *mut *mut RawChain, err: *mut c_char, n: usize) -> c_int;
@@ -74,7 +75,7 @@ impl Config {
 pub struct Spec { pub input: String, pub look: String, pub view: String, pub scene_lut: String, pub ccc_id: String }
 
 /// One built chain: OCIO's processor, its generated shader and LUTs, the CPU processor (the ground truth).
-pub struct Chain { raw: *mut RawChain, _config: Arc<Config> }
+pub struct Chain { raw: *mut RawChain, _config: Option<Arc<Config>> }
 unsafe impl Send for Chain {}
 impl Drop for Chain { fn drop(&mut self) { unsafe { oc_chain_free(self.raw) } } }
 
@@ -87,7 +88,15 @@ impl Chain {
         let lang = if cfg!(windows) { 1 } else { 0 };
         let raw = unsafe { oc_chain_build(config.raw, cstr(&spec.input).as_ptr(), cstr(&spec.look).as_ptr(), cstr(&spec.view).as_ptr(), cstr(&spec.scene_lut).as_ptr(), cstr(&spec.ccc_id).as_ptr(), lang, c"OCIODisplay".as_ptr(), err.as_mut_ptr() as *mut c_char, err.len()) };
         if raw.is_null() { return Err(CStr::from_bytes_until_nul(&err).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default()) }
-        Ok(Chain { raw, _config: config.clone() })
+        Ok(Chain { raw, _config: Some(config.clone()) })
+    }
+    /// A LUT file by itself, without a config (minTranscode's *LUT*, 2026-12-17): the picture's own numbers in, the LUT's
+    /// numbers out, which are taken for Rec.709 video and handed on as linear light like every chain's.
+    pub fn build_file(path: &str) -> Result<Chain, String> {
+        let mut err = vec![0u8; 4096];
+        let raw = unsafe { oc_chain_build_file(cstr(path).as_ptr(), if cfg!(windows) { 1 } else { 0 }, err.as_mut_ptr() as *mut c_char, err.len()) };
+        if raw.is_null() { return Err(CStr::from_bytes_until_nul(&err).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default()) }
+        Ok(Chain { raw, _config: None })
     }
     /// QCView's split around the Knee: (pre → the interchange role, post → the view, the side).
     pub fn build_split(config: &Arc<Config>, spec: &Spec) -> Result<(Chain, Chain, crate::Side), String> {
@@ -96,14 +105,14 @@ impl Chain {
         let lang = if cfg!(windows) { 1 } else { 0 };
         let side = unsafe { oc_chain_build_split(config.raw, cstr(&spec.input).as_ptr(), cstr(&spec.look).as_ptr(), cstr(&spec.view).as_ptr(), cstr(&spec.scene_lut).as_ptr(), cstr(&spec.ccc_id).as_ptr(), lang, &mut pre, &mut post, err.as_mut_ptr() as *mut c_char, err.len()) };
         if side == 0 { return Err(CStr::from_bytes_until_nul(&err).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default()) }
-        Ok((Chain { raw: pre, _config: config.clone() }, Chain { raw: post, _config: config.clone() }, if side == 1 { crate::Side::Scene } else { crate::Side::Display }))
+        Ok((Chain { raw: pre, _config: Some(config.clone()) }, Chain { raw: post, _config: Some(config.clone()) }, if side == 1 { crate::Side::Scene } else { crate::Side::Display }))
     }
     /// QCView's OCIOScope: the input → the interchange role, and the side (for the matrix to Rec.2020).
     pub fn build_scope(config: &Arc<Config>, input: &str) -> Result<(Chain, crate::Side), String> {
         let mut err = vec![0u8; 4096]; let mut side = 0;
         let raw = unsafe { oc_chain_build_scope(config.raw, cstr(input).as_ptr(), if cfg!(windows) { 1 } else { 0 }, &mut side, err.as_mut_ptr() as *mut c_char, err.len()) };
         if raw.is_null() { return Err(CStr::from_bytes_until_nul(&err).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default()) }
-        Ok((Chain { raw, _config: config.clone() }, if side == 1 { crate::Side::Scene } else { crate::Side::Display }))
+        Ok((Chain { raw, _config: Some(config.clone()) }, if side == 1 { crate::Side::Scene } else { crate::Side::Display }))
     }
     pub fn shader(&self) -> String { s(unsafe { oc_chain_shader(self.raw) }) }
     pub fn num_uniforms(&self) -> u32 { unsafe { oc_chain_num_uniforms(self.raw) } }
@@ -228,6 +237,30 @@ enum Mode {
 /// An SDR view targets 100 nits for the Knee (QCView: `displayIsSdr`); with one linear display the view says it.
 pub fn view_is_sdr(view: &str) -> bool { !view.contains("HDR") }
 
+/// QCView's nearest SDR view for an HDR one (`sdrCaptureDisplayView`, over our one display's views): the Blender name without
+/// its tier, the ACES "SDR 100 nits" sibling keeping the D60 choice, any SDR view of the family, else the first view.
+pub fn sdr_view(views: &[String], src: &str) -> Option<String> {
+    if view_is_sdr(src) { return None }
+    let sdr: Vec<&String> = views.iter().filter(|v| view_is_sdr(v)).collect();
+    let mut base = src.replace(" (No Tonemap)", "");
+    for tier in [" - HDR", " - SDR"] { if let Some(at) = base.find(tier) && at > 0 { base.truncate(at); } }
+    if sdr.iter().any(|v| **v == base) { return Some(base) }
+    let d60 = src.contains("D60");
+    let family = src.split(' ').next().unwrap_or("");
+    let prefix = match src.find("HDR ") { Some(i) if src[i + 4..].split(' ').next().is_some_and(|n| n.parse::<u32>().is_ok()) && src[i..].contains(" nits") => format!("{}SDR 100 nits", &src[..i]), _ => src.to_string() };
+    for pass in 0..2 {
+        let mut fallback = None;
+        for v in &sdr {
+            let m = if pass == 0 { prefix != src && v.starts_with(&prefix) } else { !family.is_empty() && v.starts_with(family) && v.contains("SDR") };
+            if !m { continue }
+            if v.contains("D60") == d60 { return Some((*v).clone()) }
+            fallback.get_or_insert((*v).clone());
+        }
+        if fallback.is_some() { return fallback }
+    }
+    sdr.first().map(|v| (*v).clone()).or_else(|| views.first().cloned())
+}
+
 /// OCIO in the stage-2 slot: the source's R'G'B' in (the input colourspace says what they are), linear Rec.709 out.
 pub struct OcioPass {
     device: wgpu::Device,
@@ -264,6 +297,14 @@ impl OcioPass {
         let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
         log::info!("OCIO {}: '{}' → '{}'{}{} built in {build_ms:.0} ms", version(), spec.input, spec.view, if spec.look.is_empty() { String::new() } else { format!(" + look '{}'", spec.look) }, if matches!(mode, Mode::Split { .. }) { " + Knee (split)" } else { "" });
         Ok(OcioPass { device: device.clone(), sampler, mode, scope, scope_on: false, scope_tex: None, spec, knee, build_ms })
+    }
+    /// A LUT file alone as the pass (`Chain::build_file`).
+    pub fn lut(device: &wgpu::Device, queue: &wgpu::Queue, path: &str) -> Result<OcioPass, String> {
+        let t0 = std::time::Instant::now();
+        if !device.features().contains(wgpu::Features::PASSTHROUGH_SHADERS) { return Err("the device has no passthrough shaders".into()) }
+        let mode = Mode::One(Native::new(device, queue, &Chain::build_file(path)?, "OCIODisplay")?);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("ocio-linear-clamp"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        Ok(OcioPass { device: device.clone(), sampler, mode, scope: None, scope_on: false, scope_tex: None, spec: Spec::default(), knee: crate::Knee::default(), build_ms: t0.elapsed().as_secs_f64() * 1000.0 })
     }
     /// New Knee numbers on a split chain: a buffer write, no rebuild. Turning the Knee on or off needs a new pass (`new`).
     pub fn set_knee(&mut self, k: crate::Knee) -> bool {

@@ -118,7 +118,7 @@ fn whole_prores(b: &[u8]) -> bool {
 }
 
 pub struct Work<'a> { pub path: &'a str, pub facts: &'a Facts, pub trim: Trim, pub lengths: Lengths, pub picked: &'a Picked, /// the output's
-    pub tags: Tags, pub dither: bool, pub color: Option<&'a qcv_color::Chain> }
+    pub tags: Tags, pub dither: bool, pub color: Option<&'a mt_task::task::Look> }
 
 impl Work<'_> {
     /// Every packet of the output's picture, in the order it is written.

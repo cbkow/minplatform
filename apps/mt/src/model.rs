@@ -34,7 +34,7 @@ impl Files {
     pub fn facts(&self, path: &str) -> Option<&Facts> { match self.looks.get(path) { Some(Look::Ready(f)) => Some(f), _ => None } }
     /// The output as it will be: what Result plays.
     pub fn outcome(&self, i: &Item, d: &Delivery, own_tail: Pad) -> Result<Outcome, String> {
-        let facts = self.facts(&i.path).ok_or("")?; let s = &facts.source; let picked = way::pick(s, d)?; let lengths = task::lengths(i, d, own_tail, s.rate, s.frames)?; way::prepares(s, d, &lengths)?; let t = if d.is_whole_command() && lengths.program == s.frames { Trim { first: 0, end: s.frames } } else { trim(i, facts) }; let name = i.path.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+        let facts = self.facts(&i.path).ok_or("")?; let s = &facts.source; let colored = task::colors(i, d); let picked = way::pick_with(s, d, colored)?; let lengths = task::lengths(i, d, own_tail, s.rate, s.frames)?; way::prepares(s, d, &lengths, colored)?; let t = if d.is_whole_command() && lengths.program == s.frames { Trim { first: 0, end: s.frames } } else { trim(i, facts) }; let name = i.path.rsplit(['/', '\\']).next().unwrap_or("").to_string();
         let (w, h) = mt_task::shape::own_size(&s.picture);
         let m = MediaInfo { id: i.id.clone(), name: name.clone(), path: i.path.clone(), kind: ClipMediaKind::Video, rate: s.rate, duration: s.frames, width: w, height: h, has_audio: !facts.tracks.is_empty(), sequence_pattern: String::new(), sequence_start_frame: 1, sequence_end_frame: 1, sequence_exr_layer: String::new(), sequence_missing: vec![] };
         let program = Clip { id: format!("program-{}", i.id), name: m.name.clone(), duration: t.frames(), source_in: t.first, source_out: t.end, source_duration: m.duration, source_rate: m.rate, source_width: w, source_height: h, has_audio: m.has_audio, media_path: m.path, media_item_id: m.id, ..Clip::empty() };
@@ -47,6 +47,7 @@ impl Files {
     /// What the person should know about this file in this delivery, in sentences; `Wrong` = it cannot be made.
     pub fn notes(&self, i: &Item, d: &Delivery, own_tail: Pad) -> Vec<(Tone, String)> {
         let mut v = vec![]; let facts = match self.looks.get(&i.path) { None | Some(Look::Looking) => return v, Some(Look::Failed(e)) => return vec![(Tone::Wrong, e.clone())], Some(Look::Ready(x)) => x };
+        if task::colors(i, d) && let Some(l) = &i.color && l.chain.get("engine").and_then(|v| v.as_str()) == Some("lut") && let Some(p) = l.chain.get("path").and_then(|v| v.as_str()) && !Path::new(p).is_file() { v.push((Tone::Wrong, format!("The LUT is not there any more: {}.", p.rsplit(['/', '\\']).next().unwrap_or(p)))); }
         match self.outcome(i, d, own_tail) {
             Err(e) => v.push((Tone::Wrong, e)),
             Ok(o) => {

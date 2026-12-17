@@ -54,12 +54,12 @@ fn defaults(w: &[String], extension: &str, sounds: &[(bool, u32, usize)], kbps: 
 /// The person's settings, with the file, the trim and the output put around them. FFmpeg reads the file itself; where black, a
 /// size, a colour or a choice of sound is asked for, our engine makes the program and hands it on, frame by frame.
 pub fn around(job: &Job, lines: &str, output: &Path, facts: &Facts, trim: Trim, stop: &AtomicBool, progress: &mut dyn FnMut(i64, i64)) -> Result<(), String> {
-    let d = job.delivery; let l = task::lengths(job.item, d, job.own_tail, facts.source.rate, facts.source.frames)?; let total = l.total(); let made = way::prepares(&facts.source, d, &l)?; let w = own_words(lines, &job.item.path, output)?;
+    let d = job.delivery; let l = task::lengths(job.item, d, job.own_tail, facts.source.rate, facts.source.frames)?; let total = l.total(); let made = way::prepares(&facts.source, d, &l, job::look(job.item, d).is_some())?; let w = own_words(lines, &job.item.path, output)?;
     let _temp = if lines.contains("{temp}") { let t = Temp(temp_of(output)); std::fs::create_dir_all(&t.0).map_err(|e| format!("No room for the settings' own files: {e}."))?; Some(t) } else { None };
     let ready = d.prepared(&pixels(facts)); let mut sounds: Vec<(bool, u32, usize)> = facts.sounds.iter().zip(&facts.tracks).map(|(s, t)| (s.float, s.bits, t.channels.len())).collect(); if made && !matches!(d.sound, SoundChoice::AsIs) { let k = sounds.first().map_or((false, 24), |s| (s.0, s.1.max(24))); sounds = vec![(k.0, k.1, 2)]; } if d.sound == SoundChoice::Silent { sounds.clear(); }
     let mut c = Command::new(program().ok_or("FFmpeg's program was not found beside the application.")?); c.args(["-hide_banner", "-nostats", "-loglevel", "error"]);
     if made {
-        let t = job::tags_of(facts, &way::pick(&facts.source, &ready)?, job.color.is_some());
+        let t = job::tags_of(facts, &way::pick_with(&facts.source, &ready, job::look(job.item, &ready).is_some())?, job::look(job.item, &ready).is_some());
         for (k, v) in [("-color_primaries", t.primaries as i32), ("-color_trc", t.transfer as i32), ("-colorspace", t.matrix as i32), ("-color_range", t.range as i32), ("-chroma_sample_location", t.chroma as i32)] { c.args([k, &v.to_string()]); } c.args(["-f", "nut", "-i", "pipe:0"]);
     } else { c.args(["-nostdin", "-progress", "pipe:1"]); if job.item.trim.is_some() { c.args(["-ss", &seconds(facts, trim.first), "-t", &seconds(facts, trim.frames())]); } c.arg("-i").arg(&job.item.path); }
     c.args(defaults(&w, d.extension(), &sounds, d.sound_kbps, job::timecode(facts, trim.first, l.head))); c.args(&w); if d.sound == SoundChoice::Silent { c.arg("-an"); } c.arg(output); progress(0, total);

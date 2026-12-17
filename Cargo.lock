@@ -3522,6 +3522,7 @@ dependencies = [
  "libc",
  "log",
  "min-ffmpeg",
+ "min-paths",
  "min-present",
  "min-transcode",
  "mt-task",

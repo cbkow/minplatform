@@ -1,11 +1,10 @@
 //! One output, from the first look at the file to its finished name.
 use crate::{audio, av::{Packet, Res, Writer}, input::{self, Facts}, publish, video};
 use ffmpeg_sys_next as ff;
-use mt_task::{delivery::{Aim, Codec, Color, Container, Delivery, Pad}, name, sound, task::{self, Item, Trim}, way::{self, Picked, Way}};
+use mt_task::{delivery::{Aim, Codec, Container, Delivery, Pad}, name, sound, task::{self, Item, Trim}, way::{self, Picked, Way}};
 use std::{path::PathBuf, sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed}};
 
-pub struct Job<'a> { pub item: &'a Item, pub delivery: &'a Delivery, pub own_tail: Pad, /// the delivery's colour preset
-    pub color: Option<&'a qcv_color::Chain>, /// where it goes
+pub struct Job<'a> { pub item: &'a Item, pub delivery: &'a Delivery, pub own_tail: Pad, /// where it goes
     pub folder: PathBuf, /// the output's identity, in its working name
     pub output: &'a str, /// for `{date}`
     pub date: &'a str }
@@ -74,11 +73,10 @@ pub struct Made { picked: Picked, total: i64, tracks: usize, encoder: String, //
     picture: u64 }
 /// Black, the program, black, with the sound: as the delivery `d` has it.
 pub fn make(job: &Job, d: &Delivery, facts: &Facts, to: To, pass: Option<&video::Pass>, stop: &AtomicBool, progress: &mut dyn FnMut(i64, i64)) -> Res<Made> {
-    let path = job.item.path.as_str(); let picked = way::pick(&facts.source, d)?; let rate = facts.source.rate;
+    let path = job.item.path.as_str(); let color = look(job.item, d); let picked = way::pick_with(&facts.source, d, color.is_some())?; let rate = facts.source.rate;
     let lengths = task::lengths(job.item, d, job.own_tail, rate, facts.source.frames)?; let total = lengths.total();
     let trim = job.item.trim.unwrap_or(Trim { first: 0, end: facts.source.frames });
-    if matches!(d.color, Color::Preset(_)) && job.color.is_none() { return Err("This delivery's color preset is not here.".into()) }
-    let tags = tags_of(facts, &picked, job.color.is_some());
+    let tags = tags_of(facts, &picked, color.is_some());
     if picked.way == Way::Copy && lengths.head + lengths.tail > 0 && matches!(facts.source.scan, way::Scan::TopFirst | way::Scan::BottomFirst) { return Err("This file is interlaced; black cannot be added to it for now.".into()) }
     let container = d.container(); let plan = sound::plan(&facts.tracks, d.sound, job.item.stereo, if pass.is_some() { Container::Mp4 } else { container }); let mut bytes = 0u64;
     let mut outs = audio::outputs(&plan, facts, d.sound_kbps)?;
@@ -96,7 +94,7 @@ pub fn make(job: &Job, d: &Delivery, facts: &Facts, to: To, pass: Option<&video:
     let (vt, vr) = crossbeam_channel::bounded(16); let (at, ar) = crossbeam_channel::bounded(16); let sec = rate.frame_seconds();
     std::thread::scope(|s| -> Res<()> {
         let (picked, share) = (&picked, &share);
-        let picture = s.spawn(move || video::Work { path, facts, trim, lengths, picked, tags, dither: d.dither, color: job.color }.run(enc, &Sender { to: vt, frame: sec }, share));
+        let picture = s.spawn(move || video::Work { path, facts, trim, lengths, picked, tags, dither: d.dither, color }.run(enc, &Sender { to: vt, frame: sec }, share));
         let outs = &mut outs; let sound = s.spawn(move || audio::Work { path, facts, trim, lengths }.run(outs, &Sender { to: at, frame: sec }));
         // the packet that is due next, of the picture or of the sound; each thread fills a queue of its own, so neither waits for the other
         let written = (|| -> Res<()> {
@@ -116,6 +114,8 @@ pub fn make(job: &Job, d: &Delivery, facts: &Facts, to: To, pass: Option<&video:
     })?;
     w.finish()?; Ok(Made { picked, total, tracks: hz.len(), encoder, picture: bytes })
 }
+/// The file's color, where this delivery applies it.
+pub fn look<'a>(i: &'a Item, d: &Delivery) -> Option<&'a task::Look> { if task::colors(i, d) { i.color.as_ref() } else { None } }
 /// The colours of what [`make`] hands on.
 pub fn tags_of(f: &Facts, picked: &Picked, colored: bool) -> input::Tags { if picked.way == Way::Card { crate::card::tags(f.tags, f.source.rgb, colored) } else { f.tags } }
 

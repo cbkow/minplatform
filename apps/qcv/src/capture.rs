@@ -34,29 +34,8 @@ fn format(token: &str) -> (&'static str, &'static str, &'static str) {
     match token { "jpeg" => ("jpeg", "jpg", "JPEG"), "tiff" => ("tiff", "tif", "TIFF"), "png16" => ("png16", "png", "PNG"), _ => ("png", "png", "PNG") }
 }
 
-/// QCView's nearest SDR view for an HDR one (`sdrCaptureDisplayView`, over our one display's views): the Blender name without
-/// its tier, the ACES "SDR 100 nits" sibling keeping the D60 choice, any SDR view of the family, else the first view.
-pub fn sdr_view(views: &[String], src: &str) -> Option<String> {
-    if view_is_sdr(src) { return None }
-    let sdr: Vec<&String> = views.iter().filter(|v| view_is_sdr(v)).collect();
-    let mut base = src.replace(" (No Tonemap)", "");
-    for tier in [" - HDR", " - SDR"] { if let Some(at) = base.find(tier) && at > 0 { base.truncate(at); } }
-    if sdr.iter().any(|v| **v == base) { return Some(base) }
-    let d60 = src.contains("D60");
-    let family = src.split(' ').next().unwrap_or("");
-    let prefix = match src.find("HDR ") { Some(i) if src[i + 4..].split(' ').next().is_some_and(|n| n.parse::<u32>().is_ok()) && src[i..].contains(" nits") => format!("{}SDR 100 nits", &src[..i]), _ => src.to_string() };
-    for pass in 0..2 {
-        let mut fallback = None;
-        for v in &sdr {
-            let m = if pass == 0 { prefix != src && v.starts_with(&prefix) } else { !family.is_empty() && v.starts_with(family) && v.contains("SDR") };
-            if !m { continue }
-            if v.contains("D60") == d60 { return Some((*v).clone()) }
-            fallback.get_or_insert((*v).clone());
-        }
-        if fallback.is_some() { return fallback }
-    }
-    sdr.first().map(|v| (*v).clone()).or_else(|| views.first().cloned())
-}
+/// (In `qcv-color` since 2026-12-17: minTranscode makes its files with the same twin.)
+pub use qcv_color::ocio::sdr_view;
 
 /// QCView's `viewerAidsTag`: what the capture's viewer aids (and an OCIO Knee) did, recorded on the note with its frame.
 pub fn viewer_tag(a: min_present::engine::ViewerAids, knee: Option<(f32, f32)>) -> String {

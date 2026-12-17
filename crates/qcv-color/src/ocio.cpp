@@ -218,6 +218,32 @@ OcChain *oc_chain_build_scope(const OcConfig *c, const char *input, int lang, in
     } catch (const std::exception &e) { put(err, errn, e.what()); return nullptr; }
 }
 
+// A LUT file alone (minTranscode's *LUT*): no config, no colourspaces. The file's numbers as they are -> the LUT -> its
+// numbers taken for Rec.709 video (the 2.4 power) -> linear light, 1.0 = 100 nits, as every chain here ends.
+OcChain *oc_chain_build_file(const char *path, int lang, char *err, size_t errn)
+{
+    try {
+        OCIO::ConstConfigRcPtr cfg = OCIO::Config::CreateRaw();
+        OCIO::GroupTransformRcPtr g = OCIO::GroupTransform::Create();
+        OCIO::FileTransformRcPtr ft = OCIO::FileTransform::Create();
+        ft->setSrc(path); ft->setInterpolation(OCIO::INTERP_BEST); ft->setDirection(OCIO::TRANSFORM_DIR_FORWARD);
+        g->appendTransform(ft);
+        OCIO::ExponentTransformRcPtr e = OCIO::ExponentTransform::Create();
+        const double v[4] = { 2.4, 2.4, 2.4, 1.0 };
+        e->setValue(v);
+        g->appendTransform(e);
+        auto *ch = new OcChain;
+        ch->proc = cfg->getProcessor(g);
+        ch->cpu = ch->proc->getDefaultCPUProcessor();
+        ch->desc = OCIO::GpuShaderDesc::CreateShaderDesc();
+        ch->desc->setLanguage(lang == 1 ? OCIO::GPU_LANGUAGE_HLSL_SM_5_0 : OCIO::GPU_LANGUAGE_MSL_2_0);
+        ch->desc->setFunctionName("OCIODisplay"); ch->desc->setResourcePrefix("ocio");
+        ch->proc->getDefaultGPUProcessor()->extractGpuShaderInfo(ch->desc);
+        ch->shader = ch->desc->getShaderText();
+        return ch;
+    } catch (const std::exception &e) { put(err, errn, e.what()); return nullptr; }
+}
+
 void oc_chain_free(OcChain *c) { delete c; }
 const char *oc_chain_shader(const OcChain *c) { return c->shader.c_str(); }
 unsigned oc_chain_num_uniforms(const OcChain *c) { return c->desc->getNumUniforms(); }

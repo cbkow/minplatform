@@ -67,11 +67,6 @@ pub enum Alpha { Keep, /// over black
 #[serde(rename_all = "snake_case")]
 pub enum Size { #[default] Source, Fixed { width: u32, height: u32 } }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Color { #[default] AsIs, /// a colour preset, by its identity
-    Preset(String) }
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Delivery {
     pub format: u32,
@@ -80,7 +75,8 @@ pub struct Delivery {
     pub encode: Codec,
     #[serde(default)] pub size: Size,
     #[serde(default)] pub sound: SoundChoice,
-    #[serde(default)] pub color: Color,
+    /// the file's color is applied (`task::Look`); false: the picture stays as the file has it
+    #[serde(default = "yes", rename = "apply_color")] pub color: bool,
     /// black before the program
     #[serde(default = "no_pad")] pub head: Pad,
     /// black after it; not said = the person's own setting
@@ -105,7 +101,7 @@ fn default_pattern() -> String { name::DEFAULT_PATTERN.into() }
 
 impl Delivery {
     pub fn new(name: &str, encode: Codec) -> Delivery {
-        Delivery { format: FORMAT, id: uuid::Uuid::new_v4().to_string(), name: name.into(), encode, size: Size::Source, sound: SoundChoice::AsIs, color: Color::AsIs, head: Pad::NONE, tail: None, dither: true, holder: None, options: String::new(), alpha: None, sound_kbps: None, file_name: default_pattern(), other: Map::new() }
+        Delivery { format: FORMAT, id: uuid::Uuid::new_v4().to_string(), name: name.into(), encode, size: Size::Source, sound: SoundChoice::AsIs, color: true, head: Pad::NONE, tail: None, dither: true, holder: None, options: String::new(), alpha: None, sound_kbps: None, file_name: default_pattern(), other: Map::new() }
     }
     /// What comes with the application. Their identities never change.
     pub fn built_in() -> Vec<Delivery> {

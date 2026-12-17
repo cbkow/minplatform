@@ -15,6 +15,7 @@ qcv-meta = { path = "../qcv-meta" }
 qcv-color = { path = "../qcv-color" }
 min-ffmpeg = { path = "../min-ffmpeg" }
 min-present = { path = "../min-present" }
+min-paths = { path = "../min-paths" }
 min-transcode = { path = "../min-transcode" }
 wgpu = { workspace = true }
 pollster = { workspace = true }

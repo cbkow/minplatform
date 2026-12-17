@@ -1,6 +1,6 @@
 //! The three ways an output is made, the cheapest that does the job: the program's frames copied, decoded straight into the
 //! encoder, or through the graphics card. When a copy is not possible, the reasons are told.
-use crate::{delivery::{Codec, Color, Delivery, Size}, options, shape::{self, Picture, Place}, sound::SoundChoice, task::Lengths, Rate};
+use crate::{delivery::{Codec, Delivery, Size}, options, shape::{self, Picture, Place}, sound::SoundChoice, task::Lengths, Rate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scan { Progressive, TopFirst, BottomFirst, Unknown }
@@ -26,21 +26,23 @@ pub struct Picked {
 }
 
 /// Does a command's file have to be made ready for it - black, a size, a colour, a choice of sound? The error is a sentence.
-pub fn prepares(s: &Source, d: &Delivery, l: &Lengths) -> Result<bool, String> {
+pub fn prepares(s: &Source, d: &Delivery, l: &Lengths, colored: bool) -> Result<bool, String> {
     let Codec::Command { lines, .. } = &d.encode else { return Ok(false) }; if options::is_whole(lines) { return Ok(false) }
-    if l.head + l.tail == 0 && d.size == Size::Source && d.color == Color::AsIs && matches!(d.sound, SoundChoice::AsIs | SoundChoice::Silent) { return Ok(false) }
+    if l.head + l.tail == 0 && d.size == Size::Source && !colored && matches!(d.sound, SoundChoice::AsIs | SoundChoice::Silent) { return Ok(false) }
     if options::copies_picture(&options::settings(lines)?) { return Err("These settings copy the picture, so black, a size or a color cannot be added to it.".into()) }
-    pick(s, &d.prepared("yuv422p10le")).map(|_| true)
+    pick_with(s, &d.prepared("yuv422p10le"), colored).map(|_| true)
 }
-/// The error is a sentence for the user.
-pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
+/// The picture as the file has it.
+pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> { pick_with(s, d, false) }
+/// `colored`: the file has a color and the delivery applies it (`task::colors`). The error is a sentence for the user.
+pub fn pick_with(s: &Source, d: &Delivery, colored: bool) -> Result<Picked, String> {
     if s.picture.width == 0 || s.picture.height == 0 || s.frames <= 0 { return Err("This file has no picture that can be read.".into()) }
     let own = shape::own_size(&s.picture);
     let (width, height) = match d.size { _ if d.is_whole_command() => own, Size::Source => own, Size::Fixed { width, height } => (width, height) };
     let untouched = s.picture.is_plain() && (width, height) == (s.picture.width, s.picture.height);
     // a size kept, with an odd edge made even: not enlarged, the pixel stays black
     let place = if d.size == Size::Source || d.is_whole_command() { Place { x: 0, y: 0, width, height } } else { shape::fit(&s.picture, width, height) };
-    let colored = d.color != Color::AsIs;
+    let colored = colored && d.color && !d.is_whole_command();
     let flat = s.alpha && !d.keeps_alpha(); let to_8_bits = s.bits > 8 && (d.bits() == 8 || s.alpha && d.is_hevc_alpha()) && !d.is_command();
     let interlaced = matches!(s.scan, Scan::TopFirst | Scan::BottomFirst);
 
@@ -72,8 +74,8 @@ mod tests {
     #[test] fn the_same_prores_is_copied() { let p = pick(&src(), &hq()).unwrap(); assert_eq!((p.way, p.width, p.not_copied.len()), (Way::Copy, 1920, 0)); }
     #[test] fn a_copy_refused_says_why() {
         let p = pick(&Source { fourcc: "apcn".into(), ..src() }, &hq()).unwrap(); assert_eq!((p.way, p.not_copied.len()), (Way::Straight, 1));
-        let d = Delivery { size: Size::Fixed { width: 1080, height: 1920 }, color: Color::Preset("x".into()), ..hq() };
-        let p = pick(&src(), &d).unwrap(); assert_eq!((p.way, p.not_copied.len(), p.place.height), (Way::Card, 2, 608));
+        let d = Delivery { size: Size::Fixed { width: 1080, height: 1920 }, ..hq() };
+        let p = pick_with(&src(), &d, true).unwrap(); assert_eq!((p.way, p.not_copied.len(), p.place.height), (Way::Card, 2, 608));
         // nobody expects an H.264 file to be copied into ProRes
         assert!(pick(&Source { fourcc: "avc1".into(), bits: 8, all_key_frames: false, ..src() }, &hq()).unwrap().not_copied.is_empty());
     }
@@ -95,9 +97,9 @@ mod tests {
     }
     #[test] fn what_a_command_reads() {
         let c = |t: &str| Delivery::new("C", Codec::Command { lines: t.into(), extension: "mp4".into() }); let l = |head| Lengths { head, program: 5, tail: 0 }; let i = Source { scan: Scan::TopFirst, ..src() };
-        assert_eq!(prepares(&src(), &c("-crf 2"), &l(0)), Ok(false)); assert_eq!(prepares(&src(), &c("-crf 2"), &l(3)), Ok(true)); assert_eq!(prepares(&i, &c("-vf yadif"), &l(0)), Ok(false)); assert!(pick(&i, &c("-vf yadif")).is_ok());
-        assert!(prepares(&i, &c("-vf yadif"), &l(3)).unwrap_err().contains("interlaced")); assert!(prepares(&src(), &c("-c copy"), &l(3)).unwrap_err().contains("copy")); assert_eq!(prepares(&src(), &c("-c copy"), &l(0)), Ok(false));
-        assert_eq!(prepares(&src(), &Delivery { size: Size::Fixed { width: 100, height: 100 }, ..c("-crf 2") }, &l(0)), Ok(true)); assert_eq!(prepares(&src(), &c("-i {input} {output}"), &l(0)), Ok(false));
+        assert_eq!(prepares(&src(), &c("-crf 2"), &l(0), false), Ok(false)); assert_eq!(prepares(&src(), &c("-crf 2"), &l(3), false), Ok(true)); assert_eq!(prepares(&i, &c("-vf yadif"), &l(0), false), Ok(false)); assert!(pick(&i, &c("-vf yadif")).is_ok());
+        assert!(prepares(&i, &c("-vf yadif"), &l(3), false).unwrap_err().contains("interlaced")); assert!(prepares(&src(), &c("-c copy"), &l(3), false).unwrap_err().contains("copy")); assert_eq!(prepares(&src(), &c("-c copy"), &l(0), false), Ok(false));
+        assert_eq!(prepares(&src(), &Delivery { size: Size::Fixed { width: 100, height: 100 }, ..c("-crf 2") }, &l(0), false), Ok(true)); assert_eq!(prepares(&src(), &c("-i {input} {output}"), &l(0), false), Ok(false));
     }
     #[test] fn interlaced_and_unsteady_files() {
         let i = Source { scan: Scan::TopFirst, ..src() }; assert_eq!(pick(&i, &hq()).unwrap().way, Way::Copy); assert!(pick(&i, &h264()).unwrap_err().contains("interlaced"));

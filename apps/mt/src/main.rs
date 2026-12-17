@@ -5,7 +5,7 @@ use std::{collections::VecDeque, sync::{mpsc, Arc}, time::{Duration, Instant}};
 use winit31 as winit;
 use winit::{application::ApplicationHandler, data_transfer::TypeHint, event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop, EventLoopProxy}, window::{Window, WindowAttributes, WindowId}};
 
-enum Picked { Files(Vec<String>, Option<String>), Folder(Option<std::path::PathBuf>, String, bool), Presets(Vec<String>), Said(String) }
+enum Picked { Files(Vec<String>, Option<String>), Folder(Option<std::path::PathBuf>, String, bool), Presets(Vec<String>), Lut(String), Said(String) }
 struct Shell { /// a dialog is open, and what comes back from it
     asking: bool, picked: (mpsc::Sender<Picked>, mpsc::Receiver<Picked>), ui: Option<ui::Ui>, /// the batch the last drop was for
     target: Option<String>, /// the queue's folder and the hold on it, until the window has them
@@ -25,11 +25,12 @@ impl Shell {
                 ui::Ask::ChooseFolder { batch, start } => { let f = d.set_title("Where the files go").pick_folder(); std::thread::spawn(move || { let p = pollster::block_on(f).map(|p| p.path().to_path_buf()); let _ = tx.send(Picked::Folder(p, batch, start)); wake.wake_up(); }); }
                 ui::Ask::ImportPreset => { let f = d.set_title("Import Presets").add_filter("Presets", &[shelf::ENDING, "json"]).pick_files(); std::thread::spawn(move || { let p = pollster::block_on(f).unwrap_or_default(); let _ = tx.send(Picked::Presets(p.iter().map(|p| p.path().to_string_lossy().into_owned()).collect())); wake.wake_up(); }); }
                 ui::Ask::ExportPreset { name, text } => { let f = d.set_title("Export Preset").set_file_name(name).save_file(); std::thread::spawn(move || { let r = pollster::block_on(f).map(|p| std::fs::write(p.path(), text)); let _ = tx.send(Picked::Said(match r { Some(Err(e)) => format!("The preset could not be exported: {e}."), _ => String::new() })); wake.wake_up(); }); }
+                ui::Ask::ChooseLut => { let f = d.set_title("Choose a LUT").add_filter("LUT files", &ui::LUTS).pick_file(); std::thread::spawn(move || { let p = pollster::block_on(f).map(|p| p.path().to_string_lossy().into_owned()).unwrap_or_default(); let _ = tx.send(Picked::Lut(p)); wake.wake_up(); }); }
                 ui::Ask::Fullscreen => {}
             }
         }
     }
-    fn take_picked(&mut self) { while let Ok(p) = self.picked.1.try_recv() { self.asking = false; let Some(u) = self.ui.as_mut() else { return }; match p { Picked::Files(f, into) => if !f.is_empty() { u.add_files(f, into); }, Picked::Folder(Some(p), b, start) => u.set_folder(p, &b, start), Picked::Presets(p) => u.import(p), Picked::Said(e) if !e.is_empty() => u.say(&e, min_ui::ToastKind::Negative), _ => {} } } }
+    fn take_picked(&mut self) { while let Ok(p) = self.picked.1.try_recv() { self.asking = false; let Some(u) = self.ui.as_mut() else { return }; match p { Picked::Files(f, into) => if !f.is_empty() { u.add_files(f, into); }, Picked::Folder(Some(p), b, start) => u.set_folder(p, &b, start), Picked::Presets(p) => u.import(p), Picked::Lut(p) => if !p.is_empty() { u.set_color(Some(mt_task::task::Look::lut(&p))); }, Picked::Said(e) if !e.is_empty() => u.say(&e, min_ui::ToastKind::Negative), _ => {} } } }
     fn run_demo(&mut self, el: &dyn ActiveEventLoop) {
         while Instant::now() >= self.demo_at { let Some(l) = self.demo.pop_front() else { return }; if let Some(s) = l.strip_prefix("wait ") { self.demo_at = Instant::now() + Duration::from_secs_f64(s.parse().unwrap_or(0.5)); return } if l == "quit" { self.ui = None; el.exit(); return } if let Some(u) = self.ui.as_mut() { u.demo(&l); } }
     }

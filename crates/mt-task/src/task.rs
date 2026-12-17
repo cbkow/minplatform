@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize};
 pub struct Trim { pub first: i64, pub end: i64 }
 impl Trim { pub fn frames(&self) -> i64 { self.end - self.first } }
 
+/// A file's color: QCView's chain as it keeps one (`engine` = `minColor` or `ocio`), or a LUT alone (`engine` = `lut`,
+/// `path`), under the name people chose it by. What the chain means is `mt-encode`'s affair.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Look { pub name: String, pub chain: serde_json::Map<String, serde_json::Value> }
+impl Look {
+    pub fn lut(path: &str) -> Look { let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string(); let mut chain = serde_json::Map::new(); chain.insert("engine".into(), "lut".into()); chain.insert("path".into(), path.into()); Look { name, chain } }
+}
+/// The file has a color and this delivery applies it. Nothing is ever colored by itself.
+pub fn colors(i: &Item, d: &Delivery) -> bool { d.color && !d.is_whole_command() && i.color.is_some() }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: String, pub path: String,
@@ -20,6 +30,8 @@ pub struct Item {
     #[serde(default)] pub head: Option<Pad>, #[serde(default)] pub tail: Option<Pad>,
     /// the pair chosen by hand when the file does not name its channels
     #[serde(default)] pub stereo: Option<(Channel, Channel)>,
+    /// `None` = as it is
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub color: Option<Look>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -41,6 +53,8 @@ pub struct Task {
     pub folder: String, pub items: Vec<Item>, pub deliveries: Vec<Delivery>, pub outputs: Vec<Output>,
     /// the person's tail when the task was made, used where neither file nor delivery says one
     pub own_tail: Pad,
+    /// the color files get that are added later: the one chosen for the batch as a whole
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub color: Option<Look>,
 }
 
 /// An output's length, in frames of its rate: black, program, black.
@@ -48,7 +62,7 @@ pub struct Task {
 pub struct Lengths { pub head: i64, pub program: i64, pub tail: i64 }
 impl Lengths { pub fn total(&self) -> i64 { self.head + self.program + self.tail } }
 
-impl Item { pub fn new(path: &str) -> Item { Item { id: new_id(), path: path.into(), sub: String::new(), trim: None, head: None, tail: None, stereo: None } } }
+impl Item { pub fn new(path: &str) -> Item { Item { id: new_id(), path: path.into(), sub: String::new(), trim: None, head: None, tail: None, stereo: None, color: None } } }
 fn new_id() -> String { uuid::Uuid::new_v4().simple().to_string() }
 
 /// The file's own black wins, then the delivery's, then (the tail only) the person's.
@@ -65,7 +79,7 @@ pub fn trim_by(from_start: i64, from_end: i64, source_frames: i64) -> Option<Tri
 
 impl Task {
     pub fn new(name: &str, folder: &str, items: Vec<Item>, deliveries: Vec<Delivery>, own_tail: Pad) -> Task {
-        let mut t = Task { format: 1, id: new_id(), name: name.into(), started: false, folder: folder.into(), items, deliveries, outputs: vec![], own_tail }; t.settle(); t
+        let mut t = Task { format: 1, id: new_id(), name: name.into(), started: false, folder: folder.into(), items, deliveries, outputs: vec![], own_tail, color: None }; t.settle(); t
     }
     /// What it is called: its own name, or its files'.
     pub fn title(&self) -> String {
@@ -83,7 +97,13 @@ impl Task {
     pub fn again_for(&mut self, of: impl Fn(&Output) -> bool) { for o in &mut self.outputs { if of(o) { o.state = State::Waiting; } } }
     /// A file is in a batch once. False: it was there.
     pub fn add(&mut self, path: &str) -> bool { self.add_below(path, "") }
-    pub fn add_below(&mut self, path: &str, sub: &str) -> bool { if self.items.iter().any(|i| i.path == path) { return false } self.items.push(Item { sub: sub.into(), ..Item::new(path) }); self.settle(); true }
+    pub fn add_below(&mut self, path: &str, sub: &str) -> bool { if self.items.iter().any(|i| i.path == path) { return false } self.items.push(Item { sub: sub.into(), color: self.color.clone(), ..Item::new(path) }); self.settle(); true }
+    /// A color for these files, or for all of them and those that come later (`None`). What was made with another is made again.
+    pub fn set_color(&mut self, of: Option<&[String]>, look: Option<Look>) {
+        if of.is_none() { self.color = look.clone(); } let mut changed = vec![];
+        for i in self.items.iter_mut().filter(|i| of.is_none_or(|o| o.contains(&i.id))) { if i.color != look { i.color = look.clone(); changed.push(i.id.clone()); } }
+        let apply: Vec<String> = self.deliveries.iter().filter(|d| d.color && !d.is_whole_command()).map(|d| d.id.clone()).collect(); self.again_for(|o| changed.contains(&o.item) && apply.contains(&o.delivery));
+    }
     /// The same files, trims and deliveries as a batch of its own, which waits.
     pub fn another(&self) -> Task { let mut t = Task { id: new_id(), started: false, outputs: vec![], ..self.clone() }; for i in &mut t.items { i.id = new_id(); } t.settle(); t }
     /// Where a file's outputs go.
@@ -130,6 +150,14 @@ mod tests {
     #[test] fn another_batch_of_the_same() {
         let mut t = task(); t.add_below("/d/x/y/c.mov", "x/y"); t.items[0].trim = Some(Trim { first: 1, end: 5 }); for o in &mut t.outputs { o.state = State::Done { file: "x".into(), bytes: 5 }; } t.started = true; let n = t.another(); assert!(n.id != t.id && !n.started && n.items[0].id != t.items[0].id && n.items[0].trim == t.items[0].trim && n.outputs.iter().all(|o| o.state == State::Waiting)); assert_eq!(n.outputs.len(), 9);
         assert_eq!(std::path::Path::new(&t.place_of(&t.items[2])), std::path::Path::new("/out/x/y")); assert_eq!(t.place_of(&t.items[0]), "/out");
+    }
+    #[test] fn a_color_is_the_files_and_a_delivery_may_leave_it() {
+        let mut t = task(); for o in &mut t.outputs { o.state = State::Done { file: "x".into(), bytes: 0 }; } t.deliveries[1].color = false; let look = Look::lut("/luts/show.cube"); assert_eq!(look.name, "show.cube");
+        let a = t.items[0].id.clone(); t.set_color(Some(&[a.clone()]), Some(look.clone())); assert!(colors(&t.items[0], &t.deliveries[0]) && !colors(&t.items[0], &t.deliveries[1]) && !colors(&t.items[1], &t.deliveries[0]));
+        assert_eq!(t.outputs.iter().filter(|o| o.state == State::Waiting).map(|o| (o.item == a, o.delivery == t.deliveries[1].id)).collect::<Vec<_>>(), vec![(true, false), (true, false)], "what leaves the color stays made");
+        // for the batch: every file, and the ones that come
+        t.set_color(None, Some(look.clone())); t.add("/c.mov"); assert!(t.items.iter().all(|i| i.color.as_ref() == Some(&look))); t.set_color(None, None); assert!(t.items.iter().all(|i| i.color.is_none()));
+        assert_eq!(serde_json::from_str::<Task>(&serde_json::to_string(&t).unwrap()).unwrap(), t); let old: Delivery = serde_json::from_str(&serde_json::to_string(&t.deliveries[0]).unwrap().replace("\"apply_color\":true", "\"color\":\"as_is\"")).unwrap(); assert!(old.color, "a preset from before applies it");
     }
     #[test] fn whose_black_wins() {
         let r = Rate::new(25, 1); let mut i = Item::new("a"); let mut d = Delivery::built_in().remove(0); let l = |i: &Item, d: &Delivery| lengths(i, d, Pad::Frames(2), r, 100).unwrap();

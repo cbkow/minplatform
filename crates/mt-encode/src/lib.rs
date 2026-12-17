@@ -7,6 +7,7 @@
 //! The output has a working name until it is whole, has been opened again and its frames counted. Only then does it get its
 //! name, and never over a file that is there.
 pub mod av;
+pub mod color;
 pub mod command;
 pub mod input;
 pub mod job;

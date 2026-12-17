@@ -37,7 +37,7 @@ pub fn run() {
         #[cfg(unix)] unsafe { if libc::getpgrp() == libc::getpid() { libc::kill(0, libc::SIGKILL); } } std::process::exit(0) });
     while let Ok(o) = rx.recv() {
         *busy.lock().unwrap() = Some((o.folder.clone(), o.output.clone(), o.delivery.clone())); let mut last = Instant::now() - Duration::from_secs(1);
-        let job = mt_encode::Job { item: &o.item, delivery: &o.delivery, own_tail: o.own_tail, color: None, folder: o.folder.clone().into(), output: &o.output, date: &o.date };
+        let job = mt_encode::Job { item: &o.item, delivery: &o.delivery, own_tail: o.own_tail, folder: o.folder.clone().into(), output: &o.output, date: &o.date };
         let r = mt_encode::run(&job, &AtomicBool::new(false), &mut |frames, of| if last.elapsed() > Duration::from_millis(200) { last = Instant::now(); tell(&Say::Progress { frames, of }); });
         *busy.lock().unwrap() = None; tell(&match r { Ok(d) => Say::Done { bytes: d.bytes, done: d.file.to_string_lossy().into_owned() }, Err(failed) => Say::Failed { failed } });
     }

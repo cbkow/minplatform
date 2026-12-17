@@ -23,13 +23,14 @@ struct Plane { at: usize, rows: usize, bytes: usize }
 /// The card as this process has it, set up once: the next file finds it ready, its passes and the colour kernel (seconds on Windows) compiled.
 struct Ready { device: wgpu::Device, queue: wgpu::Queue, pipes: std::sync::Arc<std::collections::HashMap<&'static str, wgpu::ComputePipeline>>, most: u32 }
 static READY: std::sync::Mutex<Option<Ready>> = std::sync::Mutex::new(None);
-static CHAIN: std::sync::Mutex<Option<qcv_color::MinColorPass>> = std::sync::Mutex::new(None);
+/// The color pass of the file before, by its look: the next file with the same one finds it compiled.
+static CHAIN: std::sync::Mutex<Option<(String, Box<dyn ColorPass + Send>)>> = std::sync::Mutex::new(None);
 fn ready() -> Res<(wgpu::Device, wgpu::Queue, std::sync::Arc<std::collections::HashMap<&'static str, wgpu::ComputePipeline>>, u32)> {
     let mut r = READY.lock().unwrap_or_else(|e| e.into_inner());
     if r.is_none() {
         let instance = min_present::Presenter::instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|_| "No graphics card was found.")?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("mt-encode"), required_limits: adapter.limits(), ..Default::default() })).map_err(|e| format!("The graphics card did not start: {e}."))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("mt-encode"), required_limits: adapter.limits(), /* OCIO's own shaders and its LUTs */ required_features: adapter.features() & (wgpu::Features::PASSTHROUGH_SHADERS | wgpu::Features::FLOAT32_FILTERABLE), ..Default::default() })).map_err(|e| format!("The graphics card did not start: {e}."))?;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("card"), source: wgpu::ShaderSource::Wgsl(include_str!("card.wgsl").into()) });
         let pipes = ["unpack", "across", "down", "mix3", "join", "split", "pack"].into_iter().map(|n| (n, device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(n), layout: None, module: &module, entry_point: Some(n), compilation_options: Default::default(), cache: None }))).collect();
         let most = device.limits().max_texture_dimension_2d; *r = Some(Ready { device, queue, pipes: std::sync::Arc::new(pipes), most });
@@ -40,7 +41,7 @@ fn ready() -> Res<(wgpu::Device, wgpu::Queue, std::sync::Arc<std::collections::H
 pub struct Card {
     device: wgpu::Device, queue: wgpu::Queue, pipes: std::sync::Arc<std::collections::HashMap<&'static str, wgpu::ComputePipeline>>,
     source: P, rgb: bool, full: bool, alpha_in: bool, matrix: Matrix, turns: u8, parts: Vec<Part>, size: (u32, u32),
-    out: P, out_bits: u32, out_parts: Vec<(u32, u32, Grid, Grid)>, to: Picked, dither: bool, color: Option<qcv_color::MinColorPass>, out_matrix: Matrix, tags: Tags,
+    out: P, out_bits: u32, out_parts: Vec<(u32, u32, Grid, Grid)>, to: Picked, dither: bool, color: Option<(String, Box<dyn ColorPass + Send>)>, out_matrix: Matrix, tags: Tags,
     waiting: VecDeque<Waiting>, steps: Vec<Step>,
 }
 fn tex(v: &wgpu::TextureView) -> wgpu::BindingResource<'_> { wgpu::BindingResource::TextureView(v) }
@@ -86,7 +87,8 @@ fn weights(n: u32, place: impl Fn(u32) -> f64, shrink: f64) -> (Vec<i32>, Vec<f3
 }
 
 pub struct Setup<'a> { pub picture: Picture, pub tags: Tags, pub picked: &'a Picked, /// the encoder's format
-    pub encoder: P, pub dither: bool, pub color: Option<&'a qcv_color::Chain> }
+    pub encoder: P, pub dither: bool, /// the file's color, where the delivery applies it
+    pub color: Option<&'a mt_task::task::Look> }
 
 impl Card {
     pub fn new(source: P, s: &Setup) -> Res<Card> {
@@ -103,7 +105,7 @@ impl Card {
         let out_parts = (0..o.nb_components as usize).map(|i| if i == 1 || i == 2 { (s.picked.width >> o.log2_chroma_w, s.picked.height >> o.log2_chroma_h, ox, oy) } else { (s.picked.width, s.picked.height, FULL, FULL) }).collect();
 
         let (device, queue, pipes, most) = ready()?; if w.max(h).max(s.picked.width).max(s.picked.height) > most { return Err(format!("The graphics card takes pictures up to {most} pixels wide.")) }
-        let color = s.color.map(|c| { let kept = CHAIN.lock().unwrap_or_else(|e| e.into_inner()).take(); match kept { Some(mut p) => { p.set_chain(*c); p } None => qcv_color::MinColorPass::new(&device, &queue, *c) } });
+        let color = match s.color { None => None, Some(l) => { let key = crate::color::key(l); let kept = CHAIN.lock().unwrap_or_else(|e| e.into_inner()).take(); Some(match kept { Some(k) if k.0 == key => k, _ => (key, crate::color::pass(&device, &queue, &crate::color::of(l)?)?) }) } };
         Ok(Card { matrix: min_ffmpeg::yuv_planar::effective_matrix(s.tags.matrix), out_matrix: min_ffmpeg::yuv_planar::effective_matrix(out_tags.matrix), full: if rgb { s.tags.range != ff::AVColorRange::AVCOL_RANGE_MPEG } else { s.tags.range == ff::AVColorRange::AVCOL_RANGE_JPEG },
             device, queue, pipes, source, rgb, alpha_in, turns, parts, size, out, out_bits: o.comp[0].depth as u32, out_parts, to: s.picked.clone(), dither: s.dither, color, tags: out_tags, waiting: VecDeque::new(), steps: vec![] })
     }
@@ -165,7 +167,7 @@ impl Card {
             let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]; let (kr, kb) = kr_kb(self.matrix); let (or, ob) = kr_kb(self.out_matrix);
             let mat = |m: [[f32; 3]; 3], black: bool| { let mut v: Vec<u32> = m.iter().flat_map(|r| [r[0].to_bits(), r[1].to_bits(), r[2].to_bits(), 0]).collect(); v.extend([black as u32, 0, 0, 0]); self.uniform(bytemuck::cast_slice(&v)) };
             let o: Vec<_> = (0..3).map(|_| self.texture(self.size, r32)).collect();
-            if let Some(pass) = chain.as_mut() {
+            if let Some((_, pass)) = chain.as_mut() {
                 let f16 = wgpu::TextureFormat::Rgba16Float; let (a, b) = (self.surface(self.size, f16), self.surface(self.size, f16)); let (av, bv) = (a.create_view(&Default::default()), b.create_view(&Default::default()));
                 let m = mat(if self.rgb { id } else { inverse(kr, kb) }, false); self.go(&mut enc, "join", &[(0, m.as_entire_binding()), (1, tex(&comps[0])), (2, tex(&comps[1])), (3, tex(&comps[2])), (8, tex(&av))], self.size);
                 pass.run(&mut enc, &a, &b);
@@ -207,21 +209,25 @@ impl Card {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ff::{AVChromaLocation as L, AVColorPrimaries as Pr, AVColorRange as R, AVColorSpace as M, AVColorTransferCharacteristic as T};
     use mt_task::{shape, way::Way};
-    const T709: Tags = Tags { primaries: Pr::AVCOL_PRI_BT709, transfer: T::AVCOL_TRC_BT709, matrix: M::AVCOL_SPC_BT709, range: R::AVCOL_RANGE_MPEG, chroma: L::AVCHROMA_LOC_LEFT };
+    pub(crate) const T709: Tags = Tags { primaries: Pr::AVCOL_PRI_BT709, transfer: T::AVCOL_TRC_BT709, matrix: M::AVCOL_SPC_BT709, range: R::AVCOL_RANGE_MPEG, chroma: L::AVCHROMA_LOC_LEFT };
     type Planes = Vec<Vec<u32>>;
     fn dims(p: P, w: u32, h: u32, i: usize) -> (u32, u32) { let d = unsafe { &*ff::av_pix_fmt_desc_get(p) }; let rgb = d.flags & ff::AV_PIX_FMT_FLAG_RGB as u64 != 0; if !rgb && (i == 1 || i == 2) { (w.div_ceil(1 << d.log2_chroma_w), h.div_ceil(1 << d.log2_chroma_h)) } else { (w, h) } }
     /// Through the card; components in FFmpeg's order of meaning (Y Cb Cr A, or R G B A).
-    fn run(from: P, (w, h): (u32, u32), to: P, out: (u32, u32), tags: Tags, turns: u8, dither: bool, color: Option<&qcv_color::Chain>, value: impl Fn(usize, u32, u32) -> u32) -> Planes {
+    fn run(from: P, size: (u32, u32), to: P, out: (u32, u32), tags: Tags, turns: u8, dither: bool, color: Option<&qcv_color::Chain>, value: impl Fn(usize, u32, u32) -> u32) -> Planes {
+        let look = color.map(|c| mt_task::task::Look { name: "test".into(), chain: qcv_color::model::Stored { chain: qcv_color::model::ClipChain::MinColor(*c), preset: String::new() }.to_map() }); run_with(from, size, to, out, tags, turns, dither, look.as_ref(), value)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_with(from: P, (w, h): (u32, u32), to: P, out: (u32, u32), tags: Tags, turns: u8, dither: bool, look: Option<&mt_task::task::Look>, value: impl Fn(usize, u32, u32) -> u32) -> Planes {
         let picture = Picture { width: w, height: h, pixel_aspect: 1.0, turns }; let picked = Picked { way: Way::Card, width: out.0, height: out.1, place: shape::fit(&picture, out.0, out.1), to_8_bits: true, not_copied: vec![] };
         let at = |f: &mut Frame, p: P, i: usize, x: u32, y: u32| unsafe { let c = &(*ff::av_pix_fmt_desc_get(p)).comp[i]; (f.raw().data[c.plane as usize].offset(y as isize * f.raw().linesize[c.plane as usize] as isize + (x * c.step as u32) as isize + c.offset as isize), c.depth, c.shift) };
         let n = |p: P| unsafe { (*ff::av_pix_fmt_desc_get(p)).nb_components as usize };
         let mut f = Frame::picture(from, w as i32, h as i32).unwrap();
         for i in 0..n(from) { let (cw, ch) = dims(from, w, h, i); for y in 0..ch { for x in 0..cw { let (p, depth, shift) = at(&mut f, from, i, x, y); let v = value(i, x, y) << shift; unsafe { if depth > 8 { (p as *mut u16).write_unaligned(v as u16) } else { *p = v as u8 } } } } }
-        let mut c = Card::new(from, &Setup { picture, tags, picked: &picked, encoder: to, dither, color }).unwrap(); let r = c.push(&mut f).unwrap(); assert!(r.is_none()); let mut o = c.pull().unwrap().unwrap(); assert!(c.pull().unwrap().is_none());
+        let mut c = Card::new(from, &Setup { picture, tags, picked: &picked, encoder: to, dither, color: look }).unwrap(); let r = c.push(&mut f).unwrap(); assert!(r.is_none()); let mut o = c.pull().unwrap().unwrap(); assert!(c.pull().unwrap().is_none());
         let to = planar(to); (0..n(to)).map(|i| { let (cw, ch) = dims(to, out.0, out.1, i); let mut v = vec![]; for y in 0..ch { for x in 0..cw { let (p, depth, _) = at(&mut o, to, i, x, y); v.push(unsafe { if depth > 8 { (p as *const u16).read_unaligned() as u32 } else { *p as u32 } }); } } v }).collect()
     }
     fn noise(i: usize, x: u32, y: u32) -> u32 { let mut v = x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ (i as u32).wrapping_mul(83_492_791); v ^= v >> 13; v = v.wrapping_mul(0x5bd1_e995); (v ^ (v >> 15)) & 0xffff }
@@ -288,6 +294,27 @@ mod tests {
             // the chain works in half floats, here as in QCView; on PQ that is up to two steps of ten bits
             assert!(off < 2.1, "{name}: off by {off} of 1023");
         }
+    }
+}
+#[cfg(test)]
+mod ocio {
+    /// An OCIO chain and a LUT alone come out as OCIO's own processor says, taken for Rec.709 video.
+    #[test] fn ocio_and_a_lut_are_ocios() {
+        use super::tests::*; use super::*; use mt_task::task::Look; use qcv_color::ocio;
+        let cube = std::env::temp_dir().join(format!("mt-card-{}.cube", std::process::id())); let n = 9; let mut t = format!("LUT_3D_SIZE {n}\n"); for b in 0..n { for g in 0..n { for r in 0..n { let f = |v: i32| v as f32 / (n - 1) as f32; t += &format!("{:.6} {:.6} {:.6}\n", f(b) * 0.8 + 0.1, f(g).powf(1.3), f(r) * 0.5); } } } std::fs::write(&cube, t).unwrap();
+        let cfg = crate::color::config("ACES_2.0").unwrap(); let view = |v: &str| ocio::Spec { input: "ACEScct".into(), view: v.into(), ..Default::default() };
+        let json = |v: &str| Look { name: v.into(), chain: serde_json::json!({ "engine": "ocio", "config": "ACES_2.0", "input": "ACEScct", "view": v }).as_object().cloned().unwrap() };
+        let sdr = "ACES 2.0 - SDR 100 nits (Rec.709)";
+        // a view for an HDR screen is made at its SDR twin
+        let cases = [(json(sdr), ocio::Chain::build(&cfg, &view(sdr)).unwrap()), (json("ACES 2.0 - HDR 1000 nits (Rec.2020)"), ocio::Chain::build(&cfg, &view(sdr)).unwrap()), (Look::lut(&cube.to_string_lossy()), ocio::Chain::build_file(&cube.to_string_lossy()).unwrap())];
+        for (look, cpu) in cases {
+            let v = |i: usize, x: u32, y: u32| if i == 0 { 120 + (x / 8) * 100 } else { 440 + (y / 8) * 18 + i as u32 * 10 };
+            let o = run_with(P::AV_PIX_FMT_YUV444P10LE, (64, 64), P::AV_PIX_FMT_YUV444P10LE, (64, 64), T709, 0, false, Some(&look), v); let m = inverse(0.2126, 0.0722); let f = forward(0.2126, 0.0722); let mut off = 0f64;
+            for y in 0..64 { for x in 0..64 { let e = [(v(0, x, y) as f32 - 64.0) / 876.0, (v(1, x, y) as f32 - 512.0) / 896.0, (v(2, x, y) as f32 - 512.0) / 896.0]; let dot = |r: &[f32; 3], c: &[f32; 3]| r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
+                let mut px = [dot(&m[0], &e), dot(&m[1], &e), dot(&m[2], &e), 1.0]; cpu.apply_cpu(&mut px); let g = [px[0], px[1], px[2]].map(|v| v.max(0.0).powf(1.0 / 2.4)); for i in 0..3 { let w = (if i == 0 { 64.0 + 876.0 * dot(&f[0], &g) } else { 512.0 + 896.0 * dot(&f[i], &g) }).clamp(4.0, 1019.0); off = off.max((o[i][(y * 64 + x) as usize] as f32 - w).abs() as f64); } } }
+            assert!(off < 2.1, "{}: off by {off} of 1023", look.name);
+        }
+        let _ = std::fs::remove_file(cube);
     }
 }
 #[cfg(test)]
