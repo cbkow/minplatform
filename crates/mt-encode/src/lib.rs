@@ -11,6 +11,7 @@ pub mod input;
 pub mod job;
 pub mod publish;
 mod audio;
+mod card;
 mod video;
 
 pub use input::{probe, Facts};

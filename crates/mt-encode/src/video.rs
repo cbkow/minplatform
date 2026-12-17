@@ -1,5 +1,5 @@
 //! The picture: black, the program's frames, black. The frames are copied as they are, or decoded and encoded.
-use crate::{av::{self, c, ok, Codec, Frame, Packet, Reader, Res}, input::{Facts, Tags}, job::{Sender, Share}};
+use crate::{card::{Card, Setup}, av::{self, c, ok, Codec, Frame, Packet, Reader, Res}, input::{Facts, Tags}, job::{Sender, Share}};
 use ffmpeg_sys_next as ff;
 use mt_task::{delivery::{Codec as Kind, ProRes, Speed}, task::{Lengths, Trim}, way::{Picked, Way}};
 use std::ptr;
@@ -55,7 +55,7 @@ pub fn black(format: P, w: i32, h: i32, t: Tags) -> Res<Frame> { unsafe {
     }
     paint_tags(&mut f, t); Ok(f)
 } }
-fn paint_tags(f: &mut Frame, t: Tags) { let r = f.raw(); r.color_primaries = t.primaries; r.color_trc = t.transfer; r.colorspace = t.matrix; r.color_range = t.range; r.chroma_location = t.chroma; r.sample_aspect_ratio = ff::AVRational { num: 1, den: 1 }; }
+pub fn paint_tags(f: &mut Frame, t: Tags) { let r = f.raw(); r.color_primaries = t.primaries; r.color_trc = t.transfer; r.colorspace = t.matrix; r.color_range = t.range; r.chroma_location = t.chroma; r.sample_aspect_ratio = ff::AVRational { num: 1, den: 1 }; }
 
 /// From the decoder's layout to the encoder's: depth and chroma only, at the same size.
 struct Convert { ctx: *mut ff::SwsContext, from: P, to: P }
@@ -72,7 +72,8 @@ impl Convert {
 }
 impl Drop for Convert { fn drop(&mut self) { unsafe { ff::sws_freeContext(self.ctx) } } }
 
-pub struct Work<'a> { pub path: &'a str, pub facts: &'a Facts, pub trim: Trim, pub lengths: Lengths, pub picked: &'a Picked, pub tags: Tags }
+pub struct Work<'a> { pub path: &'a str, pub facts: &'a Facts, pub trim: Trim, pub lengths: Lengths, pub picked: &'a Picked, /// the output's
+    pub tags: Tags, pub dither: bool, pub color: Option<&'a qcv_color::Chain> }
 
 impl Work<'_> {
     /// Every packet of the output's picture, in the order it is written.
@@ -114,6 +115,7 @@ impl Work<'_> {
         for _ in 0..l.head { put(&mut e, dark.as_mut().unwrap())?; }
         let dec = Codec::decoder(reader.stream(self.facts.video))?;
         let mut conv = Convert { ctx: ptr::null_mut(), from: P::AV_PIX_FMT_NONE, to: e.format };
+        let mut card: Option<Card> = None; let seen = self.facts.source.picture;
         let (mut want, mut ended) = (self.trim.first, false);
         while want < self.trim.end {
             let mut f = Frame::new();
@@ -132,9 +134,15 @@ impl Work<'_> {
                 _ => {}
             }
             let r = f.raw(); let n = self.facts.number(r.best_effort_timestamp); if n < self.trim.first { continue }
-            if n != want || r.decode_error_flags != 0 || r.flags & ff::AV_FRAME_FLAG_CORRUPT as i32 != 0 || (r.width, r.height) != (self.picked.width as i32, self.picked.height as i32) { return Err(self.missing(want)) }
-            paint_tags(&mut f, self.tags); let mut f = conv.run(f, self.tags)?; put(&mut e, &mut f)?; want += 1;
+            if n != want || r.decode_error_flags != 0 || r.flags & ff::AV_FRAME_FLAG_CORRUPT as i32 != 0 || (r.width as u32, r.height as u32) != (seen.width, seen.height) { return Err(self.missing(want)) }
+            want += 1;
+            let f = if self.picked.way == Way::Card {
+                if card.is_none() { let format = unsafe { std::mem::transmute::<i32, P>(f.raw().format) }; card = Some(Card::new(format, &Setup { picture: seen, tags: self.facts.tags, picked: self.picked, encoder: e.format, dither: self.dither && self.picked.to_8_bits, color: self.color })?); }
+                match card.as_mut().unwrap().push(&mut f)? { Some(f) => f, None => continue }
+            } else { paint_tags(&mut f, self.tags); f };
+            put(&mut e, &mut conv.run(f, self.tags)?)?;
         }
+        if let Some(mut c) = card { while let Some(f) = c.pull()? { put(&mut e, &mut conv.run(f, self.tags)?)?; } }
         for _ in 0..l.tail { put(&mut e, dark.as_mut().unwrap())?; }
         e.codec.send(None)?; Self::drain(&mut e, out)
     }

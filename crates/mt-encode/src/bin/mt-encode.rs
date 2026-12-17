@@ -1,8 +1,8 @@
 //! The engine from the command line, for its tests.
 //!   mt-encode probe FILE
-//!   mt-encode make FILE FOLDER DELIVERY [in=N] [out=N] [head=N] [tail=N] [sound=as_is|stereo|mix]
+//!   mt-encode make FILE FOLDER DELIVERY [in=N] [out=N] [head=N] [tail=N] [sound=as_is|stereo|mix] [size=WxH] [color=PRESET] [dither=0]
 //! DELIVERY: a built-in's identity (prores-422hq, h264 ...) or a delivery's JSON file. Frames from 0; `out` is the last one kept.
-use mt_task::{delivery::{Delivery, Pad}, sound::SoundChoice, task::{Item, Trim}};
+use mt_task::{delivery::{Color, Delivery, Pad, Size}, sound::SoundChoice, task::{Item, Trim}};
 fn main() { mt_encode::av::quiet(); if let Err(e) = go() { eprintln!("{e}"); std::process::exit(1) } }
 fn go() -> Result<(), String> {
     let a: Vec<String> = std::env::args().skip(1).collect(); let a: Vec<&str> = a.iter().map(String::as_str).collect();
@@ -10,14 +10,16 @@ fn go() -> Result<(), String> {
         ["probe", file] => { let f = mt_encode::probe(file)?; println!("{:#?}\n{:#?}\n{:#?}\n{:?}", f.source, f.tracks, f.sounds, f.timecode); Ok(()) }
         ["make", file, folder, delivery, ref rest @ ..] => {
             let mut d = match Delivery::built_in().into_iter().find(|d| d.id == format!("builtin-{delivery}")) { Some(d) => d, None => Delivery::from_json(&std::fs::read_to_string(delivery).map_err(|e| format!("{delivery}: {e}"))?)? };
-            let (mut item, mut first, mut end) = (Item::new(file), None, None);
+            let (mut item, mut first, mut end, mut color) = (Item::new(file), None, None, None);
             for r in rest { let (k, v) = r.split_once('=').ok_or(format!("{r}?"))?; let n = v.parse::<i64>(); match k { "in" => first = n.ok(), "out" => end = n.ok().map(|n| n + 1), "head" => item.head = n.ok().map(|n| Pad::Frames(n as u32)), "tail" => item.tail = n.ok().map(|n| Pad::Frames(n as u32)),
+                "size" => { let (w, h) = v.split_once('x').ok_or("size=WxH")?; d.size = Size::Fixed { width: w.parse().map_err(|_| "size")?, height: h.parse().map_err(|_| "size")? } }, "dither" => d.dither = v != "0",
+                "color" => { let p = qcv_color::model::builtins().into_iter().find(|p| p.name == v).ok_or("no such preset")?; if let qcv_color::model::ClipChain::MinColor(c) = p.stored.chain { color = Some(c); } d.color = Color::Preset(v.into()) }
                 "sound" => d.sound = match v { "stereo" => SoundChoice::Stereo, "mix" => SoundChoice::MixDown51, _ => SoundChoice::AsIs }, _ => return Err(format!("{r}?")) } }
             if first.is_some() || end.is_some() { let n = mt_encode::probe(file)?.source.frames; item.trim = Some(Trim { first: first.unwrap_or(0), end: end.unwrap_or(n) }); }
             let t = std::time::Instant::now(); let id = item.id.clone();
-            let r = mt_encode::run(&mt_encode::Job { item: &item, delivery: &d, own_tail: Pad::NONE, folder: folder.into(), output: &id, date: "2026-12-17" }, &std::sync::atomic::AtomicBool::new(false), &mut |_, _| {})?;
+            let r = mt_encode::run(&mt_encode::Job { item: &item, delivery: &d, own_tail: Pad::NONE, color: color.as_ref(), folder: folder.into(), output: &id, date: "2026-12-17" }, &std::sync::atomic::AtomicBool::new(false), &mut |_, _| {})?;
             println!("{}\t{} frames\t{:?}\t{}\t{:.2} s", r.file.display(), r.frames, r.picked.way, r.encoder, t.elapsed().as_secs_f64()); for w in r.picked.not_copied { println!("  not copied: {w}"); } Ok(())
         }
-        _ => Err("mt-encode probe FILE | make FILE FOLDER DELIVERY [in=N] [out=N] [head=N] [tail=N] [sound=as_is|stereo|mix]".into()),
+        _ => Err("mt-encode probe FILE | make FILE FOLDER DELIVERY [in=N] [out=N] [head=N] [tail=N] [sound=as_is|stereo|mix] [size=WxH] [color=PRESET] [dither=0]".into()),
     }
 }

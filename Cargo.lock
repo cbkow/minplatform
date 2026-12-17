@@ -3483,13 +3483,19 @@ dependencies = [
 name = "mt-encode"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "crossbeam-channel",
  "ffmpeg-sys-next",
  "libc",
  "log",
+ "min-ffmpeg",
+ "min-present",
  "mt-task",
+ "pollster",
+ "qcv-color",
  "qcv-meta",
  "serde_json",
+ "wgpu",
  "windows-sys 0.60.2",
 ]
 

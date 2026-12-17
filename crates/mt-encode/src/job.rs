@@ -1,10 +1,11 @@
 //! One output, from the first look at the file to its finished name.
 use crate::{audio, av::{Packet, Res, Writer}, input::{self, Facts}, publish, video};
 use ffmpeg_sys_next as ff;
-use mt_task::{delivery::{Container, Delivery, Pad}, name, sound, task::{self, Item, Trim}, way::{self, Picked, Way}};
+use mt_task::{delivery::{Color, Container, Delivery, Pad}, name, sound, task::{self, Item, Trim}, way::{self, Picked, Way}};
 use std::{path::PathBuf, sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed}};
 
-pub struct Job<'a> { pub item: &'a Item, pub delivery: &'a Delivery, pub own_tail: Pad, /// where it goes
+pub struct Job<'a> { pub item: &'a Item, pub delivery: &'a Delivery, pub own_tail: Pad, /// the delivery's colour preset
+    pub color: Option<&'a qcv_color::Chain>, /// where it goes
     pub folder: PathBuf, /// the output's identity, in its working name
     pub output: &'a str, /// for `{date}`
     pub date: &'a str }
@@ -38,12 +39,13 @@ pub fn run(job: &Job, stop: &AtomicBool, progress: &mut dyn FnMut(i64, i64)) -> 
     let facts = input::probe(path)?; let picked = way::pick(&facts.source, d)?; let rate = facts.source.rate;
     let lengths = task::lengths(job.item, d, job.own_tail, rate, facts.source.frames)?; let total = lengths.total();
     let trim = job.item.trim.unwrap_or(Trim { first: 0, end: facts.source.frames });
-    if picked.way == Way::Card { return Err("This one needs the graphics card, which is not built yet.".into()) }
+    if matches!(d.color, Color::Preset(_)) && job.color.is_none() { return Err("This delivery's color preset is not here.".into()) }
+    let tags = if picked.way == Way::Card { crate::card::tags(facts.tags, facts.source.rgb, job.color.is_some()) } else { facts.tags };
     if picked.way == Way::Copy && lengths.head + lengths.tail > 0 && matches!(facts.source.scan, way::Scan::TopFirst | way::Scan::BottomFirst) { return Err("This file is interlaced; black cannot be added to it for now.".into()) }
     let container = d.encode.container(); let plan = sound::plan(&facts.tracks, d.sound, job.item.stereo, container);
     let mut outs = audio::outputs(&plan, &facts)?;
     let needs = picked.way != Way::Copy || lengths.head + lengths.tail > 0;
-    let enc = if needs { Some(video::encoder(d.encode, &picked, &facts, facts.tags, facts.source.alpha)?) } else { None };
+    let enc = if needs { Some(video::encoder(d.encode, &picked, &facts, tags, facts.source.alpha)?) } else { None };
     let encoder = enc.as_ref().map_or("none".into(), |e| e.codec.name());
 
     std::fs::create_dir_all(&job.folder).map_err(|e| format!("The output folder cannot be made: {e}."))?;
@@ -58,7 +60,7 @@ pub fn run(job: &Job, stop: &AtomicBool, progress: &mut dyn FnMut(i64, i64)) -> 
     let (vt, vr) = crossbeam_channel::bounded(16); let (at, ar) = crossbeam_channel::bounded(16); let sec = rate.frame_seconds();
     std::thread::scope(|s| -> Res<()> {
         let (facts, picked, share) = (&facts, &picked, &share);
-        let picture = s.spawn(move || video::Work { path, facts, trim, lengths, picked, tags: facts.tags }.run(enc, &Sender { to: vt, frame: sec }, share));
+        let picture = s.spawn(move || video::Work { path, facts, trim, lengths, picked, tags, dither: d.dither, color: job.color }.run(enc, &Sender { to: vt, frame: sec }, share));
         let outs = &mut outs; let sound = s.spawn(move || audio::Work { path, facts, trim, lengths }.run(outs, &Sender { to: at, frame: sec }));
         // the packet that is due next, of the picture or of the sound; each thread fills a queue of its own, so neither waits for the other
         let written = (|| -> Res<()> {

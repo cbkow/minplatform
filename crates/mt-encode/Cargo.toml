@@ -12,6 +12,12 @@ description = "The transcoder's engine: one output of one file, frame for frame 
 [dependencies]
 mt-task = { path = "../mt-task" }
 qcv-meta = { path = "../qcv-meta" }
+qcv-color = { path = "../qcv-color" }
+min-ffmpeg = { path = "../min-ffmpeg" }
+min-present = { path = "../min-present" }
+wgpu = { workspace = true }
+pollster = { workspace = true }
+bytemuck = { workspace = true }
 ffmpeg-sys-next = { workspace = true }
 crossbeam-channel = { workspace = true }
 libc = { workspace = true }

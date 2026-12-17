@@ -31,6 +31,9 @@ def sources():
     make('hq2398.mkv', '-i', s('hq2398.mov'), '-map', '0:v', '-map', '0:a', '-c', 'copy'); make('float.mov', *pic('640x360', '24', 3), *noise(3), *KS(3), '-c:a', 'pcm_f32le')
     make('mono8.mov', *pic('640x360', '24', 2), *sum((snd(f'sin({200+100*i}*2*PI*t)*0.5', 2, 'mono') for i in range(8)), []), *sum((['-map', f'{i}'] for i in range(9)), []), *KS(3), '-c:a', 'pcm_s24le')
     make('dnx.mxf', *pic('1920x1080', '24000/1001', 3), *noise(3.003), '-c:v', 'dnxhd', '-profile:v', 'dnxhr_hqx', '-pix_fmt', 'yuv422p10le', *TAG, '-c:a', 'pcm_s24le', '-timecode', '10:00:00:00')
+    make('phone.mp4', '-display_rotation:v:0', '-90', '-i', s('h264_25.mp4'), '-map', '0', '-c', 'copy')
+    make('rgb.mov', *pic('640x360', '24', 2, 'gbrp10le'), '-c:v', 'ffv1', '-pix_fmt', 'gbrp10le'); make('wide_pixels.mov', *pic('720x576', '25', 2), '-vf', 'setsar=64/45', *KS(3))
+    make('alpha.mov', *pic('640x360', '24', 2, 'yuva444p10le'), '-vf', "geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,320),1023,0)'", *KS(4, 'yuva444p10le'))
     if not os.path.exists(s('broken.mov')):
         # one frame's data overwritten in the middle
         b = bytearray(open(s('hq2398.mov'), 'rb').read()); p = [i for i in json.loads(subprocess.run([os.path.join(FF, 'bin', 'ffprobe' + EXE), '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pos,size', '-of', 'json', s('hq2398.mov')], capture_output=True).stdout)['packets']][100]
@@ -97,20 +100,44 @@ def main():
         x = array.array('i', pcm(s('std2997.mov'), 0)); y = array.array('i', pcm(p, 0)); n = len(y) // 2; k = .5 ** .5; big = 2. ** 31
         want = [((x[6*i] + k * x[6*i+2] + k * x[6*i+4]) / big, (x[6*i+1] + k * x[6*i+2] + k * x[6*i+5]) / big) for i in range(n)]; g = .999 / max(max(abs(l), abs(r)) for l, r in want)
         worst = max(max(abs(l * g - y[2*i] / big), abs(r * g - y[2*i+1] / big)) for i, (l, r) in enumerate(want)); say('the right sum, lowered as a whole, never clipped', worst < 3e-7, f'gain {g:.3f}, off by at most {worst:.1e}')
-    r, o, e = mt('make', s('mono8.mov'), OUT, 'prores-422hq', 'sound=stereo'); print('REFUSED IN WORDS'); say('eight tracks without names: asks', r != 0 and 'Pick' in e, e)
-    r, o, e = mt('make', s('broken.mov'), OUT, 'h264', 'in=0', 'out=20'); say('needs the card', r != 0 and 'card' in e, e)
+    LZ = 'flags=lanczos+accurate_rnd+full_chroma_int'; BT = ':in_color_matrix=bt709:out_color_matrix=bt709:out_range=tv'
+    for title, src, d, ref, a, n, h, t, least, extra in (
+            ('CARD: ProRes to H.264, same size', 'hq2398.mov', 'h264', 'null', 12, 40, 0, 2, 36.5, []), ('CARD: the same without dithering', 'hq2398.mov', 'h264', 'null', 12, 40, 0, 2, 36.5, ['dither=0']),
+            ('CARD: 16x9 into 9x16, with black', 'hq2398.mov', 'social-9x16', f'scale=1080:608:{LZ},pad=1080:1920:0:656', 37, 60, 24, 2, 36, []), ('CARD: into 1x1', 'hq2398.mov', 'social-1x1', f'scale=1080:608:{LZ},pad=1080:1080:0:236', 0, 30, 0, 0, 36, []),
+            ('CARD: a small file made larger', 'h264_25.mp4', 'social-16x9', f'scale=1920:1080:{LZ}', 20, 40, 5, 1, 36, []), ('CARD: a phone held upright', 'phone.mp4', 'social-9x16', f'scale=1080:1920:{LZ}', 3, 30, 0, 1, 34, []),
+            ('CARD: wide pixels', 'wide_pixels.mov', 'prores-422hq', f'scale=1024:576:{LZ},setsar=1', 2, 30, 1, 1, 42, []), ('CARD: RGB', 'rgb.mov', 'prores-4444', f'scale={LZ}{BT},format=yuv444p10le', 2, 30, 1, 1, 42, []),
+            ('CARD: ProRes to a smaller ProRes', 'hq2398.mov', 'prores-422hq', f'scale=1280:720:{LZ}', 2, 60, 0, 1, 40, ['size=1280x720']), ('CARD: Rec.709 color preset, which changes next to nothing', 'hq2398.mov', 'prores-422hq', 'null', 5, 30, 0, 1, 36, ['color=Rec.709 video'])):
+        p = make(title, src, d, 'Card', a, a + n - 1, h, t, *extra)
+        if not p: continue
+        near(s(src), p, a, n, h, least, ref); v = video(p); say('frames and tags', int(v['nb_frames']) == h + n + t and v.get('color_space') == 'bt709' and v.get('color_range') == 'tv' and v.get('sample_aspect_ratio', '1:1') == '1:1', f"{v['width']}x{v['height']} {v['pix_fmt']} {v['nb_frames']}")
+        if h or t: say('black is exact', black(p, [i for i in ([0, h - 1] if h else []) + ([h + n, h + n + t - 1] if t else [])]))
+        if 'pad=' in ref: say('the bars are black all through', bars(p, ref))
+        if src in ('hq2398.mov',) and d.startswith('prores'): sound(s(src), p, a, n, h, t, '24000/1001')
+    p = make('CARD: alpha over black', 'alpha.mov', 'h264', 'Card', 0, 20, 0, 0)
+    if p: d = ff('-i', p, '-frames:v', 1, '-vf', 'crop=300:360:340:0,format=gray', '-f', 'rawvideo', '-'); say('the clear half is black', set(d) <= {0, 1}, str(sorted(set(d))))
+    print('REFUSED IN WORDS'); r, o, e = mt('make', s('mono8.mov'), OUT, 'prores-422hq', 'sound=stereo'); say('eight tracks without names: asks', r != 0 and 'Pick' in e, e)
+    r, o, e = mt('make', s('broken.mov'), OUT, 'h264', 'in=90', 'out=110'); say('a damaged frame, on the way to the card', r != 0 and 'Frame 100' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'hevc-10', 'in=90', 'out=110'); say('a damaged frame', r != 0 and 'Frame 100' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'hevc-10', 'in=101', 'out=110'); say('the damage is outside the trim: made', r == 0, e)
     r, o, e = mt('make', s('hq2398.mov'), OUT, 'prores-422hq', 'in=5', 'out=999'); say('a trim outside the file', r != 0 and 'in and out' in e, e)
     left = [f for f in os.listdir(OUT) if f.startswith('.mt-')]; say('no working files left', not left, str(left or ''))
     print(f'\n{fails} wrong' if fails else '\nall good'); sys.exit(bool(fails))
-def near(src, out, a, n, head, least):
+def near(src, out, a, n, head, least, ref='null'):
     # `least` is for the place, not for the quality: 4:2:2 to 4:4:4 and back alone is 45.2 dB here, and prores_ks is below Apple's
     "right frames, in the right place: each is close to its source, and less so to the source's next one"
-    def psnr(shift): return ff_psnr(src, out, a + shift, n - 1, head)
+    def psnr(shift): return ff_psnr(src, out, a + shift, n - 1, head, ref)
     x, y = psnr(0), psnr(1); say('frames in their places, close to the source', x >= least and x > y + 3, f'worst frame {x:.1f} dB; one frame off it would be {y:.1f}')
-def ff_psnr(src, out, a, n, head):
-    f = lambda i, first: f'[{i}:v]settb=1/1000,setpts=N*40,select=between(n\\,{first}\\,{first+n-1}),setpts=N*40,format=yuv422p10le'
+def bars(p, ref):
+    """exact black, but for the eight rows next to the picture: H.264 codes those together with it (FFmpeg's own files have the same)"""
+    w, h, x, y = map(int, ref.split('pad=')[1].split(':')); d = ff('-i', p, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'); size = w * h * 3 // 2
+    for f in range(len(d) // size):
+        k = d[f * size:(f + 1) * size]; luma, color = k[:w * h], k[w * h:]; c = w * h // 4; cw = w // 2; cy = y // 2
+        for pl, width, height, edge, v, n in ((luma, w, h, y, 16, 8), (color[:c], cw, h // 2, cy, 128, 8), (color[c:], cw, h // 2, cy, 128, 8)):
+            far = pl[:(edge - n) * width] + pl[(height - edge + n) * width:]; close = pl[(edge - n) * width:edge * width] + pl[(height - edge) * width:(height - edge + n) * width]
+            if set(far) != {v} or max(abs(q - v) for q in set(close)) > 8: return False
+    return True
+def ff_psnr(src, out, a, n, head, ref='null'):
+    f = lambda i, first: f'[{i}:v]settb=1/1000,setpts=N*40,select=between(n\\,{first}\\,{first+n-1}),setpts=N*40,{ref if i == 0 else "null"},format=yuv422p10le'
     log = ff('-i', src, '-i', out, '-lavfi', f"{f(0, a)}[x];{f(1, head)}[y];[x][y]psnr=stats_file=-", '-f', 'null', '-').decode(); v = [float(l.split('psnr_avg:')[1].split()[0]) for l in log.splitlines() if 'psnr_avg:' in l]; assert len(v) == n, (len(v), n); return min(v)
 def lag(src, out, a, head, rate):
     "compressed sound: where it sits, to the sample"
