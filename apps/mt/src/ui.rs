@@ -1,16 +1,16 @@
 //! The window: one list of batches, each with its files, and beside it what is made of the chosen batch. A file's player opens
 //! over the list when it is asked for, and only then (the owner, 2026-12-17: "Not everything is going to need prep").
 //! Everything is drawn here, from `min-ui`'s parts and QCView's bars; what it means is `model.rs`'s and `queue.rs`'s.
-use crate::{model::{self, Files, Look, Tone}, player::{Play, Shows, Sound, View}, queue::Queue, settings as set};
+use crate::{editor::{Editor, Example, Out}, shelf::{self, Imported, Shelf}, model::{self, Files, Look, Tone}, player::{Play, Shows, Sound, View}, queue::Queue, settings as set};
 use kurbo::{Affine, Rect};
 use min_present::{Output, Presenter};
 use min_theme::tokens as t;
-use min_ui::{checkbox, paint, progress, selection::Mods, ActionButton, Event, Family, Fonts, KeyEvent, NumberField, Picker, Response, ScrollBar, ScrubCmd, ScrubState, Scrubber, Switch, TextButton, Toast, ToastKind, UiLayer, Variant};
+use min_ui::{checkbox, paint, Dialog, Menu, MenuItem, progress, selection::Mods, ActionButton, Event, Family, Fonts, KeyEvent, NumberField, Picker, Response, ScrollBar, ScrubCmd, ScrubState, Scrubber, Switch, TextButton, Toast, ToastKind, UiLayer, Variant};
 use mt_encode::Facts;
-use mt_task::{delivery::{Delivery, Pad}, sound::SoundChoice, task::{Item, State, Task, Trim}, Rate};
+use mt_task::{delivery::{Codec, Delivery, Import, Pad, Size}, sound::SoundChoice, task::{Item, State, Task, Trim}, Rate};
 use qcv_bars::{clip_bar::{BarCmd, ClipBar, Zone}, transport_bar::{Cmd, TransportBar}};
 use qcv_player::{Action, HwDevice, TimecodeFormatter};
-use std::{collections::HashSet, path::{Path, PathBuf}, sync::{mpsc, Arc, Mutex}, time::Instant};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{mpsc, Arc, Mutex}, time::Instant};
 use vello::Scene;
 use winit31::{cursor::{Cursor, CursorIcon}, window::Window};
 
@@ -21,11 +21,18 @@ const CARD: f64 = 70.0; const FILE: f64 = 34.0; const OUT: f64 = 28.0;
 enum Hit { Tick(usize), Show(usize), /// a batch by its place: itself, its triangle, its buttons
     Card(usize), Fold(usize), Start(usize), Stop(usize), Remove(usize), Folder(usize), /// a file of a batch
     File(usize, usize), Unfold(usize, usize), Trim(usize, usize), /// an output of a batch
-    Reveal(usize, usize), Clear }
+    Reveal(usize, usize), Clear, /// the presets: their menu, the editor
+    More, Edit(usize) }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act { New, Import, ShowAll, Edit, Duplicate, Export, Hide, Delete, Nothing }
+/// A question the window waits for.
+#[derive(Clone, Debug)]
+enum Modal { Import(String), Allow { batch: String, preset: String }, Delete(String) }
 /// What the window wants from the shell: things that stop the loop for a moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask { AddFiles, /// for a batch, which starts when it has one
-    ChooseFolder { batch: String, start: bool }, Fullscreen }
+    ChooseFolder { batch: String, start: bool }, Fullscreen, ImportPreset, /// its file's name, and what goes into it
+    ExportPreset { name: String, text: String } }
 fn reveal(file: &str) {
     let r = if cfg!(target_os = "macos") { std::process::Command::new("/usr/bin/open").args(["-R", file]).spawn() } else { std::process::Command::new("explorer").arg(format!("/select,{file}")).spawn() }; if let Err(e) = r { log::warn!("{e}"); }
 }
@@ -34,7 +41,10 @@ fn name_of(path: &str) -> &str { path.rsplit(['/', '\\']).next().unwrap_or(path)
 pub struct Ui {
     pub window: Arc<Box<dyn Window>>, pub presenter: Presenter, layer: UiLayer, fonts: Fonts, hw: Option<HwDevice>, pub line: Queue, files: Files, pub settings: min_settings::Settings,
     /// every delivery there is, as it is when it is not in a batch
-    shelf: Vec<Delivery>, /// the chosen batch, its chosen files, and the one whose player is open
+    shelf: Shelf, /// changed beside a batch that does not make them, by batch and preset
+    aside: HashMap<(String, String), Delivery>, editor: Option<Editor>, menu: Menu, acts: Vec<Act>, modal: Option<(Modal, Dialog)>, /// presets that were dropped, one question at a time
+    arriving: Vec<String>, /// the list of presets moves to the one shown
+    find: bool, rows: ScrollBar, rows_at: Rect, wake: Arc<dyn Fn() + Send + Sync>, /// the chosen batch, its chosen files, and the one whose player is open
     batch: Option<String>, chosen: Vec<String>, open: Option<String>, view: View, shown: usize, play: Option<Play>, trouble: Option<String>,
     read: mpsc::Sender<String>, looked: mpsc::Receiver<(String, Result<Facts, String>)>,
     add: TextButton, back: ActionButton, prev: ActionButton, next: ActionButton, views: [ActionButton; 2], same: TextButton, choose: TextButton, bar: TransportBar, clips: ClipBar, scrub: Scrubber,
@@ -44,7 +54,7 @@ pub struct Ui {
 }
 
 fn label(icon: &'static str, text: &str, tip: &str) -> ActionButton { let mut b = ActionButton::new(icon, tip).size_s(); b.label = Some(text.into()); b.corners = min_ui::Corners::all(t::CORNER_RADIUS_MEDIUM_SIZE_SMALL as f64); b }
-const SOUNDS: [(SoundChoice, &str); 4] = [(SoundChoice::AsIs, "As it is"), (SoundChoice::Stereo, "Stereo from the file"), (SoundChoice::MixDown51, "Mix 5.1 to stereo"), (SoundChoice::Silent, "None")];
+pub const SOUNDS: [(SoundChoice, &str); 4] = [(SoundChoice::AsIs, "As it is"), (SoundChoice::Stereo, "Stereo from the file"), (SoundChoice::MixDown51, "Mix 5.1 to stereo"), (SoundChoice::Silent, "None")];
 
 impl Ui {
     pub fn new(window: Arc<Box<dyn Window>>, line: Queue, wake: Arc<dyn Fn() + Send + Sync>) -> Option<Ui> {
@@ -57,12 +67,12 @@ impl Ui {
         // four files are read at a time, however many are dropped
         let (read, ask) = mpsc::channel::<String>(); let (tell, looked) = mpsc::channel(); let ask = Arc::new(Mutex::new(ask));
         for _ in 0..4 { let (ask, tell, wake) = (ask.clone(), tell.clone(), wake.clone()); std::thread::spawn(move || loop { let p = ask.lock().unwrap().recv(); let Ok(p) = p else { return }; let r = mt_encode::probe(&p); if tell.send((p, r)).is_err() { return } wake(); }); }
-        let mut me = Ui { window, presenter, layer, fonts: Fonts::new(), hw: HwDevice::platform(dev), line, files: Files::default(), settings: set::open(), shelf: Delivery::built_in(), batch: None, chosen: vec![], open: None, view: View::Source, shown: 0, play: None, trouble: None, read, looked,
+        let mut me = Ui { window, presenter, layer, fonts: Fonts::new(), hw: HwDevice::platform(dev), line, files: Files::default(), settings: set::open(), shelf: Shelf::open(set::folder().map(|d| d.join("presets"))), aside: HashMap::new(), editor: None, menu: Menu::new(), acts: vec![], modal: None, arriving: vec![], find: false, rows: ScrollBar::default(), rows_at: Rect::ZERO, wake, batch: None, chosen: vec![], open: None, view: View::Source, shown: 0, play: None, trouble: None, read, looked,
             add: TextButton::new("Add Files\u{2026}", Variant::Secondary).size_s(), back: label("arrow-left", "Back", "Back to the list (Esc)"), prev: ActionButton::new("caret-left", "The file before").size_s(), next: ActionButton::new("caret-right", "The file after").size_s(),
             views: [label("", "Source", "The whole file, with its in and out points (Tab)"), label("", "Result", "What will be made, black included (Tab)")], same: TextButton::new("", Variant::Secondary).size_s(), choose: TextButton::new("Choose\u{2026}", Variant::Secondary).size_s(), bar: TransportBar::for_trimming(), clips: ClipBar::new(), scrub: Scrubber::new(),
             sound: Picker::new(SOUNDS.iter().map(|s| s.1.to_string()).collect(), 0), head: NumberField::new(0, 0, 14_400, 1), tail: NumberField::new(0, 0, 14_400, 1), dither: Switch::new(true), toast: Toast::new(), hits: vec![], hover: None, list: ScrollBar::default(), folded: HashSet::new(), unfolded: HashSet::new(), last_click: None,
             area: Rect::ZERO, viewport: Rect::ZERO, mods: Mods::default(), alt: false, pointer: (0.0, 0.0), cursor: CursorIcon::Default, fullscreen: false, drop: None, aim: None, dirty: true, drawn: (-1, false), asks: vec![] };
-        let paths: Vec<String> = me.line.tasks.iter().flat_map(|t| t.items.iter().map(|i| i.path.clone())).collect(); for p in paths { me.look_at(&p); } me.batch = me.line.tasks.first().map(|t| t.id.clone()); Some(me)
+        let paths: Vec<String> = me.line.tasks.iter().flat_map(|t| t.items.iter().map(|i| i.path.clone())).collect(); for p in paths { me.look_at(&p); } me.batch = me.line.tasks.first().map(|t| t.id.clone()); me.settle_shelf(); Some(me)
     }
     fn scale(&self) -> f64 { self.window.scale_factor() }
     pub fn resize(&mut self, w: u32, h: u32) { if w == 0 || h == 0 { return } self.presenter.resize(w, h); self.presenter.engine.set_ui_scale(self.window.scale_factor() as f32); self.layer.resize(&self.presenter.engine.device, w, h); self.presenter.engine.set_overlay(Some(self.layer.view())); self.dirty = true; }
@@ -76,11 +86,12 @@ impl Ui {
     fn locked(&self) -> bool { self.task().is_some_and(|t| t.started) }
     /// Files for a batch, or a new one, which takes the deliveries and the folder used last.
     pub fn add_files(&mut self, paths: Vec<String>, into: Option<String>) {
+        let (presets, paths): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| p.to_lowercase().ends_with(&format!(".{}", shelf::ENDING))); if !presets.is_empty() { self.import_files(&presets); if paths.is_empty() { return } }
         let (v, name) = model::videos(&paths); if v.is_empty() { return self.say("There are no video files in that.", ToastKind::Notice) } for p in &v { self.look_at(p); }
         match into.and_then(|b| self.line.place(&b)) {
             Some(i) => { let files = &self.files; self.line.edit(i, |t| { for p in &v { t.add(p); } files.plan(t); }); self.batch = Some(self.line.tasks[i].id.clone()); }
             None => {
-                let last: Vec<Delivery> = serde_json::from_str(&self.settings.string(set::LAST)).ok().filter(|v: &Vec<Delivery>| !v.is_empty()).unwrap_or_else(|| self.shelf.iter().filter(|d| ["builtin-prores-422hq", "builtin-h264"].contains(&d.id.as_str())).cloned().collect());
+                let last: Vec<Delivery> = serde_json::from_str(&self.settings.string(set::LAST)).ok().filter(|v: &Vec<Delivery>| !v.is_empty()).unwrap_or_else(|| self.shelf.list.iter().filter(|d| ["builtin-prores-422hq", "builtin-h264"].contains(&d.id.as_str())).cloned().collect());
                 let mut t = Task::new(&name, &self.settings.string(set::FOLDER), vec![], last, Pad::Frames(self.settings.int(set::OWN_TAIL).max(0) as u32)); for p in &v { t.add(p); } self.files.plan(&mut t); self.batch = Some(t.id.clone()); self.chosen.clear(); self.line.add(t); self.close(); self.list.offset = f64::MAX;
             }
         }
@@ -95,6 +106,7 @@ impl Ui {
     fn choose_batch(&mut self, i: usize) { let id = self.line.tasks[i].id.clone(); if self.batch.as_ref() != Some(&id) { self.blur(); self.batch = Some(id); self.chosen.clear(); } self.dirty = true; }
     fn start(&mut self, i: usize) {
         self.choose_batch(i); self.blur(); let t = &self.line.tasks[i]; if t.deliveries.is_empty() { return self.say("Tick what is to be made of these files first.", ToastKind::Notice) }
+        if let Some(d) = t.deliveries.iter().find(|d| self.shelf.is_held(d)).cloned() { let b = t.id.clone(); return self.ask_to_allow(b, &d) }
         if t.folder.is_empty() { self.asks.push(Ask::ChooseFolder { batch: t.id.clone(), start: true }); return }
         self.settings.set_str(set::LAST, &serde_json::to_string(&t.deliveries).expect("plain data")); self.settings.set_str(set::FOLDER, &t.folder.clone()); let _ = self.settings.save_if_dirty();
         let files = &self.files; self.line.edit(i, |t| files.plan(t)); self.line.start_batch(i); self.dirty = true;
@@ -154,20 +166,63 @@ impl Ui {
     pub fn set_view(&mut self, v: View) { if self.view != v { self.view = v; self.dirty = true; } }
 
     // ---- the deliveries ------------------------------------------------------------------------------------------------
-    fn is_on(&self, k: usize) -> bool { self.task().is_some_and(|t| t.delivery(&self.shelf[k].id).is_some()) }
+    fn is_on(&self, k: usize) -> bool { self.task().is_some_and(|t| t.delivery(&self.shelf.list[k].id).is_some()) }
     /// A delivery as the chosen batch has it, else as it is on the shelf.
-    fn delivery(&self, k: usize) -> Delivery { self.task().and_then(|t| t.delivery(&self.shelf[k].id)).unwrap_or(&self.shelf[k]).clone() }
+    fn delivery(&self, k: usize) -> Delivery { let d = &self.shelf.list[k]; self.task().and_then(|t| t.delivery(&d.id).or_else(|| self.aside.get(&(t.id.clone(), d.id.clone())))).unwrap_or(d).clone() }
+    /// The presets a person sees for the chosen batch, by their places.
+    fn seen(&self) -> Vec<usize> { (0..self.shelf.list.len()).filter(|&k| self.shelf.is_listed(&self.shelf.list[k].id) || self.is_on(k)).collect() }
+    fn settle_shelf(&mut self) { let id = self.shelf.list.get(self.shown).map(|d| d.id.clone()); self.shelf.settle(&self.line.tasks); self.shown = id.and_then(|i| self.shelf.place(&i)).unwrap_or(0); let seen = self.seen(); if !seen.contains(&self.shown) { self.shown = seen.first().copied().unwrap_or(0); } }
+    fn told(&mut self, r: Result<(), String>) { if let Err(e) = r { self.say(&e, ToastKind::Negative); } }
+    fn edit(&mut self, k: usize) { self.show_delivery(k); let d = self.delivery(k); let own = self.task().map_or(Pad::NONE, |t| t.own_tail); self.editor = Some(Editor::new(&d, self.shelf.is_own(&d.id), self.shelf.is_held(&d), self.rate().unwrap_or(Rate::new(24, 1)), own, self.wake.clone())); }
+    /// What the editor holds becomes a preset, and the chosen batch's, if it made the one that was edited.
+    fn save_preset(&mut self, new: bool) {
+        let Some(e) = &self.editor else { return }; let (from, d) = (e.from.id.clone(), match e.draft() { Ok(d) => d, Err(w) => return self.say(&w, ToastKind::Negative) });
+        let d = match if new { self.shelf.another(&d, &d.name) } else { self.shelf.put(&d).map(|_| d) } { Ok(d) => d, Err(w) => return self.say(&w, ToastKind::Negative) }; self.editor = None; self.aside.retain(|k, _| k.1 != d.id);
+        // the next batch takes those used last: as they are now
+        if !new { let mut l: Vec<Delivery> = serde_json::from_str(&self.settings.string(set::LAST)).unwrap_or_default(); if let Some(x) = l.iter_mut().find(|x| x.id == d.id) { *x = d.clone(); self.settings.set_str(set::LAST, &serde_json::to_string(&l).expect("plain data")); let _ = self.settings.save_if_dirty(); } }
+        if let Some(i) = self.at() && self.line.tasks[i].delivery(&from).is_some() { if self.locked() { self.say("Saved. The batch that is running keeps the settings it has.", ToastKind::Positive); } else { let files = &self.files; let n = d.clone(); self.line.edit(i, |t| { if new { if let Some(x) = t.deliveries.iter_mut().find(|x| x.id == from) { *x = n; } t.settle(); } else { t.set_delivery(n); } files.plan(t); }); } }
+        if let Some(k) = self.shelf.place(&d.id) { self.shown = k; self.find = true; } self.settle_shelf(); self.dirty = true;
+    }
+    fn import_files(&mut self, paths: &[String]) { for p in paths { match std::fs::read_to_string(p) { Ok(t) => self.arriving.push(t), Err(e) => self.say(&format!("{}: {e}", name_of(p)), ToastKind::Negative) } } self.take_in(None); }
+    /// The next preset that arrived.
+    fn take_in(&mut self, mut answer: Option<Import>) {
+        while !self.arriving.is_empty() && self.modal.is_none() { let t = self.arriving.remove(0); match self.shelf.import(&t, answer.take()) {
+            Ok(Imported::Took(id)) => { if let Some(k) = self.shelf.place(&id) { self.shown = k; self.find = true; let d = self.shelf.list[k].clone(); self.say(&if self.shelf.is_held(&d) { format!("\u{201c}{}\u{201d} was added. You will be asked before it runs FFmpeg.", d.name) } else { format!("\u{201c}{}\u{201d} was added.", d.name) }, ToastKind::Positive); } }
+            Ok(Imported::Ask(d)) => { self.modal = Some((Modal::Import(t), Dialog::new(&format!("\u{201c}{}\u{201d} is here already", d.name), "It has other settings than the one that was sent.", vec![("Cancel", Variant::Secondary), ("Keep Both", Variant::Secondary), ("Replace", Variant::Primary)]))); }
+            Err(e) => self.say(&e, ToastKind::Negative) } } if let Some((_, d)) = self.modal.as_mut() { d.show(); } self.dirty = true;
+    }
+    fn ask_to_allow(&mut self, batch: String, d: &Delivery) {
+        let Codec::Command { lines, extension } = &d.encode else { return }; let cut: String = lines.chars().take(900).collect(); let more = if cut.len() < lines.len() { "\u{2026}\n\nThere is more of it: read all of it with Edit." } else { "" };
+        let mut q = Dialog::new(&format!("Allow \u{201c}{}\u{201d} to run FFmpeg?", d.name), &format!("Somebody else wrote this preset. Its settings can name other files on this computer, to read or to write over.\n\n{cut}{more}\n\nFile type: {extension}"), vec![("Don\u{2019}t Allow", Variant::Secondary), ("Allow", Variant::Primary)]); q.show(); self.modal = Some((Modal::Allow { batch, preset: d.id.clone() }, q)); self.dirty = true;
+    }
+    fn answered(&mut self, button: usize) {
+        let Some((m, _)) = self.modal.take() else { return }; self.dirty = true;
+        match (m, button) { (Modal::Import(t), 1) => { self.arriving.insert(0, t); self.take_in(Some(Import::KeepBoth)); } (Modal::Import(t), 2) => { self.arriving.insert(0, t); self.take_in(Some(Import::Replace)); } (Modal::Import(_), _) => self.take_in(None),
+            (Modal::Allow { batch, preset }, 1) => { let r = self.shelf.allow(&preset); self.told(r); if let Some(i) = self.line.place(&batch) { self.start(i); } } (Modal::Delete(id), 1) => { let r = self.shelf.delete(&id); self.told(r); self.settle_shelf(); } _ => {} }
+    }
+    fn open_menu(&mut self, items: Vec<(Act, &str)>, x: f64, y: f64) { let z = self.window.surface_size(); let s = self.scale(); self.acts = items.iter().map(|i| i.0).collect(); self.menu.open_at(items.iter().map(|i| MenuItem::action(i.1, true)).collect(), &mut self.fonts, x, y, Rect::new(0.0, 0.0, z.width as f64, z.height as f64), s); self.dirty = true; }
+    fn preset_act(&mut self, a: Act) {
+        let k = self.shown; let Some(d) = self.shelf.list.get(k).map(|_| self.delivery(k)) else { return };
+        match a {
+            Act::New => { let d = Delivery { id: "builtin-new".into(), name: self.shelf.free_name("New Preset"), ..self.shelf.list.iter().find(|d| d.id == "builtin-h264").cloned().expect("it comes with the application") }; self.blur(); let own = self.task().map_or(Pad::NONE, |t| t.own_tail); self.editor = Some(Editor::new(&d, false, false, self.rate().unwrap_or(Rate::new(24, 1)), own, self.wake.clone())); }
+            Act::Import => self.asks.push(Ask::ImportPreset), Act::ShowAll => { let r = self.shelf.show_all(); self.told(r); } Act::Edit => self.edit(k), Act::Duplicate => match self.shelf.another(&d, &d.name) { Ok(n) => { if let Some(k) = self.shelf.place(&n.id) { self.edit(k); } } Err(e) => self.say(&e, ToastKind::Negative) },
+            Act::Export => self.asks.push(Ask::ExportPreset { name: format!("{}.{}", mt_task::name::clean(&d.name), shelf::ENDING), text: d.to_json() }), Act::Hide => { let r = self.shelf.hide(&d.id); self.told(r); self.settle_shelf(); }
+            Act::Delete => { let mut q = Dialog::new(&format!("Delete \u{201c}{}\u{201d}?", d.name), "Batches that use it keep their copy of it.", vec![("Cancel", Variant::Secondary), ("Delete", Variant::Negative)]); q.show(); self.modal = Some((Modal::Delete(d.id), q)); } Act::Nothing => {}
+        }
+        self.dirty = true;
+    }
+    pub fn import(&mut self, paths: Vec<String>) { self.import_files(&paths); }
     fn tick(&mut self, k: usize) {
-        let Some(i) = self.at() else { return }; if self.locked() { return self.say("This batch is running. Stop it to change what is made.", ToastKind::Notice) } let (d, on) = (self.delivery(k), self.is_on(k)); self.shelf[k] = d.clone(); let order: Vec<String> = self.shelf.iter().map(|d| d.id.clone()).collect(); let files = &self.files;
+        let Some(i) = self.at() else { return }; if self.locked() { return self.say("This batch is running. Stop it to change what is made.", ToastKind::Notice) } let (d, on) = (self.delivery(k), self.is_on(k)); let key = (self.line.tasks[i].id.clone(), d.id.clone()); if on { self.aside.insert(key, d.clone()); } else { self.aside.remove(&key); } let order: Vec<String> = self.shelf.list.iter().map(|d| d.id.clone()).collect(); let files = &self.files;
         self.line.edit(i, |t| { if on { t.deliveries.retain(|x| x.id != d.id); } else { t.deliveries.push(d); t.deliveries.sort_by_key(|x| order.iter().position(|o| *o == x.id)); } t.settle(); files.plan(t); }); self.dirty = true;
     }
-    fn change(&mut self, f: impl FnOnce(&mut Delivery)) { let mut d = self.delivery(self.shown); f(&mut d); if self.is_on(self.shown) { let i = self.at().expect("a batch is chosen"); let files = &self.files; self.line.edit(i, |t| { t.set_delivery(d); files.plan(t); }); } else { self.shelf[self.shown] = d; } self.dirty = true; }
+    fn change(&mut self, f: impl FnOnce(&mut Delivery)) { let mut d = self.delivery(self.shown); f(&mut d); if self.is_on(self.shown) { let i = self.at().expect("a batch is chosen"); let files = &self.files; self.line.edit(i, |t| { t.set_delivery(d); files.plan(t); }); } else if let Some(b) = self.batch.clone() { self.aside.insert((b, d.id.clone()), d); } self.dirty = true; }
     fn show_delivery(&mut self, k: usize) { self.blur(); self.shown = k; self.sync_fields(); self.dirty = true; }
     fn rate(&self) -> Option<Rate> { let t = self.task()?; let i = self.item().or(t.items.first())?; self.files.facts(&i.path).map(|f| f.source.rate) }
     /// The settings of the delivery shown, into their controls.
     fn sync_fields(&mut self) {
         let d = self.delivery(self.shown); let r = self.rate().unwrap_or(Rate::new(24, 1)); let own = self.task().map_or(Pad::NONE, |t| t.own_tail); self.sound.selected = SOUNDS.iter().position(|s| s.0 == d.sound).unwrap_or(0);
-        self.head.set(d.head.frames(r)); self.tail.set(d.tail.unwrap_or(own).frames(r)); if self.dither.on != d.dither { self.dither = Switch::new(d.dither); } let free = !self.locked(); self.sound.enabled = free; self.head.enabled = free; self.tail.enabled = free;
+        self.head.set(d.head.frames(r)); self.tail.set(d.tail.unwrap_or(own).frames(r)); if self.dither.on != d.dither { self.dither = Switch::new(d.dither); } let free = !self.locked() && !d.is_whole_command(); self.sound.enabled = free; self.head.enabled = free; self.tail.enabled = free;
     }
     fn set_black(&mut self, head: Option<i64>, tail: Option<i64>) { self.change(|d| { if let Some(n) = head { d.head = Pad::Frames(n as u32); } if let Some(n) = tail { d.tail = Some(Pad::Frames(n as u32)); } }); }
     fn blur(&mut self) { let (a, b) = (self.head.blur(), self.tail.blur()); if a.is_some() || b.is_some() { self.set_black(a, b); } }
@@ -175,6 +230,7 @@ impl Ui {
     // ---- input -----------------------------------------------------------------------------------------------------------
     fn pressed(&mut self, h: Hit, now: Instant) {
         match h {
+            Hit::More => { let r = self.hits.iter().find(|x| x.1 == Hit::More).map_or(Rect::ZERO, |x| x.0); let mut v = vec![(Act::New, "New Preset\u{2026}"), (Act::Import, "Import\u{2026}")]; if self.shelf.any_hidden() { v.push((Act::ShowAll, "Show Hidden Presets")); } self.open_menu(v, r.x0, r.y1 + 4.0); } Hit::Edit(k) => self.edit(k),
             Hit::Tick(k) => self.tick(k), Hit::Show(k) => self.show_delivery(k), Hit::Card(i) => { self.choose_batch(i); self.chosen.clear(); } Hit::Fold(i) => { self.choose_batch(i); let id = self.line.tasks[i].id.clone(); if !self.folded.remove(&id) { self.folded.insert(id); } }
             Hit::Start(i) => self.start(i), Hit::Stop(i) => { self.choose_batch(i); self.line.stop(i) } Hit::Remove(i) => self.remove_batch(i), Hit::Clear => { self.line.clear_finished(); if self.at().is_none() { self.batch = self.line.tasks.first().map(|t| t.id.clone()); } }
             Hit::Folder(i) => { let f = self.line.tasks[i].folder.clone(); if Path::new(&f).is_dir() { let _ = std::process::Command::new(if cfg!(target_os = "macos") { "/usr/bin/open" } else { "explorer" }).arg(&f).spawn(); } else { self.say("The folder is not there any more.", ToastKind::Notice); } }
@@ -188,19 +244,26 @@ impl Ui {
         let now = Instant::now(); let s = self.scale(); if let Some(p) = e.pos() { self.pointer = p; } self.dirty = true; let primary = matches!(e, Event::Down { button: min_ui::Button::Primary, .. });
         let size = self.window.surface_size(); let bounds = Rect::new(0.0, 0.0, size.width as f64, size.height as f64); self.toast.event(e);
         if self.fullscreen { if primary { self.act(Action::TogglePlayback); } return }
+        if let Some((_, d)) = self.modal.as_mut() { d.pointer(e, &mut self.fonts); if let (Some(b), _) = d.event(e, now) { self.answered(b); } return }
+        if self.menu.is_open() { if let (Some(i), _, _) = self.menu.event(e) { self.menu.close(); let a = self.acts.get(i).copied().unwrap_or(Act::Nothing); self.preset_act(a); } return }
+        // the editor has the panel, and the pointer while one of its menus is open
+        let right = self.batch.is_some() && e.pos().is_some_and(|(x, _)| x >= self.area.x1);
+        if let Some(ed) = self.editor.as_mut() { match ed.event(e, now, &mut self.fonts, bounds, s) { Out::None => {} Out::Cancel => self.editor = None, Out::Save => self.save_preset(false), Out::SaveNew => self.save_preset(true) } if self.editor.as_ref().is_none_or(|e| e.has_menu()) || right && !matches!(e, Event::Move { .. } | Event::Up { .. }) { self.hover = None; return } }
         // an open menu has the pointer to itself
         if self.sound.is_open() { let (c, _, _) = self.sound.event(e, now, &mut self.fonts, bounds, s); if let Some(i) = c { self.change(|d| d.sound = SOUNDS[i].0); } return }
         if let Event::Down { x, y, .. } = *e && !self.head.hit(x, y) && !self.tail.hit(x, y) { self.blur(); }
         // what holds the pointer keeps it: a drag over another panel is still that drag
         let grabbed = self.scrub.is_pressed() || self.scrub.is_panning() || self.bar.is_pressed() || self.clips.is_pressed();
         if !grabbed {
-            if self.open.is_none() { if self.list.event(e, now).0 { return } }
+            if self.open.is_none() { if self.list.event(e, now).1 { return } }
             if self.open.is_some() {
                 if self.back.event(e, now) == Response::Clicked { return self.close() } if self.prev.event(e, now) == Response::Clicked { return self.neighbour(-1) } if self.next.event(e, now) == Response::Clicked { return self.neighbour(1) }
                 for (i, v) in [View::Source, View::Result].into_iter().enumerate() { if self.views[i].event(e, now) == Response::Clicked { self.set_view(v); } }
                 if self.same.event(e, now).0 && let (Some(i), Some(o)) = (self.at(), self.open.clone()) { let mut short = vec![]; let files = &self.files; self.line.edit(i, |t| { short = files.trim_like(t, &o); files.plan(t); }); if short.is_empty() { self.say("Every file in the batch has this trim now.", ToastKind::Positive); } else { self.say(&format!("Too short for this trim, left as they were: {}", short.join(", ")), ToastKind::Notice); } }
             } else if self.add.event(e, now).0 { self.asks.push(Ask::AddFiles); return }
-            if self.batch.is_some() {
+            if self.batch.is_some() && self.editor.is_none() {
+                if self.rows.event(e, now).1 { return }
+                if let Event::Down { x, y, button: min_ui::Button::Secondary } = *e && let Some(k) = self.hits.iter().find_map(|(r, h)| match h { Hit::Show(k) if r.contains(kurbo::Point::new(x, y)) => Some(*k), _ => None }) { self.show_delivery(k); let id = self.shelf.list[k].id.clone(); let mut v = vec![(Act::Edit, "Edit\u{2026}"), (Act::Duplicate, "Duplicate\u{2026}"), (Act::Export, "Export\u{2026}")]; if self.shelf.is_own(&id) { v.push((Act::Delete, "Delete\u{2026}")); } else if self.shelf.is_listed(&id) { v.push((Act::Hide, "Hide")); } return self.open_menu(v, x, y) }
                 if self.choose.event(e, now).0 && let Some(b) = self.batch.clone() { self.asks.push(Ask::ChooseFolder { batch: b, start: false }); return }
                 let (c, _, _) = self.sound.event(e, now, &mut self.fonts, bounds, s); if let Some(i) = c { self.change(|d| d.sound = SOUNDS[i].0); }
                 let (h, _) = self.head.event(e, &mut self.fonts); let (l, _) = self.tail.event(e, &mut self.fonts); if h.is_some() || l.is_some() { self.set_black(h, l); } if self.dither.enabled && let (Some(on), _) = self.dither.event(e, now) { self.change(|d| d.dither = on); }
@@ -227,10 +290,16 @@ impl Ui {
         match c { BarCmd::TrimHead { new_source_in, .. } => self.set_trim(Trim { first: new_source_in, ..now }), BarCmd::TrimTail { new_source_out, .. } => self.set_trim(Trim { end: new_source_out, ..now }), BarCmd::Seek(n) => if let Some(p) = self.play.as_mut() { p.t.seek_to_frame(n as i32); }, _ => {} }
         if let Some(p) = self.play.as_mut() { p.t.end_edit_preview(); }
     }
-    pub fn wheel(&mut self, dy: f64) { let now = Instant::now(); let (x, y) = self.pointer; self.dirty = true; if self.open.is_none() { if self.area.contains(kurbo::Point::new(x, y)) { self.list.wheel(-dy, now); } } else if self.scrub.hit(x, y) || self.clips.hit(x, y) { let st = self.state(); let (s, pan) = (self.scale(), self.alt); self.scrub.wheel(x, dy, pan, &st, s); } }
+    pub fn wheel(&mut self, dy: f64) { let now = Instant::now(); let (x, y) = self.pointer; self.dirty = true; if self.modal.is_some() || self.menu.is_open() { return } if x >= self.area.x1 { if let Some(e) = self.editor.as_mut() { e.wheel(x, y, dy, &mut self.fonts, now); } else if self.rows_at.contains(kurbo::Point::new(x, y)) { self.rows.wheel(-dy, now); } return } if self.open.is_none() { if self.area.contains(kurbo::Point::new(x, y)) { self.list.wheel(-dy, now); } } else if self.scrub.hit(x, y) || self.clips.hit(x, y) { let st = self.state(); let (s, pan) = (self.scale(), self.alt); self.scrub.wheel(x, dy, pan, &st, s); } }
     /// `raw`: the key as the transport's table takes it; keys are told both when they go down and when they come up.
     pub fn key(&mut self, k: &KeyEvent, raw: Option<qcv_player::Key>, down: bool, repeat: bool) {
         use min_ui::{Key, Named}; self.dirty = true;
+        if self.modal.is_some() { if down { match &k.key { Key::Named(Named::Escape) => self.answered(0), Key::Named(Named::Enter) if !repeat && !matches!(self.modal, Some((Modal::Allow { .. }, _))) => { let n = self.modal.as_ref().map_or(0, |m| m.1.buttons.len() - 1); self.answered(n); } _ => {} } } return }
+        if self.menu.is_open() { if down && k.key == Key::Named(Named::Escape) { self.menu.close(); } return }
+        if let Some(e) = self.editor.as_mut() && (e.is_typed_in() || e.has_menu() || down && (matches!(k.key, Key::Named(Named::Escape | Named::Tab)) || k.cmd && k.key == Key::Char("s".into()))) {
+            if !down { return } if k.cmd && let Key::Char(c) = &k.key { match c.to_lowercase().as_str() { "c" | "x" => { if let Some(t) = e.copy(c.eq_ignore_ascii_case("x"), &mut self.fonts) { crate::clipboard::set(&t); } return } "v" => { if let Some(t) = crate::clipboard::get() { e.paste(&t, &mut self.fonts); } return } _ => {} } }
+            return match e.key(k, &mut self.fonts) { Out::None => {} Out::Cancel => self.editor = None, Out::Save => self.save_preset(false), Out::SaveNew => self.save_preset(true) }
+        }
         if down && (self.head.focused() || self.tail.focused()) {
             if k.cmd && let Key::Char(c) = &k.key { let f = if self.head.focused() { &mut self.head.field } else { &mut self.tail.field }; match c.to_lowercase().as_str() { "c" | "x" => { if let Some(t) = f.copy(c.eq_ignore_ascii_case("x"), &mut self.fonts) { crate::clipboard::set(&t); } return } "v" => { if let Some(t) = crate::clipboard::get() { f.paste(&t, &mut self.fonts); } return } "a" => { f.select_all(&mut self.fonts); return } _ => {} } }
             if self.head.focused() { if let Some(n) = self.head.key(k, &mut self.fonts) { self.set_black(Some(n), None); } } else if let Some(n) = self.tail.key(k, &mut self.fonts) { self.set_black(None, Some(n)); }
@@ -253,7 +322,7 @@ impl Ui {
     // ---- drawing -----------------------------------------------------------------------------------------------------------
     /// What the workers said; called whenever one speaks, whether the window shows or not.
     pub fn work(&mut self) { if self.line.poll() { self.dirty = true; } }
-    fn moving(&self, now: Instant) -> bool { self.toast.is_shown() || self.list.animating(now) || self.sound.animating(now) || [&self.views[0], &self.views[1], &self.back, &self.prev, &self.next].iter().any(|b| b.animating(now)) || [&self.add, &self.same, &self.choose].iter().any(|b| b.animating(now)) }
+    fn moving(&self, now: Instant) -> bool { self.toast.is_shown() || self.editor.as_ref().is_some_and(|e| e.animating(now)) || self.modal.as_ref().is_some_and(|m| m.1.animating(now)) || self.rows.animating(now) || self.list.animating(now) || self.sound.animating(now) || [&self.views[0], &self.views[1], &self.back, &self.prev, &self.next].iter().any(|b| b.animating(now)) || [&self.add, &self.same, &self.choose].iter().any(|b| b.animating(now)) }
     pub fn animating(&self) -> bool { let now = Instant::now(); self.play.as_ref().is_some_and(|p| p.busy()) || self.moving(now) || self.open.is_some() && self.bar.next_change(now).is_some() }
     /// The picture of this moment, and the interface when something in it changed.
     pub fn redraw(&mut self) {
@@ -265,8 +334,9 @@ impl Ui {
         self.bar.sync(self.play.as_ref().map(|p| &p.t as &dyn qcv_player::Playback), now); let st = self.state();
         if self.bar.tick(now) | self.toast.tick(now) | (!self.fullscreen && self.scrub.follow(&st, s)) { self.dirty = true; }
         let shown = (st.current, st.playing); if self.drawn != shown { self.drawn = shown; self.dirty = true; }
+        if self.editor.as_mut().is_some_and(|e| e.tick(now)) { self.dirty = true; } if self.task().is_none() { self.editor = None; }
         if self.dirty || self.moving(now) {
-            self.dirty = false; let mut scene = Scene::new(); let all = Rect::new(0.0, 0.0, w, h);
+            self.settle_shelf(); self.dirty = false; let mut scene = Scene::new(); let all = Rect::new(0.0, 0.0, w, h);
             if self.fullscreen { self.viewport = all; } else {
                 self.hits.clear(); let rx = if self.task().is_some() { w - (RIGHT * s).min(w * 0.36) } else { w }; self.area = Rect::new(0.0, TOP * s, rx, h);
                 if self.open.is_some() { self.paint_player(&mut scene, s, now, &st); } else { self.paint_list(&mut scene, s, now); }
@@ -274,7 +344,7 @@ impl Ui {
             }
             if self.open.is_some() { self.paint_frame_of_picture(&mut scene, s); } else { self.presenter.engine.set_place(Some([-10.0, -10.0, 1.0, 1.0])); }
             self.toast.paint(&mut scene, &mut self.fonts, if self.fullscreen { all } else { self.area }, s, now);
-            if !self.fullscreen { self.sound.paint_menu(&mut scene, &mut self.fonts, s); if self.open.is_some() { self.bar.paint_tooltip(&mut scene, &mut self.fonts, s, all, now); } }
+            if !self.fullscreen { self.sound.paint_menu(&mut scene, &mut self.fonts, s); if let Some(e) = self.editor.as_mut() { e.paint_menus(&mut scene, &mut self.fonts, s); } self.menu.paint(&mut scene, &mut self.fonts, s); if let Some((_, d)) = self.modal.as_mut() { d.layout(&mut self.fonts, all, s); d.paint(&mut scene, &mut self.fonts, s, all, now); } if self.open.is_some() { self.bar.paint_tooltip(&mut scene, &mut self.fonts, s, all, now); } }
             *self.layer.scene_mut() = scene; self.layer.render(&self.presenter.engine.device, &self.presenter.engine.queue);
         }
         let win = self.window.clone(); self.presenter.draw(|| win.pre_present_notify());
@@ -366,23 +436,33 @@ impl Ui {
     }
     fn part(&self, o: &mt_task::task::Output) -> f64 { match o.state { State::Done { .. } => 1.0, State::Running { frames } => self.line.running.get(&o.id).map_or(0.0, |r| if r.of > 0 { frames as f64 / r.of as f64 } else { 0.0 }), _ => 0.0 } }
 
+    /// The file that speaks for the batch: the open one, or the one chosen.
+    fn speaker(&self) -> Option<Item> { self.item().or_else(|| { let t = self.task()?; self.chosen.last().and_then(|c| t.item(c)).or(t.items.first()) }).cloned() }
     /// What is made of the chosen batch, the settings of the delivery shown, and where it goes.
     fn paint_deliveries(&mut self, scene: &mut Scene, rx: f64, w: f64, h: f64, s: f64, now: Instant) {
         let top = TOP * s; let pad = PAD * s; let (ink, sub) = (t::NEUTRAL_CONTENT_COLOR_DEFAULT, t::NEUTRAL_SUBDUED_CONTENT_COLOR_DEFAULT); paint::rect(scene, Rect::new(rx, top, w, h), t::BACKGROUND_LAYER_1_COLOR); paint::rect(scene, Rect::new(rx, top, rx + s, h), t::DIVIDER_COLOR); let locked = self.locked(); let Some(title) = self.task().map(|t| t.title()) else { return };
-        let dw = self.text(scene, "Make", rx + pad, top + HEAD * s / 2.0, t::BODY_SIZE_S, true, ink, 200.0 * s); self.text(scene, &format!("of {title}"), rx + pad + dw + 8.0 * s, top + HEAD * s / 2.0, t::BODY_SIZE_S, false, sub, w - rx - 2.0 * pad - dw - 8.0 * s); let mut y = top + HEAD * s;
-        for k in 0..self.shelf.len() {
-            let r = Rect::new(rx + s, y, w, y + ROW * s); let d = self.delivery(k); let on = self.is_on(k);
+        if let Some(mut e) = self.editor.take() {
+            self.text(scene, if e.from.id == "builtin-new" { "New Preset" } else { "Edit Preset" }, rx + pad, top + HEAD * s / 2.0, t::BODY_SIZE_S, true, ink, 240.0 * s); paint::hline(scene, rx, w, top + HEAD * s - s, s, t::DIVIDER_COLOR);
+            let who = self.speaker(); let own = self.task().map_or(Pad::NONE, |t| t.own_tail); let (files, rate, date) = (&self.files, self.rate().unwrap_or(Rate::new(24, 1)), (self.line.date)()); let about = |d: &Delivery| { let made = who.as_ref().and_then(|i| files.outcome(i, d, own).ok()); let size = made.map(|o| (o.picked.width, o.picked.height)).unwrap_or(match d.size { Size::Fixed { width, height } => (width, height), _ => (1920, 1080) }); Example { name: who.as_ref().and_then(|i| Path::new(&i.path).file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or("File".into()), size, rate, date: date.clone() } };
+            e.paint(scene, &mut self.fonts, Rect::new(rx + s, top + HEAD * s, w, h), s, now, &about); self.editor = Some(e); return
+        }
+        let x1 = self.chip(scene, "Presets", w - pad, top + HEAD * s / 2.0, s, Hit::More, false); let dw = self.text(scene, "Make", rx + pad, top + HEAD * s / 2.0, t::BODY_SIZE_S, true, ink, 200.0 * s); self.text(scene, &format!("of {title}"), rx + pad + dw + 8.0 * s, top + HEAD * s / 2.0, t::BODY_SIZE_S, false, sub, x1 - rx - pad - dw - 16.0 * s); let y0 = top + HEAD * s;
+        // the settings below keep their room; the presets scroll
+        let seen = self.seen(); let tall = seen.len() as f64 * ROW * s; let view = Rect::new(rx + s, y0, w, (y0 + tall).min(h - 330.0 * s).max(y0 + 2.0 * ROW * s)); self.rows_at = view; self.rows.set(view, tall, s); if std::mem::take(&mut self.find) && let Some(n) = seen.iter().position(|k| *k == self.shown) { let at = n as f64 * ROW * s; self.rows.offset = self.rows.offset.clamp((at + ROW * s - view.height()).max(0.0), at); } let mut y = y0 - self.rows.offset; scene.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &view);
+        for k in seen {
+            let r = Rect::new(rx + s, y, w, y + ROW * s); if r.y1 <= view.y0 || r.y0 >= view.y1 { y = r.y1; continue } let d = self.delivery(k); let on = self.is_on(k);
             let hot = matches!(self.hover, Some(Hit::Show(i) | Hit::Tick(i)) if i == k); if k == self.shown { paint::rect(scene, r, t::NEUTRAL_SELECTED_BACKGROUND_COLOR_DEFAULT); } else if hot { paint::rect(scene, r, t::SELECTION_BACKGROUND_COLOR); }
             let c = checkbox::size(s); let b = Rect::new(rx + pad, r.center().y - c / 2.0, rx + pad + c, r.center().y + c / 2.0); checkbox::paint_box(scene, &mut self.fonts, b, Some(on), !locked, self.hover == Some(Hit::Tick(k)), s);
-            let tx = b.x1 + 10.0 * s; self.text(scene, &d.name, tx, r.y0 + 16.0 * s, t::BODY_SIZE_S, true, if on { ink } else { sub }, w - tx - pad); self.text(scene, &model::summary(&d), tx, r.y0 + 33.0 * s, t::DETAIL_SIZE_S, false, sub, w - tx - pad);
-            self.hits.push((Rect::new(rx, r.y0, tx - 2.0 * s, r.y1), Hit::Tick(k))); self.hits.push((r, Hit::Show(k))); y = r.y1;
+            let tx = b.x1 + 10.0 * s; let e = if k == self.shown { let e = self.chip(scene, "Edit", w - pad, r.center().y, s, Hit::Edit(k), false); if let Some(x) = self.hits.first_mut() { x.0 = x.0.intersect(view); } e } else { w - pad }; self.text(scene, &d.name, tx, r.y0 + 16.0 * s, t::BODY_SIZE_S, true, if on { ink } else { sub }, e - tx); self.text(scene, &model::summary(&d), tx, r.y0 + 33.0 * s, t::DETAIL_SIZE_S, false, sub, e - tx);
+            self.hits.push((Rect::new(rx, r.y0, tx - 2.0 * s, r.y1).intersect(view), Hit::Tick(k))); self.hits.push((r.intersect(view), Hit::Show(k))); y = r.y1;
         }
+        scene.pop_layer(); self.rows.paint(scene, now); let mut y = view.y1;
         paint::hline(scene, rx, w, y + 8.0 * s, s, t::DIVIDER_COLOR); y += 24.0 * s; self.sync_fields();
         let fx = rx + 124.0 * s; let fh = t::FIELD_HEIGHT_S as f64 * s; let step = 34.0 * s;
         self.text(scene, "Sound", rx + pad, y + fh / 2.0, t::DETAIL_SIZE_M, false, sub, 100.0 * s); self.sound.rect = Rect::new(fx, y, w - pad, y + fh); self.sound.paint(scene, &mut self.fonts, s, now); y += step;
         for (name, head) in [("Black before", true), ("Black after", false)] { self.text(scene, name, rx + pad, y + fh / 2.0, t::DETAIL_SIZE_M, false, sub, 100.0 * s); let f = if head { &mut self.head } else { &mut self.tail }; f.layout(&mut self.fonts, Rect::new(fx, y, fx + 84.0 * s, y + fh), s); f.paint(scene, &mut self.fonts, s); self.text(scene, "frames", fx + 94.0 * s, y + fh / 2.0, t::DETAIL_SIZE_M, false, sub, 80.0 * s); y += step; }
         // the open file, or the one chosen, speaks for the batch
-        let who = self.item().or_else(|| { let t = self.task()?; self.chosen.last().and_then(|c| t.item(c)).or(t.items.first()) }).cloned(); let own = self.task().map_or(Pad::NONE, |t| t.own_tail); let d = self.delivery(self.shown);
+        let who = self.speaker(); let own = self.task().map_or(Pad::NONE, |t| t.own_tail); let d = self.delivery(self.shown);
         let eight = who.as_ref().and_then(|i| self.files.outcome(i, &d, own).ok()).is_some_and(|o| o.picked.to_8_bits); self.dither.enabled = eight && !locked;
         if eight { self.text(scene, "Dithering", rx + pad, y + fh / 2.0, t::DETAIL_SIZE_M, false, sub, 100.0 * s); let (sw, sh) = Switch::size(s); self.dither.rect = Rect::new(fx, y + (fh - sh) / 2.0, fx + sw, y + (fh + sh) / 2.0); self.dither.paint(scene, s, now); y += step; } else { self.dither.rect = Rect::ZERO; }
         y += 4.0 * s; if locked { self.lines(scene, "This batch is running. Stop it to change what is made.", rx + pad, y, sub, w - rx - 2.0 * pad); } else if let Some(i) = who { for (tone, text) in self.files.notes(&i, &d, own) { y += self.lines(scene, &text, rx + pad, y, if tone == Tone::Wrong { t::NEGATIVE_CONTENT_COLOR_DEFAULT } else { sub }, w - rx - 2.0 * pad) + 8.0 * s; } }
@@ -427,6 +507,7 @@ impl Ui {
     // ---- scripted looks (`MT_DEMO`) ------------------------------------------------------------------------------------------
     pub fn demo(&mut self, line: &str) {
         let (cmd, arg) = line.split_once(' ').unwrap_or((line, "")); let s = self.scale(); let n = |i: usize| arg.split_whitespace().nth(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        self.dirty = true;
         match cmd {
             "add" => self.add_files(arg.split('|').map(String::from).collect(), None), "into" => { let (k, p) = arg.split_once(' ').unwrap_or((arg, "")); let b = k.parse::<usize>().ok().and_then(|k| self.line.tasks.get(k)).map(|t| t.id.clone()); self.add_files(p.split('|').map(String::from).collect(), b); }
             "batch" => self.choose_batch(n(0) as usize), "open" => self.open_file(n(0) as usize, n(1) as usize), "close" => self.close(), "next" => self.neighbour(1), "view" => self.set_view(if arg == "result" { View::Result } else { View::Source }), "deliver" => self.show_delivery(n(0) as usize), "tick" => self.tick(n(0) as usize), "start" => self.start(n(0) as usize), "stop" => self.line.stop(n(0) as usize), "remove" => self.remove_batch(n(0) as usize), "unfold" => self.pressed(Hit::Unfold(n(0) as usize, n(1) as usize), Instant::now()), "drop" => self.set_drop(Some((n(0) * s, n(1) * s))), "undrop" => self.set_drop(None),
@@ -434,6 +515,8 @@ impl Ui {
             "move" => self.pointer_event(&Event::Move { x: n(0) * s, y: n(1) * s }), "down" => self.pointer_event(&Event::Down { x: n(0) * s, y: n(1) * s, button: min_ui::Button::Primary }), "up" => self.pointer_event(&Event::Up { x: n(0) * s, y: n(1) * s, button: min_ui::Button::Primary }),
             "click" => { let (x, y) = (n(0) * s, n(1) * s); for e in [Event::Move { x, y }, Event::Down { x, y, button: min_ui::Button::Primary }, Event::Up { x, y, button: min_ui::Button::Primary }] { self.pointer_event(&e); } }
             "queue" => for t in &self.line.tasks { eprintln!("MT_DEMO: {} started {} {:?}", t.title(), t.started, t.outputs.iter().map(|o| (o.uses, &o.state)).collect::<Vec<_>>()); },
+            "presets" => eprintln!("MT_DEMO: {:?}", self.seen().iter().map(|k| (*k, self.shelf.list[*k].name.clone(), self.shelf.is_held(&self.shelf.list[*k]))).collect::<Vec<_>>()), "edit" => self.edit(n(0) as usize), "new" => self.preset_act(Act::New), "save" => self.save_preset(arg == "new"), "cancel" => self.editor = None, "set" => { let (a, b) = arg.split_once(' ').unwrap_or((arg, "")); let mut f = std::mem::replace(&mut self.fonts, Fonts::new()); if let Some(e) = self.editor.as_mut() { e.demo(a, &b.replace("\\n", "\n"), &mut f); } self.fonts = f; } "import" => self.import_files(&[arg.into()]), "export" => { let d = self.delivery(self.shown); let _ = std::fs::write(arg, d.to_json()); } "answer" => self.answered(n(0) as usize), "hide" => self.preset_act(Act::Hide), "menu" => self.pointer_event(&Event::Down { x: n(0) * s, y: n(1) * s, button: min_ui::Button::Secondary }),
+            "type" => for c in arg.chars() { let k = KeyEvent { key: min_ui::Key::Char(c.to_string()), text: Some(c.to_string()), shift: false, cmd: false }; self.key(&k, c.is_ascii().then_some(qcv_player::Key::Char(c)), true, false); self.key(&k, None, false, false); }, "key" => { use min_ui::{Key, Named as N}; let (cmd, n) = arg.strip_prefix("cmd+").map_or((false, arg), |a| (true, a)); let key = match n { "tab" => Key::Named(N::Tab), "esc" => Key::Named(N::Escape), "enter" => Key::Named(N::Enter), "back" => Key::Named(N::Backspace), c => Key::Char(c.into()) }; self.key(&KeyEvent { key, text: None, shift: false, cmd }, None, true, false); }
             "say" => { eprintln!("MT_DEMO: trim {:?}  frame {}  shown {:?}", self.item().map(|i| i.trim), self.state().current, self.play.as_ref().map(|p| (&p.shows, p.t.stats.loops, p.t.stats.dropped))); }
             "shot" => { if let Some((px, w, h)) = self.presenter.capture_window() { let o = |v: f32| { let v = v.clamp(0.0, 1.0); ((if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as u8 }; let b: Vec<u8> = px.chunks(4).flat_map(|c| [o(c[0]), o(c[1]), o(c[2])]).collect(); if let Ok(f) = std::fs::File::create(arg) { let mut e = png::Encoder::new(std::io::BufWriter::new(f), w, h); e.set_color(png::ColorType::Rgb); e.set_depth(png::BitDepth::Eight); let _ = e.write_header().and_then(|mut w| w.write_image_data(&b)); eprintln!("MT_DEMO: wrote {arg}"); } } }
             _ => eprintln!("MT_DEMO: {line}?"),

@@ -1,6 +1,6 @@
 //! The rules of the window, without a window: what is known of the files, and what a file comes to in a delivery.
 use mt_encode::Facts;
-use mt_task::{delivery::{Codec, Delivery, Pad, ProRes, Size}, sound::{self, Plan, SoundChoice}, task::{self, Item, Lengths, State, Task, Trim, Uses}, way::{self, Picked, Way}, Rate};
+use mt_task::{options, delivery::{Codec, Delivery, Pad, ProRes, Size}, sound::{self, Plan, SoundChoice}, task::{self, Item, Lengths, State, Task, Trim, Uses}, way::{self, Picked, Way}, Rate};
 use qcv_timeline::{Clip, ClipMediaKind, MediaInfo, SourceMode, Timeline, Track, TRACK_A};
 use std::collections::HashMap;
 
@@ -34,7 +34,7 @@ impl Files {
     pub fn facts(&self, path: &str) -> Option<&Facts> { match self.looks.get(path) { Some(Look::Ready(f)) => Some(f), _ => None } }
     /// The output as it will be: what Result plays.
     pub fn outcome(&self, i: &Item, d: &Delivery, own_tail: Pad) -> Result<Outcome, String> {
-        let facts = self.facts(&i.path).ok_or("")?; let s = &facts.source; let picked = way::pick(s, d)?; let lengths = task::lengths(i, d, own_tail, s.rate, s.frames)?; let t = trim(i, facts); let name = i.path.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+        let facts = self.facts(&i.path).ok_or("")?; let s = &facts.source; let picked = way::pick(s, d)?; let lengths = task::lengths(i, d, own_tail, s.rate, s.frames)?; way::prepares(s, d, &lengths)?; let t = if d.is_whole_command() && lengths.program == s.frames { Trim { first: 0, end: s.frames } } else { trim(i, facts) }; let name = i.path.rsplit(['/', '\\']).next().unwrap_or("").to_string();
         let (w, h) = mt_task::shape::own_size(&s.picture);
         let m = MediaInfo { id: i.id.clone(), name: name.clone(), path: i.path.clone(), kind: ClipMediaKind::Video, rate: s.rate, duration: s.frames, width: w, height: h, has_audio: !facts.tracks.is_empty(), sequence_pattern: String::new(), sequence_start_frame: 1, sequence_end_frame: 1, sequence_exr_layer: String::new(), sequence_missing: vec![] };
         let program = Clip { id: format!("program-{}", i.id), name: m.name.clone(), duration: t.frames(), source_in: t.first, source_out: t.end, source_duration: m.duration, source_rate: m.rate, source_width: w, source_height: h, has_audio: m.has_audio, media_path: m.path, media_item_id: m.id, ..Clip::empty() };
@@ -56,6 +56,10 @@ impl Files {
                 if !o.picked.not_copied.is_empty() { v.push((Tone::Plain, format!("The frames are encoded again. {}", o.picked.not_copied.join(" ")))); }
             }
         }
+        if let Codec::Command { lines, .. } = &d.encode {
+            if options::is_whole(lines) { v.push((Tone::Plain, if options::knows_trim(lines) { "FFmpeg runs this command as it is written. It takes the trim; black, size and sound are up to it.".into() } else { "FFmpeg runs this command as it is written, on the whole file: it does not ask for the trim.".into() })); return v }
+            v.push((Tone::Plain, "FFmpeg makes this. Filters in its settings are not shown in Result.".into())); if d.sound == SoundChoice::AsIs { return v }
+        }
         match sound::plan(&facts.tracks, d.sound, i.stereo, d.container()) {
             Plan::None => v.push((Tone::Plain, "This file has no sound.".into())), Plan::No(e) => v.push((Tone::Wrong, e.into())),
             Plan::Pick { channels } => v.push((Tone::Wrong, format!("This file has {channels} channels without names, so its stereo pair cannot be found. Keep the sound as it is."))),
@@ -65,7 +69,7 @@ impl Files {
         v
     }
     /// What making it keeps busy.
-    fn uses(&self, i: &Item, d: &Delivery, own_tail: Pad) -> Uses { match self.outcome(i, d, own_tail) { Ok(o) if o.picked.way == Way::Copy => Uses::Disk, Ok(_) if cfg!(target_os = "macos") && matches!(d.encode, Codec::Prores { .. }) => Uses::Hardware, _ => Uses::Processor } }
+    fn uses(&self, i: &Item, d: &Delivery, own_tail: Pad) -> Uses { match self.outcome(i, d, own_tail) { Ok(o) if o.picked.way == Way::Copy || matches!(&d.encode, Codec::Command { lines, .. } if !options::is_whole(lines) && options::settings(lines).is_ok_and(|w| options::copies_picture(&w))) => Uses::Disk, Ok(_) if cfg!(target_os = "macos") && matches!(d.encode, Codec::Prores { .. }) => Uses::Hardware, _ => Uses::Processor } }
     /// Say so on every output that waits.
     pub fn plan(&self, t: &mut Task) { let u: Vec<Uses> = t.outputs.iter().map(|o| match (t.item(&o.item), t.delivery(&o.delivery)) { (Some(i), Some(d)) => self.uses(i, d, t.own_tail), _ => o.uses }).collect(); for (o, u) in t.outputs.iter_mut().zip(u) { if o.state == State::Waiting { o.uses = u; } } }
     /// One file's trim for the others of its batch: the same frames off the front and off the back. Files too short for it keep theirs and are named.
@@ -86,7 +90,7 @@ pub const VIDEO: [&str; 13] = ["mov", "mp4", "m4v", "mxf", "mkv", "avi", "mts", 
 
 /// A delivery in a few words.
 pub fn summary(d: &Delivery) -> String {
-    let codec = match &d.encode { Codec::Prores { profile } => format!("ProRes {}", match profile { ProRes::Proxy => "Proxy", ProRes::Lt => "LT", ProRes::Standard => "422", ProRes::Hq => "422 HQ", ProRes::P4444 => "4444", ProRes::P4444Xq => "4444 XQ" }), Codec::H264 { .. } => "H.264".into(), Codec::Hevc { .. } => "HEVC 10-bit".into(), Codec::Other { encoder, .. } => encoder.clone(), Codec::Command { .. } => "FFmpeg command".into() };
+    let codec = match &d.encode { Codec::Prores { profile } => format!("ProRes {}", match profile { ProRes::Proxy => "Proxy", ProRes::Lt => "LT", ProRes::Standard => "422", ProRes::Hq => "422 HQ", ProRes::P4444 => "4444", ProRes::P4444Xq => "4444 XQ" }), Codec::H264 { .. } => "H.264".into(), Codec::Hevc { .. } => "HEVC 10-bit".into(), Codec::Other { encoder, .. } => encoder.clone(), Codec::Command { lines, extension } => format!("FFmpeg{}  \u{b7}  .{extension}", if options::is_whole(lines) { " command" } else { "" }) }; if d.is_whole_command() { return codec }
     let size = match d.size { Size::Source => "Size as it is".to_string(), Size::Fixed { width, height } => format!("{width} x {height}") };
     let sound = match d.sound { SoundChoice::AsIs => "", SoundChoice::Stereo => "  \u{b7}  Stereo", SoundChoice::MixDown51 => "  \u{b7}  5.1 mixed down", SoundChoice::Silent => "  \u{b7}  No sound" };
     // what the name says already is not said twice

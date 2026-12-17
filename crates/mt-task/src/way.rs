@@ -36,12 +36,12 @@ pub fn prepares(s: &Source, d: &Delivery, l: &Lengths) -> Result<bool, String> {
 pub fn pick(s: &Source, d: &Delivery) -> Result<Picked, String> {
     if s.picture.width == 0 || s.picture.height == 0 || s.frames <= 0 { return Err("This file has no picture that can be read.".into()) }
     let own = shape::own_size(&s.picture);
-    let (width, height) = match d.size { Size::Source => own, Size::Fixed { width, height } => (width, height) };
+    let (width, height) = match d.size { _ if d.is_whole_command() => own, Size::Source => own, Size::Fixed { width, height } => (width, height) };
     let untouched = s.picture.is_plain() && (width, height) == (s.picture.width, s.picture.height);
     // a size kept, with an odd edge made even: not enlarged, the pixel stays black
-    let place = if d.size == Size::Source { Place { x: 0, y: 0, width, height } } else { shape::fit(&s.picture, width, height) };
+    let place = if d.size == Size::Source || d.is_whole_command() { Place { x: 0, y: 0, width, height } } else { shape::fit(&s.picture, width, height) };
     let colored = d.color != Color::AsIs;
-    let to_8_bits = s.bits > 8 && d.bits() == 8;
+    let to_8_bits = s.bits > 8 && d.bits() == 8 && !d.is_command();
     let interlaced = matches!(s.scan, Scan::TopFirst | Scan::BottomFirst);
 
     let mut no = vec![];
