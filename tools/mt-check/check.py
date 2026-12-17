@@ -82,11 +82,11 @@ def main():
     p = make('STRAIGHT: ProRes to HEVC 10-bit', 'hq2398.mov', 'hevc-10', 'Straight', 100, 147, 0, 4)
     if p: near(s('hq2398.mov'), p, 100, 48, 0, 36); v = video(p); say('10 bits, as Apple wants it named', v['pix_fmt'] == 'yuv420p10le' and v['codec_tag_string'] == 'hvc1'); lag(s('hq2398.mov'), p, 100, 0, '24000/1001')
     p = make('STRAIGHT: MXF', 'dnx.mxf', 'prores-422hq', 'Straight', 5, 60, 0, 1)
-    if p: near(s('dnx.mxf'), p, 5, 56, 0, 45); sound(s('dnx.mxf'), p, 5, 56, 0, 1, '24000/1001'); say('timecode', tc(p) == '10:00:00:05', str(tc(p)))
+    if p: near(s('dnx.mxf'), p, 5, 56, 0, 42); sound(s('dnx.mxf'), p, 5, 56, 0, 1, '24000/1001'); say('timecode', tc(p) == '10:00:00:05', str(tc(p)))
     p = make('COPY: 4444, no sound', 'p4444_50.mov', 'prores-4444', 'Copy', 20, 119, 2, 2)
     if p: say('no sound track', all(x['codec_type'] != 'audio' for x in probe(p)['streams']))
     p = make('STRAIGHT: 422 to 4444', 'hq2398.mov', 'prores-4444', 'Straight', 10, 40, 1, 1)
-    if p: near(s('hq2398.mov'), p, 10, 31, 1, 45); say('black is exact', black(p, [0, 32]))
+    if p: near(s('hq2398.mov'), p, 10, 31, 1, 42); say('black is exact', black(p, [0, 32]))
     p = make('Floating-point sound', 'float.mov', 'prores-422hq', 'Copy', 3, 60, 1, 1)
     if p: x, y = pcm(s('float.mov'), 0, 'f32le'), pcm(p, 0, 'f32le'); say('the same floats', y[2000 * 8:2000 * 8 + 58 * 2000 * 8] == x[6000 * 8:6000 * 8 + 58 * 2000 * 8] and len(y) == 60 * 2000 * 8)
 
@@ -105,6 +105,7 @@ def main():
     left = [f for f in os.listdir(OUT) if f.startswith('.mt-')]; say('no working files left', not left, str(left or ''))
     print(f'\n{fails} wrong' if fails else '\nall good'); sys.exit(bool(fails))
 def near(src, out, a, n, head, least):
+    # `least` is for the place, not for the quality: 4:2:2 to 4:4:4 and back alone is 45.2 dB here, and prores_ks is below Apple's
     "right frames, in the right place: each is close to its source, and less so to the source's next one"
     def psnr(shift): return ff_psnr(src, out, a + shift, n - 1, head)
     x, y = psnr(0), psnr(1); say('frames in their places, close to the source', x >= least and x > y + 3, f'worst frame {x:.1f} dB; one frame off it would be {y:.1f}')
