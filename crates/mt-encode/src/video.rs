@@ -7,14 +7,45 @@ use ff::AVPixelFormat as P;
 
 /// The encoder for a delivery, open, with the pixel format it takes.
 pub struct Encoder { pub codec: Codec, pub format: P, /// the graphics card's frames, where its encoder takes only those
-    up: Option<Up> }
+    up: Option<Up>, /// FFmpeg's ProRes, a frame at a time at the finest step that fits
+    ladder: Option<Ladder> }
 /// Frames on the graphics card for an encoder there (Direct3D 12).
 pub struct Up(*mut ff::AVBufferRef);
 unsafe impl Send for Up {}
 impl Drop for Up { fn drop(&mut self) { unsafe { ff::av_buffer_unref(&mut self.0) } } }
+/// FFmpeg's ProRes encoder made to spend its bits as Apple's does. Its own way of holding a size shares the bits out slice
+/// by slice and was 8 dB below Apple's at the same size (2026-12-17: 42.8 against 50.8 dB on light noise); at a FIXED step
+/// it is Apple's equal. So each frame is encoded at the finest step whose frame is no larger than Apple's largest for the
+/// type - measured there, in bits a pixel - beginning at the step of the frame before. A plain picture takes one encode at
+/// the finest step, a hard one two: its step, and the finer one that proves too large.
+struct Ladder { format: P, d: Delivery, size: (u32, u32), rate: Rate, tags: Tags, more: std::collections::HashMap<u8, Codec>, q: u8, most: usize, ready: std::collections::VecDeque<Packet> }
+/// Apple's largest frame, in bits a pixel (measured on noise, 1080p and UHD alike; 1280 x 720 and below get a fifth more).
+fn largest(profile: ProRes, (w, h): (u32, u32)) -> usize { let b = match profile { ProRes::Proxy => 0.755, ProRes::Lt => 1.694, ProRes::Standard => 2.18, ProRes::Hq => 3.647, ProRes::P4444 => 5.46, ProRes::P4444Xq => 8.177 }; let n = w as f64 * h as f64; (n * b * if n <= 1280.0 * 720.0 { 1.2 } else { 1.0 } / 8.0) as usize }
+impl Ladder {
+    fn one(c: &mut Codec, f: &Frame) -> Res<Packet> { c.send(Some(f))?; c.packet()?.ok_or("The encoder gave no frame.".into()) }
+    fn climb(&mut self, main: &mut Codec, f: &Frame) -> Res<()> {
+        let (mut q, mut failed, mut best): (u8, u8, Option<(u8, Packet)>) = (self.q, 0, None);
+        loop {
+            let c = if q == 1 { &mut *main } else { if !self.more.contains_key(&q) { let c = open("prores_ks", self.format, &self.d, self.size, self.rate, self.tags, None, Some(q))?.0; self.more.insert(q, c); } self.more.get_mut(&q).expect("put there") };
+            let mut p = Self::one(c, f)?; let n = p.raw().size as usize;
+            if n <= self.most {
+                // how much larger the next finer step is, at the least: no use trying it when this one is that close
+                let grows = match q { 2 => 0.35, 3 => 0.22, 4 => 0.16, 5 => 0.11, q => 0.6 / q as f64 };
+                best = Some((q, p)); if q == 1 || failed == q - 1 || n as f64 * (1.0 + grows) > self.most as f64 { break } q -= 1;
+            } else {
+                failed = failed.max(q); if best.is_some() { break } if q >= 64 { best = Some((q, p)); break }
+                q = (if n > self.most * 3 / 2 { (q as f64 * n as f64 / self.most as f64).ceil() as u8 } else { q + 1 }).clamp(q + 1, 64);
+            }
+        }
+        let (q, p) = best.expect("the loop ends with one"); self.q = q; self.ready.push_back(p); Ok(())
+    }
+}
 impl Encoder {
+    /// The next packet the encoder has finished.
+    pub fn packet(&mut self) -> Res<Option<Packet>> { match &mut self.ladder { Some(l) => Ok(l.ready.pop_front()), None => self.codec.packet() } }
     /// A frame for the encoder; one in memory is handed to the graphics card first where the encoder is there.
     pub fn send(&mut self, f: &Frame) -> Res<()> {
+        if let Some(l) = &mut self.ladder { return l.climb(&mut self.codec, f) }
         let Some(u) = &self.up else { return self.codec.send(Some(f)) };
         unsafe { let h = Frame::new(); ok(ff::av_hwframe_get_buffer(u.0, h.0, 0), "The graphics card gave no room for a picture")?; ok(ff::av_hwframe_transfer_data(h.0, f.0, 0), "The picture could not be handed to the graphics card")?; ok(ff::av_frame_copy_props(h.0, f.0), "The picture could not be handed to the graphics card")?; self.codec.send(Some(&h)) }
     }
@@ -46,10 +77,14 @@ pub fn encoder_of(d: &Delivery, (width, height): (u32, u32), rate: Rate, tags: T
             let four = matches!(profile, ProRes::P4444 | ProRes::P4444Xq);
             let ks = ("prores_ks", if !four { P::AV_PIX_FMT_YUV422P10LE } else if alpha { P::AV_PIX_FMT_YUVA444P10LE } else { P::AV_PIX_FMT_YUV444P10LE });
             // Apple's own where there is one; the other when it will not start
-            if cfg!(target_os = "macos") { vec![("prores_videotoolbox", if !four { P::AV_PIX_FMT_P210LE } else if alpha { P::AV_PIX_FMT_AYUV64LE } else { P::AV_PIX_FMT_P416LE }), ks] } else { vec![ks] }
+            if cfg!(target_os = "macos") && std::env::var_os("MT_PRORES_KS").is_none() { vec![("prores_videotoolbox", if !four { P::AV_PIX_FMT_P210LE } else if alpha { P::AV_PIX_FMT_AYUV64LE } else { P::AV_PIX_FMT_P416LE }), ks] } else { vec![ks] }
         }
     };
-    for (name, format) in tries { match open(name, format, d, (width, height), rate, tags, pass) { Ok((codec, up)) => return Ok(Encoder { codec, format, up }), Err(e) => { log::info!("{name}: {e}"); last = e; } } }
+    for (name, format) in tries {
+        // FFmpeg's ProRes by our own choice of step, unless the person set its options, or there is alpha (Apple's frames with alpha have no such limit)
+        let stepped = match &d.encode { Kind::Prores { profile } if name == "prores_ks" && d.options.is_empty() && !alpha => Some(*profile), _ => None };
+        match open(name, format, d, (width, height), rate, tags, pass, stepped.map(|_| 1)) { Ok((codec, up)) => return Ok(Encoder { codec, format, up, ladder: stepped.map(|p| Ladder { format, d: d.clone(), size: (width, height), rate, tags, more: Default::default(), q: 1, most: largest(p, (width, height)), ready: Default::default() }) }), Err(e) => { log::info!("{name}: {e}"); last = e; } }
+    }
     Err(last)
 }
 /// The look a file under a size begins with: if that fits, it stays.
@@ -60,7 +95,7 @@ pub fn try_encoder(d: &Delivery) -> Res<String> {
     let size = match d.size { mt_task::delivery::Size::Fixed { width, height } => (width, height), _ => (1920, 1080) }; let t = Tags { primaries: ff::AVColorPrimaries::AVCOL_PRI_BT709, transfer: ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709, matrix: ff::AVColorSpace::AVCOL_SPC_BT709, range: ff::AVColorRange::AVCOL_RANGE_MPEG, chroma: ff::AVChromaLocation::AVCHROMA_LOC_LEFT };
     encoder(d, size, Rate::new(25, 1), t, false).map(|e| e.codec.name())
 }
-fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: Rate, t: Tags, pass: Option<&Pass>) -> Res<(Codec, Option<Up>)> {
+fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: Rate, t: Tags, pass: Option<&Pass>, step: Option<u8>) -> Res<(Codec, Option<Up>)> {
     let mut e = Codec::encoder(name)?; if unsafe { (*(*e.0).codec).type_ } != ff::AVMediaType::AVMEDIA_TYPE_VIDEO { return Err(format!("{name} does not encode pictures.")) } let r = e.raw();
     r.width = width as i32; r.height = height as i32; r.pix_fmt = format; r.sample_aspect_ratio = ff::AVRational { num: 1, den: 1 };
     r.time_base = ff::AVRational { num: rate.den as i32, den: rate.num as i32 }; r.framerate = ff::AVRational { num: rate.num as i32, den: rate.den as i32 };
@@ -94,6 +129,8 @@ fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: 
         Kind::Prores { profile } => {
             let n = match profile { ProRes::Proxy => "proxy", ProRes::Lt => "lt", ProRes::Standard => "standard", ProRes::Hq => "hq", ProRes::P4444 => "4444", ProRes::P4444Xq => if name == "prores_ks" { "4444xq" } else { "xq" } };
             e.set("profile", n)?; if name == "prores_ks" { e.set("vendor", "apl0")?; } else { e.set("allow_sw", "1")?; }
+            // one frame in, one frame out: the frame is judged by its size before the next is given
+            if let Some(q) = step { let r = e.raw(); r.flags |= ff::AV_CODEC_FLAG_QSCALE as i32; r.global_quality = q as i32 * ff::FF_QP2LAMBDA as i32; r.thread_type = ff::FF_THREAD_SLICE as i32; }
         }
         _ => {}
     }
@@ -189,7 +226,7 @@ impl Work<'_> {
     }
     fn one_black(&self, mut e: Encoder) -> Res<Packet> {
         let mut f = black(e.format, self.picked.width as i32, self.picked.height as i32, self.tags)?; f.raw().pts = 0;
-        e.send(&f)?; e.codec.send(None)?; e.codec.packet()?.ok_or("The encoder made no black frame.".into())
+        e.send(&f)?; e.codec.send(None)?; e.packet()?.ok_or("The encoder made no black frame.".into())
     }
 
     fn encode(&self, mut reader: Reader, mut e: Encoder, out: &Sender, share: &Share) -> Res<()> {
@@ -232,7 +269,7 @@ impl Work<'_> {
         for _ in 0..l.tail { put(&mut e, dark.as_mut().unwrap())?; }
         e.codec.send(None)?; Self::drain(&mut e, out)
     }
-    fn drain(e: &mut Encoder, out: &Sender) -> Res<()> { while let Some(mut p) = e.codec.packet()? { let d = p.raw().dts; out.picture(p, d)?; } Ok(()) }
+    fn drain(e: &mut Encoder, out: &Sender) -> Res<()> { while let Some(mut p) = e.packet()? { let d = p.raw().dts; out.picture(p, d)?; } Ok(()) }
 }
 
 /// The output's picture stream: the source's own description for a copy, else the encoder's.

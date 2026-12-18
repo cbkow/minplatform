@@ -34,6 +34,8 @@ def sources():
     make('phone.mp4', '-display_rotation:v:0', '-90', '-i', s('h264_25.mp4'), '-map', '0', '-c', 'copy')
     make('rgb.mov', *pic('640x360', '24', 2, 'gbrp10le'), '-c:v', 'ffv1', '-pix_fmt', 'gbrp10le'); make('wide_pixels.mov', *pic('720x576', '25', 2), '-vf', 'setsar=64/45', *KS(3))
     make('alpha.mov', *pic('640x360', '24', 2, 'yuva444p10le'), '-vf', "geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,320),1023,0)'", *KS(4, 'yuva444p10le'))
+    # pictures as they were drawn, in a file that says nothing about its colours
+    make('untagged.mov', '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=24:d=1,format=yuv422p10le', '-c:v', 'v210'); make('light.mov', '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=24:d=1,format=yuv422p10le,noise=alls=4:allf=t', '-c:v', 'v210')
     if not os.path.exists(s('broken.mov')):
         # one frame's data overwritten in the middle
         b = bytearray(open(s('hq2398.mov'), 'rb').read()); p = [i for i in json.loads(subprocess.run([os.path.join(FF, 'bin', 'ffprobe' + EXE), '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pos,size', '-of', 'json', s('hq2398.mov')], capture_output=True).stdout)['packets']][100]
@@ -62,6 +64,10 @@ def black_off(p, at, bits):
         d = ff('-i', p, '-map', '0:v:0', '-vf', f'select=eq(n\\,{i})', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv444p16le', '-f', 'rawvideo', '-'); v = array.array('H', d); n = len(v) // 3; k = 1 << (16 - bits)
         off = [abs(x - 4096) for x in v[:n]] + [abs(x - 32768) for x in v[n:]]; worst = max(worst, max(off) / k); share = max(share, sum(1 for x in off[:n] if x) / n)
     return worst, share
+def drawn(src, out, frames=2):
+    "dB between the numbers in two files, as they are stored. (FFmpeg's own comparison converts colours when one file names its matrix and the other does not: 34 dB where this says 81.)"
+    a, b = (array.array('H', ff('-i', p, '-map', '0:v:0', '-frames:v', frames, '-f', 'rawvideo', '-')) for p in (src, out)); assert len(a) == len(b) and len(a), (len(a), len(b))
+    m = sum((x - y) * (x - y) for x, y in zip(a[::5], b[::5])) / len(a[::5]); return 99.0 if m == 0 else 10 * __import__('math').log10(1023 * 1023 / m)
 def sound(src, out, a, n, head, tail, rate, track=0, otrack=0):
     if not out: return
     x, y = pcm(src, track), pcm(out, otrack); st = [s for s in probe(out)['streams'] if s['codec_type'] == 'audio'][otrack]; k = 4 * st['channels']
@@ -158,6 +164,12 @@ def main():
     if a and b: say('made at its SDR twin: the same frames', hashes(b) == ha and len(ha) == 12)
     r, o, e = mt('make', hq, OUT, 'prores-422hq', 'lut=' + os.path.join(W, 'gone.cube')); say('a LUT that is not there: told', r != 0 and 'LUT is not there' in e, e)
     r, o, e = mt('make', hq, OUT, 'prores-422hq', 'ocio=ACES_2.0|ACEScct|No such view'); say('a view the config does not have: told', r != 0 and 'OCIO' in e, e)
+    # ProRes against the pictures as drawn: Apple's encoder, or FFmpeg's at the step we choose for each frame (Apple's sizes)
+    print('PRORES, AGAINST THE DRAWN PICTURE')
+    for name, least in (('untagged.mov', 70), ('light.mov', 45)):
+        p = make(f'{name}: no colour tags in the file', name, 'prores-422hq', 'Straight')
+        if p: x = drawn(s(name), p); say('the numbers are the file\'s, as close as Apple\'s ProRes keeps them', x >= least, f'{x:.1f} dB')
+        if p: z = [int(x) for x in subprocess.run([os.path.join(FF, 'bin', 'ffprobe' + EXE), '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=size', '-of', 'csv=p=0', p], capture_output=True, text=True).stdout.split()]; say('no frame larger than Apple\'s largest', max(z) <= 946_000, f'largest {max(z)}, all {sum(z) / 1e6:.1f} MB')
     print('FASTER'); own = 'videotoolbox' if MAC else 'd3d12va'
     for d, way, least in (('h264', 'Card', 30), ('hevc-10', 'Straight', 30)):
         r, o, e = mt('make', hq, OUT, d, 'faster=1', 'in=10', 'out=57'); p = o.split('\t')[0] if r == 0 else None; say(f'{d}: by the computer\'s own encoder', r == 0 and own in o, o.split('\t', 1)[-1].split('\n')[0] if r == 0 else e)
