@@ -78,7 +78,7 @@ fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: 
             let c = (*fr).data as *mut ff::AVHWFramesContext; (*c).format = P::AV_PIX_FMT_D3D12; (*c).sw_format = format; (*c).width = width as i32; (*c).height = height as i32;
             if let Err(w) = ok(ff::av_hwframe_ctx_init(fr), "The graphics card's encoder did not start") { ff::av_buffer_unref(&mut fr); return Err(w) }
             let r = e.raw(); r.hw_frames_ctx = ff::av_buffer_ref(fr); r.pix_fmt = P::AV_PIX_FMT_D3D12; r.max_b_frames = 0; r.gop_size = (rate.as_f64().round() as i32 * 2).max(12); up = Some(Up(fr));
-            match aim { Aim::Size(_) => {} Aim::Quality(q) => { e.set("rc_mode", "CQP")?; e.set("qp", &card_quality(*q).to_string())?; } Aim::Bitrate { average, max } => { e.set("rc_mode", "VBR")?; let r = e.raw(); r.bit_rate = *average as i64 * 1000; r.rc_max_rate = *max as i64 * 1000; r.rc_buffer_size = (*max as i64 * 2000).min(i32::MAX as i64) as i32; } }
+            match aim { Aim::Size(_) => {} Aim::Quality(q) => { e.set("rc_mode", "CQP")?; e.set("qp", &card_quality(*q, matches!(d.encode, Kind::Hevc { .. })).to_string())?; } Aim::Bitrate { average, max } => { e.set("rc_mode", "VBR")?; let r = e.raw(); r.bit_rate = *average as i64 * 1000; r.rc_max_rate = *max as i64 * 1000; r.rc_buffer_size = (*max as i64 * 2000).min(i32::MAX as i64) as i32; } }
             if matches!(d.encode, Kind::Hevc { .. }) && matches!(d.container(), Container::Mov | Container::Mp4) { e.raw().codec_tag = u32::from_le_bytes(*b"hvc1"); }
         },
         // Apple's, for speed: on the media hardware or not at all
@@ -102,8 +102,9 @@ fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: 
     e.open().map_err(|w| if d.options.is_empty() { w } else { format!("{w} Look at the encoder's options.") })?; Ok((e, up))
 }
 
-/// x264's and x265's numbers as the graphics card's fixed step (a first setting, 2026-12-17: to be measured on real pictures).
-fn card_quality(crf: u8) -> u8 { (crf as i32 + 4).clamp(1, 51) as u8 }
+/// x264's and x265's numbers as the graphics card's fixed step, for about the same size and look: H.264 one more, 10-bit
+/// HEVC sixteen more (measured on an RTX 4090 with two drawn clips, 2026-12-17; another card may differ).
+fn card_quality(crf: u8, hevc: bool) -> u8 { (crf as i32 + if hevc { 16 } else { 1 }).clamp(1, 51) as u8 }
 /// (Its 10-bit HEVC without alpha takes 16 less for x265's look and size, its H.264 the same number: measured on two drawn clips, 2026-12-17.)
 /// x265's numbers on Apple's scale, where more is better: about the same look on drawn and on noisy pictures (measured 2026-12-17).
 fn apple_quality(crf: u8) -> f64 { (118.0 - 2.15 * crf as f64).clamp(5.0, 100.0).round() }
