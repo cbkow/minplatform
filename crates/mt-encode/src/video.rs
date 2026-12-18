@@ -18,34 +18,58 @@ impl Drop for Up { fn drop(&mut self) { unsafe { ff::av_buffer_unref(&mut self.0
 /// it is Apple's equal. So each frame is encoded at the finest step whose frame is no larger than Apple's largest for the
 /// type - measured there, in bits a pixel - beginning at the step of the frame before. A plain picture takes one encode at
 /// the finest step, a hard one two: its step, and the finer one that proves too large.
-struct Ladder { format: P, d: Delivery, size: (u32, u32), rate: Rate, tags: Tags, more: std::collections::HashMap<u8, Codec>, q: u8, most: usize, ready: std::collections::VecDeque<Packet> }
+struct Ladder { jobs: Option<crossbeam_channel::Sender<(u64, Frame)>>, done: crossbeam_channel::Receiver<(u64, Res<Packet>)>, workers: Vec<std::thread::JoinHandle<()>>, sent: u64, next: u64, held: std::collections::BTreeMap<u64, Packet>, room: usize, closing: bool }
 /// Apple's largest frame, in bits a pixel (measured on noise, 1080p and UHD alike; 1280 x 720 and below get a fifth more).
 fn largest(profile: ProRes, (w, h): (u32, u32)) -> usize { let b = match profile { ProRes::Proxy => 0.755, ProRes::Lt => 1.694, ProRes::Standard => 2.18, ProRes::Hq => 3.647, ProRes::P4444 => 5.46, ProRes::P4444Xq => 8.177 }; let n = w as f64 * h as f64; (n * b * if n <= 1280.0 * 720.0 { 1.2 } else { 1.0 } / 8.0) as usize }
-impl Ladder {
-    fn one(c: &mut Codec, f: &Frame) -> Res<Packet> { c.send(Some(f))?; c.packet()?.ok_or("The encoder gave no frame.".into()) }
-    fn climb(&mut self, main: &mut Codec, f: &Frame) -> Res<()> {
-        let (mut q, mut failed, mut best): (u8, u8, Option<(u8, Packet)>) = (self.q, 0, None);
-        loop {
-            let c = if q == 1 { &mut *main } else { if !self.more.contains_key(&q) { let c = open("prores_ks", self.format, &self.d, self.size, self.rate, self.tags, None, Some(q))?.0; self.more.insert(q, c); } self.more.get_mut(&q).expect("put there") };
-            let mut p = Self::one(c, f)?; let n = p.raw().size as usize;
-            if n <= self.most {
-                // how much larger the next finer step is, at the least: no use trying it when this one is that close
-                let grows = match q { 2 => 0.35, 3 => 0.22, 4 => 0.16, 5 => 0.11, q => 0.6 / q as f64 };
-                best = Some((q, p)); if q == 1 || failed == q - 1 || n as f64 * (1.0 + grows) > self.most as f64 { break } q -= 1;
-            } else {
-                failed = failed.max(q); if best.is_some() { break } if q >= 64 { best = Some((q, p)); break }
-                q = (if n > self.most * 3 / 2 { (q as f64 * n as f64 / self.most as f64).ceil() as u8 } else { q + 1 }).clamp(q + 1, 64);
-            }
+/// One frame at the finest step that fits `most`, beginning at the step another frame ended on. Every frame of ProRes stands
+/// alone, so each of the threads has encoders of its own, one for a step, opened when it is first needed.
+fn climb(more: &mut std::collections::HashMap<u8, Codec>, open_at: &dyn Fn(u8) -> Res<Codec>, last: &std::sync::atomic::AtomicU8, most: usize, f: &Frame) -> Res<Packet> {
+    use std::sync::atomic::Ordering::Relaxed; let (mut q, mut failed, mut best): (u8, u8, Option<(u8, Packet)>) = (last.load(Relaxed).max(1), 0, None);
+    loop {
+        if !more.contains_key(&q) { more.insert(q, open_at(q)?); } let c = more.get_mut(&q).expect("put there");
+        c.send(Some(f))?; let mut p = c.packet()?.ok_or("The encoder gave no frame.")?; let n = p.raw().size as usize;
+        if n <= most {
+            // how much larger the next finer step is, at the least: no use trying it when this one is that close
+            let grows = match q { 2 => 0.35, 3 => 0.22, 4 => 0.16, 5 => 0.11, q => 0.6 / q as f64 };
+            best = Some((q, p)); if q == 1 || failed == q - 1 || n as f64 * (1.0 + grows) > most as f64 { break } q -= 1;
+        } else {
+            failed = failed.max(q); if best.is_some() { break } if q >= 64 { best = Some((q, p)); break }
+            q = (if n > most * 3 / 2 { (q as f64 * n as f64 / most as f64).ceil() as u8 } else { q + 1 }).clamp(q + 1, 64);
         }
-        let (q, p) = best.expect("the loop ends with one"); self.q = q; self.ready.push_back(p); Ok(())
+    }
+    let (q, p) = best.expect("the loop ends with one"); last.store(q, Relaxed); Ok(p)
+}
+impl Ladder {
+    fn new(format: P, d: &Delivery, size: (u32, u32), rate: Rate, tags: Tags, most: usize) -> Ladder {
+        let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 16); let (jobs, work) = crossbeam_channel::bounded::<(u64, Frame)>(n * 2); let (tell, done) = crossbeam_channel::unbounded(); let last = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(1));
+        let workers = (0..n).map(|_| { let (work, tell, last, d) = (work.clone(), tell.clone(), last.clone(), d.clone()); std::thread::spawn(move || {
+            let mut more = std::collections::HashMap::new(); let open_at = |q: u8| open("prores_ks", format, &d, size, rate, tags, None, Some(q)).map(|o| o.0);
+            for (i, f) in work { if tell.send((i, climb(&mut more, &open_at, &last, most, &f))).is_err() { return } } }) }).collect();
+        Ladder { jobs: Some(jobs), done, workers, sent: 0, next: 0, held: Default::default(), room: n * 3, closing: false }
+    }
+    fn take(&mut self) -> Res<()> { let (i, r) = self.done.recv().map_err(|_| "The encoder's threads ended unexpectedly.".to_string())?; self.held.insert(i, r?); Ok(()) }
+    fn send(&mut self, f: &Frame) -> Res<()> {
+        let c = Frame(unsafe { ff::av_frame_clone(f.0) }); if c.0.is_null() { return Err("No memory for a picture.".into()) }
+        self.jobs.as_ref().ok_or("The encoder has ended.")?.send((self.sent, c)).map_err(|_| "The encoder's threads ended unexpectedly.".to_string())?; self.sent += 1;
+        while (self.sent - self.next) as usize > self.room + self.held.len() { self.take()?; } Ok(())
+    }
+    /// The next frame in order, if it is done; once `closing`, it is waited for.
+    fn packet(&mut self) -> Res<Option<Packet>> {
+        loop {
+            if let Some(p) = self.held.remove(&self.next) { self.next += 1; return Ok(Some(p)) } if self.next == self.sent { return Ok(None) }
+            if self.closing { self.take()?; } else { match self.done.try_recv() { Ok((i, r)) => { self.held.insert(i, r?); } Err(_) => return Ok(None) } }
+        }
     }
 }
+impl Drop for Ladder { fn drop(&mut self) { self.jobs = None; while self.done.recv().is_ok() {} for w in self.workers.drain(..) { let _ = w.join(); } } }
 impl Encoder {
     /// The next packet the encoder has finished.
-    pub fn packet(&mut self) -> Res<Option<Packet>> { match &mut self.ladder { Some(l) => Ok(l.ready.pop_front()), None => self.codec.packet() } }
+    pub fn packet(&mut self) -> Res<Option<Packet>> { match &mut self.ladder { Some(l) => l.packet(), None => self.codec.packet() } }
+    /// No more frames: what is still being made is waited for by `packet`.
+    pub fn finish(&mut self) -> Res<()> { match &mut self.ladder { Some(l) => { l.closing = true; Ok(()) } None => self.codec.send(None) } }
     /// A frame for the encoder; one in memory is handed to the graphics card first where the encoder is there.
     pub fn send(&mut self, f: &Frame) -> Res<()> {
-        if let Some(l) = &mut self.ladder { return l.climb(&mut self.codec, f) }
+        if let Some(l) = &mut self.ladder { return l.send(f) }
         let Some(u) = &self.up else { return self.codec.send(Some(f)) };
         unsafe { let h = Frame::new(); ok(ff::av_hwframe_get_buffer(u.0, h.0, 0), "The graphics card gave no room for a picture")?; ok(ff::av_hwframe_transfer_data(h.0, f.0, 0), "The picture could not be handed to the graphics card")?; ok(ff::av_frame_copy_props(h.0, f.0), "The picture could not be handed to the graphics card")?; self.codec.send(Some(&h)) }
     }
@@ -83,7 +107,7 @@ pub fn encoder_of(d: &Delivery, (width, height): (u32, u32), rate: Rate, tags: T
     for (name, format) in tries {
         // FFmpeg's ProRes by our own choice of step, unless the person set its options, or there is alpha (Apple's frames with alpha have no such limit)
         let stepped = match &d.encode { Kind::Prores { profile } if name == "prores_ks" && d.options.is_empty() && !alpha => Some(*profile), _ => None };
-        match open(name, format, d, (width, height), rate, tags, pass, stepped.map(|_| 1)) { Ok((codec, up)) => return Ok(Encoder { codec, format, up, ladder: stepped.map(|p| Ladder { format, d: d.clone(), size: (width, height), rate, tags, more: Default::default(), q: 1, most: largest(p, (width, height)), ready: Default::default() }) }), Err(e) => { log::info!("{name}: {e}"); last = e; } }
+        match open(name, format, d, (width, height), rate, tags, pass, stepped.map(|_| 1)) { Ok((codec, up)) => return Ok(Encoder { codec, format, up, ladder: stepped.map(|p| Ladder::new(format, d, (width, height), rate, tags, largest(p, (width, height)))) }), Err(e) => { log::info!("{name}: {e}"); last = e; } }
     }
     Err(last)
 }
@@ -130,7 +154,7 @@ fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: 
             let n = match profile { ProRes::Proxy => "proxy", ProRes::Lt => "lt", ProRes::Standard => "standard", ProRes::Hq => "hq", ProRes::P4444 => "4444", ProRes::P4444Xq => if name == "prores_ks" { "4444xq" } else { "xq" } };
             e.set("profile", n)?; if name == "prores_ks" { e.set("vendor", "apl0")?; } else { e.set("allow_sw", "1")?; }
             // one frame in, one frame out: the frame is judged by its size before the next is given
-            if let Some(q) = step { let r = e.raw(); r.flags |= ff::AV_CODEC_FLAG_QSCALE as i32; r.global_quality = q as i32 * ff::FF_QP2LAMBDA as i32; r.thread_type = ff::FF_THREAD_SLICE as i32; }
+            if let Some(q) = step { let r = e.raw(); r.flags |= ff::AV_CODEC_FLAG_QSCALE as i32; r.global_quality = q as i32 * ff::FF_QP2LAMBDA as i32; r.thread_count = 1; }
         }
         _ => {}
     }
@@ -226,7 +250,7 @@ impl Work<'_> {
     }
     fn one_black(&self, mut e: Encoder) -> Res<Packet> {
         let mut f = black(e.format, self.picked.width as i32, self.picked.height as i32, self.tags)?; f.raw().pts = 0;
-        e.send(&f)?; e.codec.send(None)?; e.packet()?.ok_or("The encoder made no black frame.".into())
+        e.send(&f)?; e.finish()?; e.packet()?.ok_or("The encoder made no black frame.".into())
     }
 
     fn encode(&self, mut reader: Reader, mut e: Encoder, out: &Sender, share: &Share) -> Res<()> {
@@ -267,7 +291,7 @@ impl Work<'_> {
         }
         if let Some(mut c) = card { while let Some(mut f) = c.pull()? { if e.format == P::AV_PIX_FMT_AYUV { premultiply(&mut f); } put(&mut e, &mut conv.run(f, self.tags)?)?; } }
         for _ in 0..l.tail { put(&mut e, dark.as_mut().unwrap())?; }
-        e.codec.send(None)?; Self::drain(&mut e, out)
+        e.finish()?; Self::drain(&mut e, out)
     }
     fn drain(e: &mut Encoder, out: &Sender) -> Res<()> { while let Some(mut p) = e.packet()? { let d = p.raw().dts; out.picture(p, d)?; } Ok(()) }
 }
