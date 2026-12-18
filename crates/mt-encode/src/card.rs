@@ -53,7 +53,7 @@ struct Step { key: (usize, usize), across: (wgpu::Buffer, wgpu::Buffer, wgpu::Bu
 impl Drop for Card { fn drop(&mut self) { if let Some(p) = self.color.take() { *CHAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(p); } } }
 
 /// The planar format the card writes for an encoder's own; FFmpeg only interleaves after that.
-pub fn planar(encoder: P) -> P { match encoder { P::AV_PIX_FMT_P210LE => P::AV_PIX_FMT_YUV422P10LE, P::AV_PIX_FMT_P416LE => P::AV_PIX_FMT_YUV444P16LE, P::AV_PIX_FMT_AYUV64LE => P::AV_PIX_FMT_YUVA444P16LE, P::AV_PIX_FMT_AYUV => P::AV_PIX_FMT_YUVA444P, p => p } }
+pub fn planar(encoder: P) -> P { match encoder { P::AV_PIX_FMT_NV12 => P::AV_PIX_FMT_YUV420P, P::AV_PIX_FMT_P010LE => P::AV_PIX_FMT_YUV420P10LE, P::AV_PIX_FMT_P210LE => P::AV_PIX_FMT_YUV422P10LE, P::AV_PIX_FMT_P416LE => P::AV_PIX_FMT_YUV444P16LE, P::AV_PIX_FMT_AYUV64LE => P::AV_PIX_FMT_YUVA444P16LE, P::AV_PIX_FMT_AYUV => P::AV_PIX_FMT_YUVA444P, p => p } }
 
 /// What the output's colour tags are. A chain ends in Rec.709 video; RGB becomes Y'CbCr of its own primaries; the rest stays.
 pub fn tags(t: Tags, rgb: bool, colored: bool) -> Tags {

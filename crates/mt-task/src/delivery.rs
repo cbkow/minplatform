@@ -91,6 +91,8 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub alpha: Option<Alpha>,
     /// where the sound is compressed: kilobits a second, all channels; not said = 160 for each channel
     #[serde(default, skip_serializing_if = "Option::is_none")] pub sound_kbps: Option<u32>,
+    /// H.264 and HEVC by the computer's own encoder - Apple's, the graphics card's - where it has one
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub faster: bool,
     #[serde(default = "default_pattern")] pub file_name: String,
     /// what a newer version wrote and this one does not know
     #[serde(flatten)] pub other: Map<String, Value>,
@@ -101,7 +103,7 @@ fn default_pattern() -> String { name::DEFAULT_PATTERN.into() }
 
 impl Delivery {
     pub fn new(name: &str, encode: Codec) -> Delivery {
-        Delivery { format: FORMAT, id: uuid::Uuid::new_v4().to_string(), name: name.into(), encode, size: Size::Source, sound: SoundChoice::AsIs, color: true, head: Pad::NONE, tail: None, dither: true, holder: None, options: String::new(), alpha: None, sound_kbps: None, file_name: default_pattern(), other: Map::new() }
+        Delivery { format: FORMAT, id: uuid::Uuid::new_v4().to_string(), name: name.into(), encode, size: Size::Source, sound: SoundChoice::AsIs, color: true, head: Pad::NONE, tail: None, dither: true, holder: None, options: String::new(), alpha: None, sound_kbps: None, faster: false, file_name: default_pattern(), other: Map::new() }
     }
     /// What comes with the application. Their identities never change.
     pub fn built_in() -> Vec<Delivery> {
@@ -147,6 +149,8 @@ impl Delivery {
         match &self.encode { Codec::Prores { profile } => matches!(profile, ProRes::P4444 | ProRes::P4444Xq) && self.alpha != Some(Alpha::Flatten), Codec::Hevc { .. } if self.alpha == Some(Alpha::Keep) => true, Codec::Command { .. } => true, _ => self.pixels().is_some_and(|p| p.contains("yuva")) }
     }
     /// HEVC with alpha is another encoder's work (Apple's), in 8 bits.
+    /// Asked to be made by the computer's own encoder. (HEVC with alpha is Apple's in any case.)
+    pub fn is_faster(&self) -> bool { self.faster && matches!(self.encode, Codec::H264 { .. } | Codec::Hevc { .. }) && !self.is_hevc_alpha() }
     pub fn is_hevc_alpha(&self) -> bool { matches!(self.encode, Codec::Hevc { .. }) && self.alpha == Some(Alpha::Keep) }
     /// The pixels the options name, by FFmpeg's word.
     pub fn pixels(&self) -> Option<String> { crate::options::parse(&self.options).ok()?.into_iter().rev().find(|o| o.0 == "pix_fmt").map(|o| o.1) }

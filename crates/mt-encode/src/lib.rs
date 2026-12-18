@@ -18,4 +18,4 @@ mod video;
 
 pub use input::{probe, Facts};
 pub use job::{run, Done, Job};
-pub use video::try_encoder;
+pub use video::{faster, try_encoder};

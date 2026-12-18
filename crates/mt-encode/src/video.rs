@@ -6,7 +6,27 @@ use std::ptr;
 use ff::AVPixelFormat as P;
 
 /// The encoder for a delivery, open, with the pixel format it takes.
-pub struct Encoder { pub codec: Codec, pub format: P }
+pub struct Encoder { pub codec: Codec, pub format: P, /// the graphics card's frames, where its encoder takes only those
+    up: Option<Up> }
+/// Frames on the graphics card for an encoder there (Direct3D 12).
+pub struct Up(*mut ff::AVBufferRef);
+unsafe impl Send for Up {}
+impl Drop for Up { fn drop(&mut self) { unsafe { ff::av_buffer_unref(&mut self.0) } } }
+impl Encoder {
+    /// A frame for the encoder; one in memory is handed to the graphics card first where the encoder is there.
+    pub fn send(&mut self, f: &Frame) -> Res<()> {
+        let Some(u) = &self.up else { return self.codec.send(Some(f)) };
+        unsafe { let h = Frame::new(); ok(ff::av_hwframe_get_buffer(u.0, h.0, 0), "The graphics card gave no room for a picture")?; ok(ff::av_hwframe_transfer_data(h.0, f.0, 0), "The picture could not be handed to the graphics card")?; ok(ff::av_frame_copy_props(h.0, f.0), "The picture could not be handed to the graphics card")?; self.codec.send(Some(&h)) }
+    }
+}
+/// The computer's own encoder for H.264 or HEVC, if this build knows one for this system.
+fn own(hevc: bool) -> Option<(&'static str, P)> { let f = if hevc { P::AV_PIX_FMT_P010LE } else { P::AV_PIX_FMT_NV12 }; if cfg!(target_os = "macos") { Some((if hevc { "hevc_videotoolbox" } else { "h264_videotoolbox" }, f)) } else if cfg!(windows) { Some((if hevc { "hevc_d3d12va" } else { "h264_d3d12va" }, f)) } else { None } }
+fn is_own(name: &str) -> bool { name.ends_with("_videotoolbox") && name != "prores_videotoolbox" || name.ends_with("_d3d12va") }
+/// Which of H.264 and HEVC this computer encodes itself: each is started once, on nothing.
+pub fn faster() -> (bool, bool) {
+    let t = Tags { primaries: ff::AVColorPrimaries::AVCOL_PRI_BT709, transfer: ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709, matrix: ff::AVColorSpace::AVCOL_SPC_BT709, range: ff::AVColorRange::AVCOL_RANGE_MPEG, chroma: ff::AVChromaLocation::AVCHROMA_LOC_LEFT };
+    let can = |hevc: bool| { let d = Delivery { faster: true, ..Delivery::new("try", if hevc { Kind::Hevc { aim: FIRST, speed: Speed::Medium } } else { Kind::H264 { aim: FIRST, speed: Speed::Medium } }) }; encoder(&d, (1920, 1080), Rate::new(25, 1), t, false).is_ok_and(|e| is_own(&e.codec.name())) }; (can(false), can(true))
+}
 
 fn speed(s: Speed) -> &'static str { match s { Speed::Faster => "faster", Speed::Fast => "fast", Speed::Medium => "medium", Speed::Slow => "slow", Speed::Slower => "slower" } }
 
@@ -16,9 +36,10 @@ pub fn encoder(d: &Delivery, size: (u32, u32), rate: Rate, tags: Tags, alpha: bo
 pub fn encoder_of(d: &Delivery, (width, height): (u32, u32), rate: Rate, tags: Tags, alpha: bool, pass: Option<&Pass>) -> Res<Encoder> {
     let mut last = String::new(); let named = match d.pixels() { Some(p) => { let f = unsafe { ff::av_get_pix_fmt(c(&p).as_ptr()) }; if f == P::AV_PIX_FMT_NONE { return Err(format!("\u{201c}{p}\u{201d} is not a pixel format.")) } Some(f) } None => None };
     let tries: Vec<(&str, P)> = match &d.encode {
-        Kind::H264 { .. } => vec![("libx264", named.unwrap_or(P::AV_PIX_FMT_YUV420P))],
+        // the computer's own first where it was asked for; the other when it will not start
+        Kind::H264 { .. } => own(false).filter(|_| d.is_faster() && named.is_none()).into_iter().chain([("libx264", named.unwrap_or(P::AV_PIX_FMT_YUV420P))]).collect(),
         Kind::Hevc { .. } if alpha && d.is_hevc_alpha() => { if !cfg!(target_os = "macos") { return Err("HEVC with alpha can only be made on a Mac for now. ProRes 4444 keeps alpha here.".into()) } vec![("hevc_videotoolbox", P::AV_PIX_FMT_AYUV)] }
-        Kind::Hevc { .. } => vec![("libx265", named.unwrap_or(P::AV_PIX_FMT_YUV420P10LE))],
+        Kind::Hevc { .. } => own(true).filter(|_| d.is_faster() && named.is_none()).into_iter().chain([("libx265", named.unwrap_or(P::AV_PIX_FMT_YUV420P10LE))]).collect(),
         Kind::Other { encoder, .. } => vec![(encoder.as_str(), named.unwrap_or(P::AV_PIX_FMT_YUV420P))],
         Kind::Command { .. } => return Err("A command has no encoder of ours.".into()),
         Kind::Prores { profile } => {
@@ -28,7 +49,7 @@ pub fn encoder_of(d: &Delivery, (width, height): (u32, u32), rate: Rate, tags: T
             if cfg!(target_os = "macos") { vec![("prores_videotoolbox", if !four { P::AV_PIX_FMT_P210LE } else if alpha { P::AV_PIX_FMT_AYUV64LE } else { P::AV_PIX_FMT_P416LE }), ks] } else { vec![ks] }
         }
     };
-    for (name, format) in tries { match open(name, format, d, (width, height), rate, tags, pass) { Ok(codec) => return Ok(Encoder { codec, format }), Err(e) => { log::info!("{name}: {e}"); last = e; } } }
+    for (name, format) in tries { match open(name, format, d, (width, height), rate, tags, pass) { Ok((codec, up)) => return Ok(Encoder { codec, format, up }), Err(e) => { log::info!("{name}: {e}"); last = e; } } }
     Err(last)
 }
 /// The look a file under a size begins with: if that fits, it stays.
@@ -39,7 +60,7 @@ pub fn try_encoder(d: &Delivery) -> Res<String> {
     let size = match d.size { mt_task::delivery::Size::Fixed { width, height } => (width, height), _ => (1920, 1080) }; let t = Tags { primaries: ff::AVColorPrimaries::AVCOL_PRI_BT709, transfer: ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709, matrix: ff::AVColorSpace::AVCOL_SPC_BT709, range: ff::AVColorRange::AVCOL_RANGE_MPEG, chroma: ff::AVChromaLocation::AVCHROMA_LOC_LEFT };
     encoder(d, size, Rate::new(25, 1), t, false).map(|e| e.codec.name())
 }
-fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: Rate, t: Tags, pass: Option<&Pass>) -> Res<Codec> {
+fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: Rate, t: Tags, pass: Option<&Pass>) -> Res<(Codec, Option<Up>)> {
     let mut e = Codec::encoder(name)?; if unsafe { (*(*e.0).codec).type_ } != ff::AVMediaType::AVMEDIA_TYPE_VIDEO { return Err(format!("{name} does not encode pictures.")) } let r = e.raw();
     r.width = width as i32; r.height = height as i32; r.pix_fmt = format; r.sample_aspect_ratio = ff::AVRational { num: 1, den: 1 };
     r.time_base = ff::AVRational { num: rate.den as i32, den: rate.num as i32 }; r.framerate = ff::AVRational { num: rate.num as i32, den: rate.den as i32 };
@@ -47,9 +68,24 @@ fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: 
     r.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as i32; r.thread_count = 0;
     // a size is reached by `job::within`; asked for alone (a try), it is a quality
     let plain = if d.at_most().is_some() { Some(d.aimed(FIRST)) } else { None }; let d = plain.as_ref().unwrap_or(d);
-    let apple = name == "hevc_videotoolbox"; let notes = match pass.filter(|_| !apple) { None => None, Some(p) => { let n = p.notes.to_string_lossy().into_owned(); e.raw().flags |= if p.second { ff::AV_CODEC_FLAG_PASS2 } else { ff::AV_CODEC_FLAG_PASS1 } as i32; if name == "libx264" { e.set("stats", &n)?; e.set("fastfirstpass", "0")?; None } else { Some(format!("pass={}:slow-firstpass=1:stats='{n}'", if p.second { 2 } else { 1 })) } } };
+    let apple = is_own(name); let mut up = None; let notes = match pass.filter(|_| !apple) { None => None, Some(p) => { let n = p.notes.to_string_lossy().into_owned(); e.raw().flags |= if p.second { ff::AV_CODEC_FLAG_PASS2 } else { ff::AV_CODEC_FLAG_PASS1 } as i32; if name == "libx264" { e.set("stats", &n)?; e.set("fastfirstpass", "0")?; None } else { Some(format!("pass={}:slow-firstpass=1:stats='{n}'", if p.second { 2 } else { 1 })) } } };
     let aimed = |e: &mut Codec, aim: &Aim, s: Speed| -> Res<()> { e.set("preset", speed(s))?; match aim { Aim::Size(_) => Ok(()), Aim::Quality(q) => e.set("crf", &q.to_string()), Aim::Bitrate { average, .. } if pass.is_some() => { e.raw().bit_rate = *average as i64 * 1000; Ok(()) } Aim::Bitrate { average, max } => { let r = e.raw(); r.bit_rate = *average as i64 * 1000; r.rc_max_rate = *max as i64 * 1000; r.rc_buffer_size = (*max as i64 * 2000).min(i32::MAX as i64) as i32; Ok(()) } } };
     match &d.encode {
+        // Direct3D 12: the encoder takes frames that are on the graphics card, and no B-frames (with them it did not start here)
+        Kind::H264 { aim, .. } | Kind::Hevc { aim, .. } if name.ends_with("_d3d12va") => unsafe {
+            let mut dev = ptr::null_mut(); ok(ff::av_hwdevice_ctx_create(&mut dev, ff::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D12VA, ptr::null(), ptr::null_mut(), 0), "The graphics card's encoder did not start")?;
+            let mut fr = ff::av_hwframe_ctx_alloc(dev); ff::av_buffer_unref(&mut dev); if fr.is_null() { return Err("The graphics card gave no room for pictures.".into()) }
+            let c = (*fr).data as *mut ff::AVHWFramesContext; (*c).format = P::AV_PIX_FMT_D3D12; (*c).sw_format = format; (*c).width = width as i32; (*c).height = height as i32;
+            if let Err(w) = ok(ff::av_hwframe_ctx_init(fr), "The graphics card's encoder did not start") { ff::av_buffer_unref(&mut fr); return Err(w) }
+            let r = e.raw(); r.hw_frames_ctx = ff::av_buffer_ref(fr); r.pix_fmt = P::AV_PIX_FMT_D3D12; r.max_b_frames = 0; r.gop_size = (rate.as_f64().round() as i32 * 2).max(12); up = Some(Up(fr));
+            match aim { Aim::Size(_) => {} Aim::Quality(q) => { e.set("rc_mode", "CQP")?; e.set("qp", &card_quality(*q).to_string())?; } Aim::Bitrate { average, max } => { e.set("rc_mode", "VBR")?; let r = e.raw(); r.bit_rate = *average as i64 * 1000; r.rc_max_rate = *max as i64 * 1000; r.rc_buffer_size = (*max as i64 * 2000).min(i32::MAX as i64) as i32; } }
+            if matches!(d.encode, Kind::Hevc { .. }) && matches!(d.container(), Container::Mov | Container::Mp4) { e.raw().codec_tag = u32::from_le_bytes(*b"hvc1"); }
+        },
+        // Apple's, for speed: on the media hardware or not at all
+        Kind::H264 { aim, .. } | Kind::Hevc { aim, .. } if name.ends_with("_videotoolbox") && !d.is_hevc_alpha() => {
+            if name == "h264_videotoolbox" { e.set("profile", "high")?; } else if matches!(d.container(), Container::Mov | Container::Mp4) { e.raw().codec_tag = u32::from_le_bytes(*b"hvc1"); }
+            match aim { Aim::Size(_) => {} Aim::Quality(q) => { let r = e.raw(); r.flags |= ff::AV_CODEC_FLAG_QSCALE as i32; r.global_quality = ((if name == "h264_videotoolbox" { apple_quality(*q) } else { apple_quality(*q) - 16.0 }).max(5.0) * ff::FF_QP2LAMBDA as f64) as i32; } Aim::Bitrate { average, max } => { let r = e.raw(); r.bit_rate = *average as i64 * 1000; r.rc_max_rate = *max as i64 * 1000; } }
+        }
         Kind::H264 { aim, speed: s } => aimed(&mut e, aim, *s)?,
         // x265 writes alpha too, but Apple's decoders read it wrong; Apple's own encoder is right, with the colours multiplied
         // by the alpha (`premultiply`), which is how it labels the file
@@ -63,9 +99,12 @@ fn open(name: &str, format: P, d: &Delivery, (width, height): (u32, u32), rate: 
     }
     // the person's own come last: they win
     for (k, v) in mt_task::options::parse(&d.options)? { if k == "pix_fmt" { continue } if k == "tag" || k == "vtag" { let b: [u8; 4] = v.as_bytes().try_into().map_err(|_| "A tag has four letters.".to_string())?; e.raw().codec_tag = u32::from_le_bytes(b); continue } if let Some(n) = notes.as_ref().filter(|_| k == "x265-params") { e.option(&k, &format!("{v}:{n}"))?; continue } e.option(&k, &v)?; }
-    e.open().map_err(|w| if d.options.is_empty() { w } else { format!("{w} Look at the encoder's options.") })?; Ok(e)
+    e.open().map_err(|w| if d.options.is_empty() { w } else { format!("{w} Look at the encoder's options.") })?; Ok((e, up))
 }
 
+/// x264's and x265's numbers as the graphics card's fixed step (a first setting, 2026-12-17: to be measured on real pictures).
+fn card_quality(crf: u8) -> u8 { (crf as i32 + 4).clamp(1, 51) as u8 }
+/// (Its 10-bit HEVC without alpha takes 16 less for x265's look and size, its H.264 the same number: measured on two drawn clips, 2026-12-17.)
 /// x265's numbers on Apple's scale, where more is better: about the same look on drawn and on noisy pictures (measured 2026-12-17).
 fn apple_quality(crf: u8) -> f64 { (118.0 - 2.15 * crf as f64).clamp(5.0, 100.0).round() }
 /// Colours times alpha, in an 8-bit 4:4:4 picture of legal range.
@@ -149,14 +188,14 @@ impl Work<'_> {
     }
     fn one_black(&self, mut e: Encoder) -> Res<Packet> {
         let mut f = black(e.format, self.picked.width as i32, self.picked.height as i32, self.tags)?; f.raw().pts = 0;
-        e.codec.send(Some(&f))?; e.codec.send(None)?; e.codec.packet()?.ok_or("The encoder made no black frame.".into())
+        e.send(&f)?; e.codec.send(None)?; e.codec.packet()?.ok_or("The encoder made no black frame.".into())
     }
 
     fn encode(&self, mut reader: Reader, mut e: Encoder, out: &Sender, share: &Share) -> Res<()> {
         let l = self.lengths; let mut at = 0i64;
         let mut put = |e: &mut Encoder, f: &mut Frame| -> Res<()> { let r = f.raw(); r.pts = at; r.duration = 1;
             // program and black each begin with a whole picture, so that nothing of the one is left in the other
-            r.pict_type = if at == l.head || at == l.head + l.program { ff::AVPictureType::AV_PICTURE_TYPE_I } else { ff::AVPictureType::AV_PICTURE_TYPE_NONE }; r.flags &= !(ff::AV_FRAME_FLAG_KEY as i32); at += 1; e.codec.send(Some(f))?; share.count(); Self::drain(e, out) };
+            r.pict_type = if at == l.head || at == l.head + l.program { ff::AVPictureType::AV_PICTURE_TYPE_I } else { ff::AVPictureType::AV_PICTURE_TYPE_NONE }; r.flags &= !(ff::AV_FRAME_FLAG_KEY as i32); at += 1; e.send(f)?; share.count(); Self::drain(e, out) };
         let mut dark = if l.head + l.tail > 0 { Some(black(e.format, self.picked.width as i32, self.picked.height as i32, self.tags)?) } else { None };
         for _ in 0..l.head { put(&mut e, dark.as_mut().unwrap())?; }
         let dec = Codec::decoder(reader.stream(self.facts.video))?;

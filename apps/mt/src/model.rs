@@ -13,7 +13,10 @@ pub struct Outcome { pub timeline: Timeline, pub program: String, pub lengths: L
 
 /// What was found in the files, by path.
 #[derive(Default)]
-pub struct Files { pub looks: HashMap<String, Look> }
+pub struct Files { pub looks: HashMap<String, Look>, /// which of H.264 and HEVC this computer encodes itself; not known until it was tried
+    pub fast: Option<(bool, bool)> }
+impl Files { /// A delivery that asks for the computer's own encoder gets it here.
+    pub fn is_fast(&self, d: &Delivery) -> bool { d.is_faster() && self.fast.is_none_or(|f| if matches!(d.encode, Codec::H264 { .. }) { f.0 } else { f.1 }) } }
 
 /// `00:01:05:12`, counted from nothing, at the rate's whole number of frames.
 pub fn length(frames: i64, rate: Rate) -> String { let r = (rate.as_f64().round() as i64).max(1); let s = frames.max(0) / r; format!("{:02}:{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60, frames.max(0) % r) }
@@ -47,6 +50,7 @@ impl Files {
     /// What the person should know about this file in this delivery, in sentences; `Wrong` = it cannot be made.
     pub fn notes(&self, i: &Item, d: &Delivery, own_tail: Pad) -> Vec<(Tone, String)> {
         let mut v = vec![]; let facts = match self.looks.get(&i.path) { None | Some(Look::Looking) => return v, Some(Look::Failed(e)) => return vec![(Tone::Wrong, e.clone())], Some(Look::Ready(x)) => x };
+        if d.is_faster() && !self.is_fast(d) { v.push((Tone::Plain, "This computer has no faster encoder for this format, so the file is made the usual way.".into())); }
         if task::colors(i, d) && let Some(l) = &i.color && l.chain.get("engine").and_then(|v| v.as_str()) == Some("lut") && let Some(p) = l.chain.get("path").and_then(|v| v.as_str()) && !Path::new(p).is_file() { v.push((Tone::Wrong, format!("The LUT is not there any more: {}.", p.rsplit(['/', '\\']).next().unwrap_or(p)))); }
         match self.outcome(i, d, own_tail) {
             Err(e) => v.push((Tone::Wrong, e)),
@@ -55,6 +59,7 @@ impl Files {
                 if o.picked.way == Way::Copy { v.push((Tone::Plain, if black { "The program's frames are copied untouched; only the black is made.".into() } else { "The frames are copied untouched.".into() })); }
                 if o.picked.way == Way::Copy && black && matches!(facts.source.scan, way::Scan::TopFirst | way::Scan::BottomFirst) { v.push((Tone::Wrong, "This file is interlaced; black cannot be added to it for now.".into())); }
                 if facts.source.alpha && d.is_hevc_alpha() && !cfg!(target_os = "macos") { v.push((Tone::Wrong, "HEVC with alpha can only be made on a Mac for now. ProRes 4444 keeps alpha here.".into())); }
+                if black && self.is_fast(d) { v.push((Tone::Plain, "The faster encoder\u{2019}s black can be one step off pure black in places. Best quality makes it exact.".into())); }
                 if !o.picked.not_copied.is_empty() { v.push((Tone::Plain, format!("The frames are encoded again. {}", o.picked.not_copied.join(" ")))); }
             }
         }
@@ -71,7 +76,7 @@ impl Files {
         v
     }
     /// What making it keeps busy.
-    fn uses(&self, i: &Item, d: &Delivery, own_tail: Pad) -> Uses { match self.outcome(i, d, own_tail) { Ok(o) if o.picked.way == Way::Copy || matches!(&d.encode, Codec::Command { lines, .. } if !options::is_whole(lines) && options::settings(lines).is_ok_and(|w| options::copies_picture(&w))) => Uses::Disk, Ok(_) if cfg!(target_os = "macos") && matches!(d.encode, Codec::Prores { .. }) => Uses::Hardware, _ => Uses::Processor } }
+    fn uses(&self, i: &Item, d: &Delivery, own_tail: Pad) -> Uses { match self.outcome(i, d, own_tail) { Ok(o) if o.picked.way == Way::Copy || matches!(&d.encode, Codec::Command { lines, .. } if !options::is_whole(lines) && options::settings(lines).is_ok_and(|w| options::copies_picture(&w))) => Uses::Disk, Ok(_) if cfg!(target_os = "macos") && matches!(d.encode, Codec::Prores { .. }) || self.is_fast(d) => Uses::Hardware, _ => Uses::Processor } }
     /// Say so on every output that waits.
     pub fn plan(&self, t: &mut Task) { let u: Vec<Uses> = t.outputs.iter().map(|o| match (t.item(&o.item), t.delivery(&o.delivery)) { (Some(i), Some(d)) => self.uses(i, d, t.own_tail), _ => o.uses }).collect(); for (o, u) in t.outputs.iter_mut().zip(u) { if o.state == State::Waiting { o.uses = u; } } }
     /// One file's trim for the others of its batch: the same frames off the front and off the back. Files too short for it keep theirs and are named.
@@ -104,7 +109,7 @@ pub const VIDEO: [&str; 13] = ["mov", "mp4", "m4v", "mxf", "mkv", "avi", "mts", 
 
 /// A delivery in a few words.
 pub fn summary(d: &Delivery) -> String {
-    let codec = match &d.encode { Codec::Prores { profile } => format!("ProRes {}", match profile { ProRes::Proxy => "Proxy", ProRes::Lt => "LT", ProRes::Standard => "422", ProRes::Hq => "422 HQ", ProRes::P4444 => "4444", ProRes::P4444Xq => "4444 XQ" }), Codec::H264 { .. } => "H.264".into(), Codec::Hevc { .. } => "HEVC 10-bit".into(), Codec::Other { encoder, .. } => encoder.clone(), Codec::Command { lines, extension } => format!("FFmpeg{}  \u{b7}  .{extension}", if options::is_whole(lines) { " command" } else { "" }) }; if d.is_whole_command() { return codec }
+    let codec = match &d.encode { Codec::Prores { profile } => format!("ProRes {}", match profile { ProRes::Proxy => "Proxy", ProRes::Lt => "LT", ProRes::Standard => "422", ProRes::Hq => "422 HQ", ProRes::P4444 => "4444", ProRes::P4444Xq => "4444 XQ" }), Codec::H264 { .. } if d.is_faster() => "H.264, faster".into(), Codec::Hevc { .. } if d.is_faster() => "HEVC 10-bit, faster".into(), Codec::H264 { .. } => "H.264".into(), Codec::Hevc { .. } => "HEVC 10-bit".into(), Codec::Other { encoder, .. } => encoder.clone(), Codec::Command { lines, extension } => format!("FFmpeg{}  \u{b7}  .{extension}", if options::is_whole(lines) { " command" } else { "" }) }; if d.is_whole_command() { return codec }
     let size = match d.size { Size::Source => "Size as it is".to_string(), Size::Fixed { width, height } => format!("{width} x {height}") };
     let sound = match d.sound { SoundChoice::AsIs => "", SoundChoice::Stereo => "  \u{b7}  Stereo", SoundChoice::MixDown51 => "  \u{b7}  5.1 mixed down", SoundChoice::Silent => "  \u{b7}  No sound" };
     let size = match d.at_most() { Some(b) => format!("under {}  \u{b7}  {size}", { let k = bytes(b); k.replace(".0 ", " ") }), None => size };

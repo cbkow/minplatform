@@ -14,7 +14,7 @@ const KINDS: [(Container, &str); 3] = [(Container::Mp4, "MP4"), (Container::Mov,
 const SPEEDS: [(Speed, &str, &str); 5] = [(Speed::Faster, "Faster", "faster"), (Speed::Fast, "Fast", "fast"), (Speed::Medium, "Medium", "medium"), (Speed::Slow, "Slow, smaller files", "slow"), (Speed::Slower, "Slower", "slower")];
 const SIZES: [(u32, u32); 5] = [(1920, 1080), (3840, 2160), (1080, 1920), (1080, 1350), (1080, 1080)];
 // the pickers, the one-line fields, the number fields
-const FORMAT: usize = 0; const KIND: usize = 1; const AIM: usize = 2; const SPEED: usize = 3; const SIZE: usize = 4; const SOUND: usize = 5; const ALPHA: usize = 6;
+const FORMAT: usize = 0; const KIND: usize = 1; const AIM: usize = 2; const SPEED: usize = 3; const SIZE: usize = 4; const SOUND: usize = 5; const ALPHA: usize = 6; const ENCODER: usize = 7;
 const NAME: usize = 0; const AVERAGE: usize = 1; const MOST: usize = 2; const END: usize = 3; const FILE: usize = 4; const OPTIONS: usize = 5; const MEGA: usize = 6;
 const QUALITY: usize = 0; const WIDTH: usize = 1; const HEIGHT: usize = 2; const KBPS: usize = 3; const HEAD: usize = 4; const TAIL: usize = 5;
 
@@ -27,7 +27,7 @@ pub enum Out { None, Cancel, Save, SaveNew }
 pub struct Example { pub name: String, pub size: (u32, u32), pub rate: Rate, pub date: String }
 
 pub struct Editor { pub from: Delivery, /// it may be saved over
-    own: bool, held: bool, rate: Rate, pick: [Picker; 7], line: [TextField; 7], num: [NumberField; 6], slider: Slider, text: TextArea, dither: Switch, cancel: TextButton, save: TextButton, save_new: TextButton, more: bool, more_rect: Rect, bar: ScrollBar,
+    own: bool, held: bool, rate: Rate, pick: [Picker; 8], line: [TextField; 7], num: [NumberField; 6], slider: Slider, text: TextArea, dither: Switch, cancel: TextButton, save: TextButton, save_new: TextButton, more: bool, more_rect: Rect, bar: ScrollBar,
     order: Vec<Slot>, area: Rect, tried: Tried, asked: (String, String), left_out: Vec<String>, stop: Arc<AtomicBool>, tell: mpsc::Sender<(String, String, Result<(), String>)>, told: mpsc::Receiver<(String, String, Result<(), String>)>, wake: Arc<dyn Fn() + Send + Sync> }
 
 /// The same encode as FFmpeg's settings, to go on from.
@@ -50,7 +50,7 @@ impl Editor {
         let mut formats: Vec<&str> = PRORES.iter().map(|x| x.1).collect(); formats.extend(["H.264", "HEVC", "FFmpeg settings"]); let mut sizes = vec!["As it is".to_string()]; sizes.extend(SIZES.iter().map(|s| format!("{} x {}", s.0, s.1))); sizes.push("Other\u{2026}".into()); let size = if d.size == Size::Source { 0 } else { SIZES.iter().position(|s| *s == (w, h)).map_or(SIZES.len() + 1, |i| i + 1) };
         let mut text = TextArea::new(Family::Mono, t::CODE_SIZE_S); text.placeholder = "-c:v libx264 -crf 18 -vf scale=1280:-2".into(); let mut end = "mp4".to_string(); if format == FFMPEG { let (t, e) = as_settings(d); text.set_text(&t); end = e; }
         let (tell, told) = mpsc::channel(); let n = |v: i64, a, b| NumberField::new(v, a, b, 1);
-        let mut e = Editor { from: d.clone(), own, held, rate, pick: [p(formats, format), p(KINDS.iter().map(|k| k.1).collect(), KINDS.iter().position(|k| k.0 == d.container()).unwrap_or(0)), p(vec!["Quality", "Bitrate", "File size"], match aim { Aim::Quality(_) => 0, Aim::Bitrate { .. } => 1, Aim::Size(_) => 2 }), p(SPEEDS.iter().map(|s| s.1).collect(), SPEEDS.iter().position(|s| s.0 == speed).unwrap_or(2)), Picker::new(sizes, size), p(super::ui::SOUNDS.iter().map(|s| s.1).collect(), super::ui::SOUNDS.iter().position(|s| s.0 == d.sound).unwrap_or(0)), p(vec!["Keep", "Flatten over black"], !d.keeps_alpha() as usize)],
+        let mut e = Editor { from: d.clone(), own, held, rate, pick: [p(formats, format), p(KINDS.iter().map(|k| k.1).collect(), KINDS.iter().position(|k| k.0 == d.container()).unwrap_or(0)), p(vec!["Quality", "Bitrate", "File size"], match aim { Aim::Quality(_) => 0, Aim::Bitrate { .. } => 1, Aim::Size(_) => 2 }), p(SPEEDS.iter().map(|s| s.1).collect(), SPEEDS.iter().position(|s| s.0 == speed).unwrap_or(2)), Picker::new(sizes, size), p(super::ui::SOUNDS.iter().map(|s| s.1).collect(), super::ui::SOUNDS.iter().position(|s| s.0 == d.sound).unwrap_or(0)), p(vec!["Keep", "Flatten over black"], !d.keeps_alpha() as usize), p(vec!["Best quality", "Faster"], d.faster as usize)],
             line: [line(false, &d.name, "Name"), line(true, &mbps(a), ""), line(true, &mbps(m), ""), line(true, &end, "mp4"), line(true, &d.file_name, name::DEFAULT_PATTERN), line(true, if format == FFMPEG { "" } else { &d.options }, ""), line(true, &mbps(mega), "25")], num: [n(q as i64, 1, 51), n(w as i64, 16, 16_384), n(h as i64, 16, 16_384), n(d.sound_kbps.unwrap_or(0) as i64, 0, 3_000).zero_label("Auto"), n(d.head.frames(rate), 0, 14_400), n(d.tail.unwrap_or(own_tail).frames(rate), 0, 14_400)],
             slider: Slider::new(Self::of_quality(q as i64)), text, dither: Switch::new(d.dither), cancel: TextButton::new("Cancel", Variant::Secondary).size_s(), save: TextButton::new("Save", Variant::Primary).size_s(), save_new: TextButton::new("Save as New", Variant::Secondary).size_s(), more: false, more_rect: Rect::ZERO, bar: ScrollBar::default(), order: vec![], area: Rect::ZERO, tried: Tried::No, asked: Default::default(), left_out: vec![], stop: Arc::new(AtomicBool::new(false)), tell, told, wake };
         e.typed_on(); e
@@ -66,6 +66,7 @@ impl Editor {
         d.options = if f == H264 || f == HEVC { self.line[OPTIONS].text().trim().into() } else { String::new() }; d.holder = None;
         d.encode = match f { H264 => Codec::H264 { aim, speed }, HEVC => Codec::Hevc { aim, speed }, FFMPEG => { let x = options::typed(self.text.text())?; Codec::Command { lines: x.text, extension: self.line[END].text().trim().trim_start_matches('.').to_lowercase() } } i => Codec::Prores { profile: PRORES[i].0 } }; if (f == H264 || f == HEVC) && kind != Container::Mp4 { d.holder = Some(kind); }
         d.size = match self.pick[SIZE].selected { 0 => Size::Source, i if i <= SIZES.len() => Size::Fixed { width: SIZES[i - 1].0, height: SIZES[i - 1].1 }, _ => Size::Fixed { width: self.num[WIDTH].value as u32, height: self.num[HEIGHT].value as u32 } };
+        d.faster = (f == H264 || f == HEVC) && self.pick[ENCODER].selected == 1;
         let keep = self.pick[ALPHA].selected == 0; d.alpha = match f { 4 | 5 if !keep => Some(Alpha::Flatten), HEVC if keep => Some(Alpha::Keep), _ => None };
         d.sound = super::ui::SOUNDS[self.pick[SOUND].selected].0; d.sound_kbps = Some(self.num[KBPS].value as u32).filter(|k| *k > 0);
         // seconds stay seconds where nobody touched them
@@ -157,7 +158,9 @@ impl Editor {
             if self.pick[AIM].selected == 0 { label(fonts, scene, "Quality", y); num!(QUALITY, x1 - 64.0 * s, 64.0); self.slider.rect = Rect::new(fx - 6.0 * s, y, x1 - 72.0 * s, y + fh); self.slider.paint(scene, s, now); y += step; y += Self::words(fonts, scene, "A lower number looks better and takes more room. 18 is hard to tell from the original.", fx, y - 4.0 * s, sub, x1 - fx, s) + 4.0 * s; }
             else if self.pick[AIM].selected == 2 { line!("At most", MEGA, 84.0, "MB"); y += Self::words(fonts, scene, "Each file gets the best picture that fits. Most are made twice, and each is checked.", fx, y - 4.0 * s, sub, x1 - fx, s) + 4.0 * s; }
             else { line!("Average", AVERAGE, 84.0, "Mbps"); line!("At most", MOST, 84.0, "Mbps"); }
-            pick!("Speed", SPEED); if !self.from.options.is_empty() { line!("Encoder options", OPTIONS, 0.0, ""); } }
+            let own = f == HEVC && self.pick[ALPHA].selected == 0;
+            if !own { pick!("Encoder", ENCODER); if self.pick[ENCODER].selected == 1 { y += Self::words(fonts, scene, "This computer\u{2019}s own encoder: Apple\u{2019}s on a Mac, the graphics card\u{2019}s on Windows. Several times as quick; the files can be a little larger for the same look. A computer without one makes the file the usual way.", fx, y - 4.0 * s, sub, x1 - fx, s) + 4.0 * s; } }
+            if own || self.pick[ENCODER].selected == 0 { pick!("Speed", SPEED); } else { self.pick[SPEED].rect = Rect::ZERO; } if !self.from.options.is_empty() { line!("Encoder options", OPTIONS, 0.0, ""); } }
         if !whole {
             y += 6.0 * s; paint::hline(scene, x0, x1, y - 4.0 * s, s, t::DIVIDER_COLOR); y += 8.0 * s; pick!("Size", SIZE); if self.pick[SIZE].selected > SIZES.len() { num!(WIDTH, fx, 78.0); num!(HEIGHT, fx + 86.0 * s, 78.0); y += step; }
             pick!("Sound", SOUND); if x26 && KINDS[self.pick[KIND].selected].0 == Container::Mp4 && super::ui::SOUNDS[self.pick[SOUND].selected].0 != SoundChoice::Silent { label(fonts, scene, "Sound bitrate", y); num!(KBPS, fx, 84.0); Self::words(fonts, scene, "kbps", fx + 94.0 * s, y + fh / 2.0 - 7.0 * s, sub, 80.0 * s, s); y += step; }
@@ -174,7 +177,7 @@ impl Editor {
     pub fn paint_menus(&mut self, scene: &mut Scene, fonts: &mut Fonts, s: f64) { for p in &self.pick { p.paint_menu(scene, fonts, s); } }
     /// Scripted looks: a control by its name.
     pub fn demo(&mut self, what: &str, v: &str, fonts: &mut Fonts) {
-        let pick = ["format", "type", "aim", "speed", "size", "sound", "alpha"].iter().position(|w| *w == what); let line = ["name", "average", "most", "end", "file", "options", "mega"].iter().position(|w| *w == what); let num = ["quality", "width", "height", "kbps", "head", "tail"].iter().position(|w| *w == what);
+        let pick = ["format", "type", "aim", "speed", "size", "sound", "alpha", "encoder"].iter().position(|w| *w == what); let line = ["name", "average", "most", "end", "file", "options", "mega"].iter().position(|w| *w == what); let num = ["quality", "width", "height", "kbps", "head", "tail"].iter().position(|w| *w == what);
         if let Some(i) = pick { let b = self.pick[i].selected; self.pick[i].select_text(v); self.picked(i, b); } else if let Some(i) = line { self.line[i].set_text(v); if i == END { self.typed_on(); } } else if let Some(i) = num { self.num[i].set(v.parse().unwrap_or(0)); self.number_is(i); } else { match what { "paste" => { self.go_to(Slot::Text, fonts); self.text.set_text(""); self.paste(v, fonts); } "more" => self.more = !self.more, "scroll" => { self.bar.wheel(v.parse().unwrap_or(0.0), Instant::now()); } "say" => eprintln!("MT_DEMO: {:?} {:?}", self.tried, self.draft()), _ => eprintln!("MT_DEMO: edit {what}?") } }
     }
 }

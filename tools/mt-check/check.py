@@ -55,6 +55,13 @@ def black(p, at):
         d = ff('-i', p, '-map', '0:v:0', '-vf', f'select=eq(n\\,{i})', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv444p16le', '-f', 'rawvideo', '-'); v = array.array('H', d); n = len(v) // 3
         if not n or set(v[:n]) != {4096} or set(v[n:]) != {32768}: return False
     return True
+def black_off(p, at, bits):
+    "how far from black, in the format's own steps, and how much of the picture"
+    worst, share = 0, 0.0
+    for i in at:
+        d = ff('-i', p, '-map', '0:v:0', '-vf', f'select=eq(n\\,{i})', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv444p16le', '-f', 'rawvideo', '-'); v = array.array('H', d); n = len(v) // 3; k = 1 << (16 - bits)
+        off = [abs(x - 4096) for x in v[:n]] + [abs(x - 32768) for x in v[n:]]; worst = max(worst, max(off) / k); share = max(share, sum(1 for x in off[:n] if x) / n)
+    return worst, share
 def sound(src, out, a, n, head, tail, rate, track=0, otrack=0):
     if not out: return
     x, y = pcm(src, track), pcm(out, otrack); st = [s for s in probe(out)['streams'] if s['codec_type'] == 'audio'][otrack]; k = 4 * st['channels']
@@ -151,6 +158,15 @@ def main():
     if a and b: say('made at its SDR twin: the same frames', hashes(b) == ha and len(ha) == 12)
     r, o, e = mt('make', hq, OUT, 'prores-422hq', 'lut=' + os.path.join(W, 'gone.cube')); say('a LUT that is not there: told', r != 0 and 'LUT is not there' in e, e)
     r, o, e = mt('make', hq, OUT, 'prores-422hq', 'ocio=ACES_2.0|ACEScct|No such view'); say('a view the config does not have: told', r != 0 and 'OCIO' in e, e)
+    print('FASTER'); own = 'videotoolbox' if MAC else 'd3d12va'
+    for d, way, least in (('h264', 'Card', 30), ('hevc-10', 'Straight', 30)):
+        r, o, e = mt('make', hq, OUT, d, 'faster=1', 'in=10', 'out=57'); p = o.split('\t')[0] if r == 0 else None; say(f'{d}: by the computer\'s own encoder', r == 0 and own in o, o.split('\t', 1)[-1].split('\n')[0] if r == 0 else e)
+        near(hq, p, 10, 48, 0, least)
+        if p: v = video(p); say('frames counted, tagged as the file', int(v['nb_frames']) == 48 and v.get('color_space') == 'bt709' and (d == 'h264' or v['codec_tag_string'] == 'hvc1'), f"{v['nb_frames']} {v['codec_tag_string']} {v.get('pix_fmt')}")
+        p = make(f'{d}, faster, with black', 'hq2398.mov', d, way, 10, 33, 3, 2, 'faster=1'); near(hq, p, 10, 24, 3, least)
+        # a computer's own encoder is not exact on black: Apple's leaves one step in places (told in the window)
+        if p: w, part = black_off(p, [0, 1, 2, 27, 28], 8 if d == 'h264' else 10); say('the black is black to one step', w <= 1, f'{w:g} of a step at the most, on {part * 100:.2f} % of the picture')
+        r, o, e = mt('make', hq, OUT, d, 'faster=1', 'most=4'); p = o.split('\t')[0] if r == 0 else None; n = os.path.getsize(p) if p else 0; say(f'{d}, faster, under 4 MB', 0 < n <= 4_000_000, f'{n / 1e6:.2f} MB' if p else e)
     print('REFUSED IN WORDS'); r, o, e = mt('make', s('mono8.mov'), OUT, 'prores-422hq', 'sound=stereo'); say('eight tracks without names: asks', r != 0 and 'Pick' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'h264', 'in=90', 'out=110'); say('a damaged frame, on the way to the card', r != 0 and 'Frame 100' in e, e)
     r, o, e = mt('make', s('broken.mov'), OUT, 'prores-422hq'); say('a damaged frame, in a copy', r != 0 and 'Frame 100' in e, e)

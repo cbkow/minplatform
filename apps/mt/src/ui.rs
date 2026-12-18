@@ -54,7 +54,7 @@ pub struct Ui {
     arriving: Vec<String>, /// the list of presets moves to the one shown
     find: bool, rows: ScrollBar, rows_at: Rect, wake: Arc<dyn Fn() + Send + Sync>, /// the chosen batch, its chosen files, and the one whose player is open
     batch: Option<String>, chosen: Vec<String>, open: Option<String>, view: View, shown: usize, play: Option<Play>, trouble: Option<String>,
-    read: mpsc::Sender<String>, looked: mpsc::Receiver<(String, Result<Facts, String>)>,
+    read: mpsc::Sender<String>, looked: mpsc::Receiver<(String, Result<Facts, String>)>, tried: mpsc::Receiver<(bool, bool)>,
     /// folders that are being looked through, and what was in them
     walking: usize, walked: mpsc::Receiver<Walked>, walk: mpsc::Sender<Walked>, add_folder: TextButton, add: TextButton, back: ActionButton, prev: ActionButton, next: ActionButton, views: [ActionButton; 2], same: TextButton, choose: TextButton, bar: TransportBar, clips: ClipBar, scrub: Scrubber,
     /// the colors there are to choose from, the picker's rows, and the pass the player shows: the one it has, the one being set up
@@ -81,7 +81,9 @@ impl Ui {
         // four files are read at a time, however many are dropped
         let (read, ask) = mpsc::channel::<String>(); let (tell, looked) = mpsc::channel(); let ask = Arc::new(Mutex::new(ask));
         for _ in 0..4 { let (ask, tell, wake) = (ask.clone(), tell.clone(), wake.clone()); std::thread::spawn(move || loop { let p = ask.lock().unwrap().recv(); let Ok(p) = p else { return }; let r = mt_encode::probe(&p); if tell.send((p, r)).is_err() { return } wake(); }); }
-        let (walk, walked) = mpsc::channel(); let mut me = Ui { walking: 0, walk, walked, add_folder: TextButton::new("Add Folder\u{2026}", Variant::Secondary).size_s(), window, presenter, layer, fonts: Fonts::new(), hw: HwDevice::platform(dev), line, files: Files::default(), settings: set::open(), shelf: Shelf::open(set::folder().map(|d| d.join("presets"))), aside: HashMap::new(), editor: None, menu: Menu::new(), acts: vec![], modal: None, arriving: vec![], find: false, rows: ScrollBar::default(), rows_at: Rect::ZERO, wake, batch: None, chosen: vec![], open: None, view: View::Source, shown: 0, play: None, trouble: None, read, looked,
+        // the computer's own encoders are started once, on nothing, beside the window
+        let (can, tried) = mpsc::channel(); { let wake = wake.clone(); std::thread::spawn(move || { let _ = can.send(mt_encode::faster()); wake(); }); }
+        let (walk, walked) = mpsc::channel(); let mut me = Ui { tried, walking: 0, walk, walked, add_folder: TextButton::new("Add Folder\u{2026}", Variant::Secondary).size_s(), window, presenter, layer, fonts: Fonts::new(), hw: HwDevice::platform(dev), line, files: Files::default(), settings: set::open(), shelf: Shelf::open(set::folder().map(|d| d.join("presets"))), aside: HashMap::new(), editor: None, menu: Menu::new(), acts: vec![], modal: None, arriving: vec![], find: false, rows: ScrollBar::default(), rows_at: Rect::ZERO, wake, batch: None, chosen: vec![], open: None, view: View::Source, shown: 0, play: None, trouble: None, read, looked,
             add: TextButton::new("Add Files\u{2026}", Variant::Secondary).size_s(), back: label("arrow-left", "Back", "Back to the list (Esc)"), prev: ActionButton::new("caret-left", "The file before").size_s(), next: ActionButton::new("caret-right", "The file after").size_s(),
             views: [label("", "Source", "The whole file, with its in and out points (Tab)"), label("", "Result", "What will be made, black included (Tab)")], same: TextButton::new("", Variant::Secondary).size_s(), choose: TextButton::new("Choose\u{2026}", Variant::Secondary).size_s(), bar: TransportBar::for_trimming(), clips: ClipBar::new(), scrub: Scrubber::new(),
             colors: Library::load(None), presets: vec![], drawer: ColorDrawer::new(false, 300.0, (None, 1000.0, false)), tone: label("", "Color", if cfg!(target_os = "macos") { "This file's color, in full (\u{2318}3)" } else { "This file's color, in full (Ctrl+3)" }),
@@ -464,6 +466,7 @@ impl Ui {
     pub fn redraw(&mut self) {
         let size = self.window.surface_size(); let (w, h) = (size.width as f64, size.height as f64); if w < 1.0 || h < 1.0 { return } let now = Instant::now(); let s = self.scale();
         while let Ok((p, r)) = self.looked.try_recv() { self.files.looks.insert(p.clone(), match r { Ok(f) => Look::Ready(Box::new(f)), Err(e) => Look::Failed(e) }); for i in 0..self.line.tasks.len() { if self.line.tasks[i].items.iter().any(|x| x.path == p) { self.files.plan(&mut self.line.tasks[i]); } } self.dirty = true; }
+        if let Ok(f) = self.tried.try_recv() { self.files.fast = Some(f); for i in 0..self.line.tasks.len() { if !self.line.tasks[i].started { self.files.plan(&mut self.line.tasks[i]); } } self.dirty = true; }
         while let Ok((v, n, into)) = self.walked.try_recv() { self.walking = self.walking.saturating_sub(1); self.take_files(v, n, into); }
         self.sync_player(); self.sync_tint();
         if let Some(p) = self.play.as_mut() { match p.t.tick(now) { Some(f) => { if let Err(e) = self.presenter.engine.show(&f.frame) { log::warn!("{e}"); } p.landed = true; } None => p.t.idle_refresh() } }
